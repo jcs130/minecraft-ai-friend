@@ -5,7 +5,7 @@ import { PathSurvey, surfaceUnchanged, type PathProbe } from '../core/path-proof
 import { loadedSurfaceReader } from '../core/path-sight.ts';
 import { parseSteps } from '../core/skills.ts';
 import { followRoute } from '../core/follow-route.ts';
-import { deckRoute } from '../core/paved-route.ts';
+import { deckRoute, walkingPlanHint } from '../core/paved-route.ts';
 import type { PositionXYZ } from '../core/blueprint.ts';
 import type { PavedWalk } from '../core/route-contract.ts';
 import { methodHarness } from './method-harness.ts';
@@ -93,4 +93,30 @@ it.each(['correction','obstruction','identity','cancel','rebind','off-track','ti
     expect(Object.values(t.h.keys).some(Boolean)).toBe(false);
     expect(t.bot.listenerCount('physicsTick')).toBe(before);
   }finally{t.close();}
+});
+
+it('offers the exact starting feet and binds the subsequent walk to the requested pavement',async()=>{
+  const t=hill();
+  try {
+    const goal={slot:4,text:'inspect the trail',plan:{steps:[]}} as any;
+    const desk={get:()=>t.site,keys:()=>['trail']};
+    const hint=walkingPlanHint(goal,t.probe,desk);
+    const { steps }=JSON.parse(hint.split('mc_do ')[1]!);
+    expect(steps).toEqual([{skill:'goto',at:[0,64,0],exact:true,walkOnly:true},
+      {skill:'follow_route',blueprint:'trail',at:slope[0],to:slope.at(-1)}]);
+    expect(parseSteps(steps)).not.toHaveProperty('error');
+    expect(parseSteps([{...steps[1],at:[0,63.5,0]}])).toHaveProperty('error');
+    expect(walkingPlanHint(goal,t.probe,desk,[0,64,0])).not.toContain('"goto"');
+    expect(walkingPlanHint(goal,{...t.probe,is:'gold_block'},desk)).not.toContain('mc_do ');
+    t.bot.entity.position.set(1.5,65,.5);
+    await expect(t.run({at:slope[0]})).rejects.toThrow('exact:true');
+    expect(t.walkedTrail).not.toHaveBeenCalled();
+    expect(t.check().verdict).not.toBe('ok');
+    t.bot.entity.position.set(.5,64,.5);
+    t.bot.entity.velocity.set(0,0,0);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(t.bot.entity.onGround).toBe(true);
+    expect(await t.run({at:slope[0]})).toMatchObject({arrived:true,landed:slope.length});
+    expect(t.check().verdict).toBe('ok');
+  } finally {t.close();}
 });

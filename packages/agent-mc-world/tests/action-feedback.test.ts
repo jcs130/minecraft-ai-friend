@@ -351,6 +351,13 @@ it('reports absolute page coverage and restarts, not the entire requested volume
     expect(v.summary.pageBounds).toEqual([-6,58,-6,6,60,6]);
     expect(v.summary.headLayerIncluded).toBe(false);
     expect(v.note).toContain('脚部层 Y=64');
+    expect(v.note.length).toBeLessThan(130);
+    expect(v.note).toContain('未知');
+    expect(v.readout.interpretation).toBeUndefined();
+    expect(v.readout.continuationAvailable).toBeUndefined();
+    expect(v.scan.hint).toContain('sites');
+    expect(v.readout.remainingCount).toBe(r.data.readout.remainingCount);
+    expect(r.meta.observation).toEqual(r.data.readout);
     expect(v.next_safe_read).toEqual(r.data.next_safe_read);
     expect(r.data.readout.continuationAvailable).toBe(true);
     if (top < 16) { expect(r.data.summaryPoll).toBeUndefined(); continue; }

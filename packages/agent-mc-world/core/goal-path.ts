@@ -224,7 +224,7 @@ export function trailStyle(p: PathProbe) {
   return p.is==='cobblestone' ? 'cobble' : p.is==='stone_bricks' ? 'stone' : p.is==='spruce_planks' ? 'wood' : null;
 }
 export function walkCheckHint(p:PathProbe) {
-  return '先抵达起点脚位 ['+[p.at[0],p.at[1]+1,p.at[2]].join(',')+']，再用 follow_route 传已绑定的 blueprint 和 to 路面坐标；普通赶路不能证明验走。';
+  return '先抵达起点脚位 ['+[p.at[0],p.at[1]+1,p.at[2]].join(',')+']（goto exact:true），再用 follow_route 传已绑定的 blueprint、at 和 to 路面坐标；普通赶路不能证明验走。';
 }
 export function trailPlanHint(p: PathProbe) {
   const style=trailStyle(p);

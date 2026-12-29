@@ -36,7 +36,10 @@ import { unarmedSupplyNote } from './combat-resupply.ts';
 import { bindPathVisit, type PathVisit } from './goal-path.ts';
 import { PathSupplySurvey, pathStockLine, RecentTrail } from './path-supply.ts';
 import { inspectGoalPath, loadedSurfaceReader } from './path-sight.ts';
-import { PathSurvey } from './path-proof.ts';
+import { PathSurvey, type PathProbe } from './path-proof.ts';
+import { roadNoteConflict, type RoadNoteReview } from './path-claims.ts';
+import { walkingPlanHint } from './paved-route.ts';
+import { walkCheckHint } from './goal-path.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
@@ -317,6 +320,8 @@ import { readEnchants } from './item-facts.ts';
 import { ItemBreakDecoder, type ItemBreakFact } from './item-break.ts';
 import { claimsShelter, shelterIssue } from './shelter-survey.ts';
 import { WorksBook } from './works.ts';
+import { recentWallHint, recordEscapeLanding, repeatAtSameCell } from './escape-landing.ts';
+import { describeSelfEnclosure } from './travel.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, SPECIAL_FOODS, nativeFoodId, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
@@ -6789,6 +6794,7 @@ export class MinecraftWorld implements World {
                     scope: { realm: this.gameMemoryRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
+                    roadNoteReview: this.roadNoteReview(bot),
                   },
                   { mode: 'local-vector' },
                   ctx.signal,
@@ -7438,10 +7444,10 @@ export class MinecraftWorld implements World {
           const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
           const pageNote = parsed.mode === 'voxels' && next
             ? pageHint + (survey === 'restarted_below_feet' ? '多次停留在脚下方的首页。' : '') + (hasCursor
-                ? '续页仍以首次坐标为中心，每页时刻不同。仅需精查特定格才续读；出行无需翻完，可直接用 goto [x,z]。'
+                ? '续页沿用首次坐标，时刻不同。出行无需翻完。'
                 : (summary.nearFeet
-                  ? 'nearFeet 为另采的附近绝对脚位，stand 有支撑和两格空气，liquid 为液体，未列处未知，不保证路径。'
-                  : '') + 'remainingCount 不是待办。出行不必翻页，可直接 goto [x,z]；核对特定格用 sites。')
+                  ? 'nearFeet 另采绝对脚位，stand 有支撑和两格空气，liquid 为液体，不保证可达。'
+                  : '') + (scan ? '出行不必翻页。' : '出行不必翻页，核对用 sites。'))
             : null;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
@@ -7476,6 +7482,12 @@ export class MinecraftWorld implements World {
           const compactFrame = compactFrameForText(data.frame, parsed.mode, anchor);
           const compactSummary = compactSummaryForText(summary);
           const compactFoot = compactFootingForText(footing, anchor);
+          // In paged output the status and signed next read already express
+          // both facts. Keep the original readout, witness and cursor intact.
+          if (scan && next && compactReadout && dataOut.status === 'partial') {
+            delete compactReadout.interpretation;
+            delete compactReadout.continuationAvailable;
+          }
           const repeatedSitesHere = survey === 'same_site_samples';
           const unknownSite = parsed.mode === 'sites' && !next && Number(summary?.unknownTargets) > 0;
           const unknownHint = '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
@@ -7647,6 +7659,7 @@ export class MinecraftWorld implements World {
             serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
             taskReceipts: { epoch:this.executionEpoch, versions:this.taskReportVersions, reports:this.taskReadouts },
+            roadNoteReview: this.roadNoteReview(bot),
             knownPlayers: rosterProfiles,
             observation: () => this.requestFacts()?.experience?.observation ?? null,
             capture: () => {
@@ -10293,10 +10306,20 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() :
+    }, confirmedNewAttempt, (op.kind === 'query' || op.kind === 'add' || op.kind === 'revise') ? this.goalInventoryContext() :
       op.kind==='done' && this.bridge?.bot?.entity && closingGoal?.plan.steps.some(s=>s.verify?.some(p=>p.source==='path'))
-        ? this.goalProbeContext(this.bridge.bot) : depositContext, () => { applied = true; onAccepted?.(); },
+        ? this.goalProbeContext(this.bridge.bot)
+        : op.kind === 'done' ? this.goalInventoryContext() : depositContext, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName, verifiedAttempt);
+    if ((op.kind==='resume' && applied) || (op.kind==='milestone' && !applied) || (op.kind==='done' && !applied)) {
+      const g=table.list.find(goal=>goal.slot===op.slot);
+      const path=g?.plan.steps.find(s=>s.state==='pending')?.verify?.find(p=>p.source==='path' && p.walk);
+      if (g && path?.source==='path' && this.bridge?.bot?.entity && this.bridge.connected) {
+        const hint=this.walkAdvice(this.bridge.bot,g,path);
+        const generic=walkCheckHint(path);
+        receipt=receipt.includes(generic)?receipt.replace(generic,()=>hint):receipt+'\n'+hint;
+      }
+    }
     // resume(active) used to leave the old foreground intention in the
     // handoff. Selection is local to this connection, not a goal write.
     if (applied && op.kind==='resume' && this.bridge?.connected && this.bridge.bot?.players &&
@@ -10728,6 +10751,50 @@ export class MinecraftWorld implements World {
   }
 
   private pathSurvey?: PathSurvey;
+  private lastWalkAdvice?: {key:string; until:number};
+
+  private walkAdvice(bot:Bot, goal:MinecraftGoal, probe:PathProbe):string {
+    if (!this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
+        this.blueprints?.realm!==this.goalLoadedRealm ||
+        this.blueprints.dimension!==normalizeDimension(bot.game?.dimension) ||
+        !readWorldIdentity(bot).key || worldDimensionOf(bot)!==probe.dimension) return walkCheckHint(probe);
+    const p=bot.entity.position, feet=bot.entity.onGround ? [Math.floor(p.x),Math.floor(p.y),Math.floor(p.z)] : undefined;
+    return walkingPlanHint(goal,probe,this.blueprintDesk(),feet);
+  }
+
+  private roadNoteReview(bot:Bot|null|undefined):RoadNoteReview|undefined {
+    if (!bot?.entity || !this.bridge?.connected || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
+        !readWorldIdentity(bot).key) return;
+    const scope=this.explorationScope(bot), epoch=readWorldIdentity(bot).revision;
+    const goals=this.goalTable().list;
+    if (!goals.some(g=>g.plan.steps.some(s=>s.verify?.some(p=>p.source==='path')))) return;
+    const world=worldDimensionOf(bot);
+    return (note,writing)=>roadNoteConflict(note,writing,goals,world,probe=>{
+      if (this.bridge?.bot!==bot || !this.bridge.connected || readWorldIdentity(bot).revision!==epoch ||
+          this.explorationScope(bot)!==scope) return {verdict:'unknown',text:'连接或世界已变，重新核对。'};
+      return inspectGoalPath(this.pathSurvey ??= new PathSurvey(),scope,bot,probe);
+    }, (goal,p)=>this.walkAdvice(bot,goal,p));
+  }
+
+  private nearbyWalkAdvice(bot:Bot):string {
+    if (!this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() || !readWorldIdentity(bot).key ||
+        this.combat?.active || this.reflexes?.environmentOwnerKind) return '';
+    const at=bot.entity.position;
+    for (const g of this.goalTable().list) {
+      if ((g.status??'active')!=='active' || g.recheckHold) continue;
+      const step=g.plan.steps.find(s=>s.state==='pending');
+      const p=step?.verify?.find(v=>v.source==='path'&&v.walk);
+      if (p?.source!=='path'||p.dimension!==worldDimensionOf(bot)||step?.blocker||
+          Math.hypot(at.x-p.at[0],at.y-p.at[1],at.z-p.at[2])>36) continue;
+      const key=JSON.stringify([this.explorationScope(bot),g.slot,g.revision,p.at,p.to]);
+      const now=Date.now();
+      if (this.lastWalkAdvice?.key===key && now<this.lastWalkAdvice.until) return '';
+      this.lastWalkAdvice={key,until:now+120_000};
+      return this.walkAdvice(bot,g,p);
+    }
+    return '';
+  }
+
   private goalChoice?:GoalChoice;
   private routeVisit?: PathVisit;
   private pathSupply?: PathSupplySurvey;
@@ -10742,6 +10809,8 @@ export class MinecraftWorld implements World {
       dimension,
       world: this.checkWorld(bot),
       inventoryInFlight: this.executor?.inventoryInFlight?.(),
+      visibleCell: (x,y,z) => observedBlock(bot, {x,y,z}),
+      productionReports: () => this.taskReadouts.values(),
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       inventoryRegistry: bot.registry?.itemsByName,
       blockRegistry: bot.registry?.blocksByName,
@@ -16809,6 +16878,16 @@ export class MinecraftWorld implements World {
         || (before !== null && (before !== stamp() || bot.entity.position.distanceTo(from) >= 8))) {
         return refused('execution-context-changed', '等待期间身体、任务或落点已变，未停手、未发送。');
       }
+      // Refuse before touching either the queue or the active movement lease.
+      if (command && repeatAtSameCell(bot,command) && !this.combat?.active &&
+          !this.reflexes?.envActive && !bodyInWater(bot) && !headInWater(bot)) {
+        const hazard = hazardTouch(bot);
+        if (!hazard.touching && !hazard.onFire && !hazard.submerged) {
+          const suggestion = this.enclosureLead(bot);
+          return refused('escape-no-displacement', '同一格连续两次传送无位移，未重发、未清队。'
+            + (suggestion || '先处理脚部和头部的阻挡，或换安全出口。'));
+        }
+      }
       // Dispatch synchronously. The FIFO releases its slot before the first await.
       this.interruptIdle('escape');
       return this.dispatchEscape(bot);
@@ -16827,7 +16906,12 @@ export class MinecraftWorld implements World {
     }
   }
 
+  private enclosureLead(bot: Bot): string {
+    return describeSelfEnclosure(bot) ? recentWallHint(bot,this.works) : '';
+  }
+
   private async dispatchEscape(bot: Bot): Promise<ToolOutcome> {
+    const command = this.cfg.escapeCommand;
     const marks = this.markTable().list;
     const generation = this.connectionGeneration;
     const { text, ...data } = await escapeAttempt({
@@ -16866,6 +16950,10 @@ export class MinecraftWorld implements World {
       timeoutMs: ESCAPE_TP_MS,
       noteRepeat: (target) => this.noteEscapeRepeat(target, Date.now()),
     });
+    if (command && command === this.cfg.escapeCommand && this.bridge?.connected &&
+        generation === this.connectionGeneration && bot === this.bridge.bot) {
+      recordEscapeLanding(bot,command,data);
+    }
     return { text, data, ...(data.reason ? {failed:true} : {}) };
   }
 
@@ -17331,6 +17419,16 @@ export class MinecraftWorld implements World {
           this.diag?.write({lane:'task',event:'path-supply-unavailable',taskId:r.taskId,msg:'路面试算不可用，保留原任务回执。'});
         }
       }
+    }
+    if (reportBot?.entity && (r.kind==='done'||r.kind==='blocked') && r.steps?.length===1 &&
+        (r.steps[0]?.skill==='goto'||(r.steps[0]?.skill==='follow_route'&&r.kind==='blocked'))) {
+      const advice=this.nearbyWalkAdvice(reportBot);
+      if (advice) routeHint=[advice,routeHint].filter(Boolean).join(' ');
+    }
+    if (reportBot?.entity && r.kind === 'blocked' && typeof reportBot.blockAt === 'function' &&
+        r.steps?.some(s => s.outcome === 'fail' && ['goto','surface','tunnel','excavate'].includes(s.skill ?? ''))) {
+      const lead = this.enclosureLead(reportBot);
+      if (lead) routeHint = lead;
     }
     const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`+(routeHint?'\n'+routeHint:'');
     this.lastFinishedTask = { at: Date.now(), kind: r.kind, taskId: r.taskId, text: reportText, steps: r.steps };

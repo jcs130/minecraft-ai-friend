@@ -1,5 +1,6 @@
 import type { ObservedEffect } from '../contracts/observed-effect.ts';
 import type { RecoveryInput } from '../../core/recovery-input.ts';
+import { SPATIAL_QUERY_LIMITS } from '../../core/voxel-query-contract.ts';
 import { procedureHash } from '../../core/support/procedure.ts';
 import type { Probe, ReplayFrame, FailureKind } from './recovery-replay.ts';
 
@@ -23,6 +24,18 @@ export interface Incident {
   frame:ReplayFrame; plans:RecoveryPlan[];
 }
 const distance=(p:Point,q:Point)=>Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
+// A local path search can fail hundreds of blocks before the destination.
+// Diagnose this leg from the latest position. Do not rebind the witness to
+// an arbitrary waypoint, or treat an unobserved endpoint as obstructed.
+function approachHint(p:Point,at:Point,horizontal:boolean):string|undefined {
+  const dx=at[0]-p[0],dz=at[2]-p[2];
+  const remaining=Math.hypot(dx,dz);
+  if (remaining<=SPATIAL_QUERY_LIMITS.range) return;
+  const bearing=['东','东南','南','西南','西','西北','北','东北'][(Math.round(Math.atan2(dz,dx)*4/Math.PI)+8)%8];
+  const dest=horizontal?[at[0],at[2]]:at;
+  return '终点 ['+dest+'] 在'+bearing+'约 '+Math.round(remaining)+' 格外，未核实。先从 ['+cell(p)+
+    '] 选可见安全出口，绕过眼前阻碍分段接近；地表赶路用 goto [x,z]，到附近再核实高度。途中受阻不能判定终点不通。';
+}
 const cell=(p:Point)=>p.map(Math.floor) as Point;
 const eq=(p?:Point|null,q?:Point|null)=>!!p&&!!q&&distance(p,q)===0;
 const id=(s?:string)=>s && /^[a-z0-9_]{1,64}$/.test(s)?s:undefined;
@@ -126,10 +139,10 @@ export class RecoveryHistory {
       if(!/走不过去|寻路暂未形成|noPath|钉在原地|路径内部几何校验/.test(detail))return;
       kind='horizontal-path';
       const d=(v:Point)=>Math.hypot(v[0]-at[0],v[2]-at[2]);
-      const ledge=recent.filter(r=>!r.item&&d(r.at)<=5&&d(r.at)+2<d(p))
+      const ledge=recent.filter(r=>!r.item&&distance(r.at,p)<=SPATIAL_QUERY_LIMITS.range&&d(r.at)<=5&&d(r.at)+2<d(p))
         .sort((a,b)=>d(a.at)-d(b.at))[0];
       if(ledge)add('last-footing',{skill:'goto',at:ledge.at},'目标附近曾实到 ['+ledge.at+']，先确认那里仍能落脚，再评估余程。');
-      add('inspect',{skill:'goto',at,horizontal:true},'水平目标 ['+at[0]+','+at[2]+'] 的高度未知。先从当前脚格 ['+cell(p)+'] 看 sites 找能走的出口，确认路线变化再续程。');
+      add('inspect',{skill:'goto',at,horizontal:true},approachHint(p,at,true)??'水平目标 ['+at[0]+','+at[2]+'] 的高度未知。先从当前脚格 ['+cell(p)+'] 看 sites 找能走的出口，确认路线变化再续程。');
     } else if(s.skill==='tunnel' && position(at)&&position(p)&&/没到底|没挖通/.test(detail)
         && /没有可贴的实心面|脚下悬空|下面就是空的|再挖就是往下掉/.test(detail)){
       kind='tunnel-gap';
@@ -140,12 +153,12 @@ export class RecoveryHistory {
       if(/站不进人|缺少支撑|noStand|noSupport/.test(detail))kind='height';
       else if(/走不过去|寻路暂未形成|noPath/.test(detail))kind='no-path';
       else return;
-      const ledge=recent.filter(r=>!r.item&&distance(r.at,at)<=5 && distance(r.at,p)>2 && distance(r.at,at)+1<distance(p,at))
+      const ledge=recent.filter(r=>!r.item&&distance(r.at,p)<=SPATIAL_QUERY_LIMITS.range&&distance(r.at,at)<=5 && distance(r.at,p)>2 && distance(r.at,at)+1<distance(p,at))
         .sort((a,b)=>distance(a.at,at)-distance(b.at,at))[0];
       if(ledge) add('last-footing',{skill:'goto',at:ledge.at},'上次实到落脚点 ['+ledge.at+'] 更接近目标，可先走到这里复核；它不是终点。');
       if(kind==='height'&&Math.hypot(p[0]-at[0],p[2]-at[2])>3)
         add('horizontal',{skill:'goto',at,horizontal:true},'仅水平探路可改用 goto at:['+at[0]+','+at[2]+']；指定高度任务保留原目标。');
-      add('inspect',{skill:'goto',at},'先用 sites 看 ['+at+'] 的脚下支撑和两格净空，现场有变化才重走。');
+      add('inspect',{skill:'goto',at},approachHint(p,at,false)??'先用 sites 看 ['+at+'] 的脚下支撑和两格净空，现场有变化才重走。');
     } else if(s.skill==='build' && position(at)&&position(p)&&id(a.item)
       && !/没有一格空着|占格[:：]|被别的方块占着/.test(detail)
       && /六个面|没有能贴|贴不住|遮挡|参照面被|接近阶段受阻|放置失败|负缓存|未放上|没放上/.test(detail)){

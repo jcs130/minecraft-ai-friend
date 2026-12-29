@@ -34,6 +34,7 @@ import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './n
 import { headWaterObservation, waterAtPoint } from './water-observation.ts';
 import type { MovementPosture } from './policy.ts';
 import { readWorldIdentity } from './world-scope.ts';
+import { recentLanding } from './escape-landing.ts';
 import { withFloatingHullCollision, floatingBoatUnderfoot, type FloatingSupport, groundedBoatHulls, isChestBoatEntityName, overlapsBoatHull } from './boat-entities.ts';
 
 export const { goals } = pathfinderPkg;
@@ -523,9 +524,7 @@ function isExitDoorLike(name: string): boolean {
  * 检出人物是否被四面实心方块围死在 <=12 格无门封闭空间内（如自己盖小屋封死了门洞）。
  * 遇到未加载区块、门/栅栏门、开放跌落或超过 12 格空间即返回 null，避免误报。
  */
-export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | null {
-  if (typeof bot.blockAt !== 'function' || !bot.entity?.position) return null;
-  const start = feetOf(bot);
+function enclosureAt(bot: Bot, start: Cell, extraSolid?: Cell): { size: number; roof: boolean; text: string } | null {
   type CellRead =
     | { kind: 'unloaded' }
     | { kind: 'door' }
@@ -631,17 +630,40 @@ export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | nul
   const roofSummary = startCeil.kind === 'solid'
     ? `，头顶${cellText(startCeil.cell)}${zhName(startCeil.name)}封顶`
     : '，头顶无封顶（露天）';
-  return `⚠ 当前被四面实心方块围困（${cellText(start)}，约 ${visited.size} 格：${wallSummary}${roofSummary}）。先看能否原路返回；若本服支持，受困时可用 mc_escape。应急短距清障 tool:"hand" 可能无掉落，连续徒手挖硬岩不能补垫脚材料。仅确认自建且允许拆除才用 excavate built:"remove"。`;
+  return { size: visited.size, roof: startCeil.kind === 'solid', text: `⚠ 当前被四面实心方块围困（${cellText(start)}，约 ${visited.size} 格：${wallSummary}${roofSummary}）。先看能否原路返回；若本服支持，受困时可用 mc_escape。应急短距清障 tool:"hand" 可能无掉落，连续徒手挖硬岩不能补垫脚材料。仅确认自建且允许拆除才用 excavate built:"remove"。` };
 }
 
-/** True when placing a solid block at `placeCell` would newly seal the bot inside a small enclosed pit. */
+export function describeSelfEnclosure(bot: Bot, extraSolid?: Cell): string | null {
+  if (!bot.entity?.position || typeof bot.blockAt !== 'function') return null;
+  return enclosureAt(bot, feetOf(bot), extraSolid)?.text ?? null;
+}
+
+/** Reject making a sealed pocket smaller, not unrelated changes to its outside. */
+function narrowsPocket(bot: Bot, start: Cell, cell: Cell): boolean {
+  if (Math.abs(cell.x-start.x)>4 || Math.abs(cell.z-start.z)>4 ||
+      cell.y < start.y-1 || cell.y > start.y+2) return false;
+  const after = enclosureAt(bot, start, cell);
+  if (!after) return false;
+  const before = enclosureAt(bot, start);
+  if (!before || after.size < before.size) return true;
+  return !before.roof && after.roof;
+}
+
 export function wouldSelfEncloseOnPlace(bot: Bot, placeCell: Cell): boolean {
-  if (typeof bot.blockAt !== 'function' || !bot.entity?.position) return false;
-  const start = feetOf(bot);
-  if (Math.abs(placeCell.x - start.x) > 4 || Math.abs(placeCell.z - start.z) > 4
-    || placeCell.y < start.y || placeCell.y > start.y + 2) return false;
-  if (describeSelfEnclosure(bot) !== null) return false;
-  return describeSelfEnclosure(bot, placeCell) !== null;
+  return !!bot.entity?.position && typeof bot.blockAt === 'function'
+    && narrowsPocket(bot, feetOf(bot), placeCell);
+}
+
+/** A player may be building from outside the last successful rescue destination. */
+export function placementExitRisk(bot: Bot, cell: Cell): string | null {
+  if (!bot.entity?.position || typeof bot.blockAt !== 'function') return null;
+  const point = recentLanding(bot);
+  if (point && ((cell.x === point.x && cell.z === point.z && (cell.y===point.y || cell.y===point.y+1))
+      || narrowsPocket(bot,point,cell))) {
+    return '会堵住最近实际到达的脱困落点或缩小其出口，先给落点保留两格净空和一条通路';
+  }
+  if (wouldSelfEncloseOnPlace(bot, cell)) return '会把自身封死或继续缩小受困空间，先移到外侧再放';
+  return null;
 }
 
 /** 试算菜单渲染:goto 的 dryRun、走不到的受阻现场、代价偏高时的完成回执共用同一份文本 */

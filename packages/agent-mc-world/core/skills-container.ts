@@ -1687,6 +1687,7 @@ export async function takeFromFurnace(
   const parts: string[] = [];
   const transfer = stationTake(bot, ctx, call, furnace, where);
   let recoveredRawWheat = 0;
+  let furnaceOutput: {item:string; count:number} | undefined;
   let leftBehind: string | null = null;
   let partialBalance = '';
   let pendingInput: string | null = null;
@@ -1705,6 +1706,7 @@ export async function takeFromFurnace(
       }
       const amount = await transfer.grab(slot, s, read, out, slot === 2);
       if (slot === 0 && s.name === 'wheat' && amount > 0) recoveredRawWheat = amount;
+      if (slot === 2 && amount > 0) furnaceOutput = {item:s.name,count:amount};
       if (!amount) return;
       const left = read()?.count ?? 0;
       parts.push(`${label}${zhName(s.name)}×${amount}${left ? `（该槽余${left}）` : ''}`);
@@ -1757,6 +1759,7 @@ export async function takeFromFurnace(
     show.closeWindow(furnace as never, () => furnace.close());
   }
   const short = await transfer.confirm(before, partialBalance);
+  if (furnaceOutput) ctx.recordDecision?.({furnaceOutput});
   ctx.diag?.write({
     lane: 'skill', event: parts.length === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
     msg: `${where}:取走 ${parts.length} 个槽(${parts.join('、') || '空'})`,

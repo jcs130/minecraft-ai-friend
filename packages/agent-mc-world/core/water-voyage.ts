@@ -935,3 +935,20 @@ export class WaterFailureGuard {
     };
   }
 }
+
+/** Only repeat the horizontal landing correction while the actual sampled
+ * shore and water still exist. A new foothold or a boat changes the problem. */
+export function sameWaterLanding(
+  bot: Bot, wet: { x:number; y:number; z:number }, tx:number, tz:number,
+): boolean {
+  const p = bot.entity?.position;
+  if (!p || !bot.entity.onGround || (bot as Bot & { vehicle?:unknown }).vehicle || bot.entity.vehicle || !bot.blockAt
+      || bodyInWater(bot) || headInWater(bot)) return false;
+  const bank = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+  return loadedDryBankCell(bot, bank)
+    && columnWaterAt(bot, wet.x, wet.y, wet.z) !== null
+    && columnWaterAt(bot, tx, bank.y, tz) !== null
+    && !columnDryLandingAt(bot, wet.x, wet.y, wet.z)
+    && !columnDryLandingAt(bot, tx, bank.y, tz)
+    && !approachingBoat(bot, tx, tz);
+}

@@ -8,15 +8,16 @@ import { hasDryFooting } from '../core/skills-build.ts';
 import { methodHarness } from './method-harness.ts';
 import { installTreadWater } from '../core/travel.ts';
 import { installBreathingReadings } from '../core/breathing.ts';
-import { findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
+import { cancelControlInput, nudgeWaterCenter, ownNativeControlInput, waterControlActive } from '../core/skills-control.ts';
+import { ascentShoulderOffset, findWaterReflexBankCell, findWaterReflexBreathingCell } from '../core/water-reflex-route.ts';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-17T00:43:00Z')); });
 afterEach(() => vi.useRealTimers());
 
-function rescue(options: { passive?: boolean; emergency?: boolean } = {}) {
+function rescue(options: { passive?: boolean; emergency?: boolean; version?: string } = {}) {
   let waterAscent = options.passive ?? true;
   let emergency = options.emergency;
-  const h = methodHarness('1.21.1');
+  const h = methodHarness(options.version ?? '1.21.1');
   for (let x = -8; x <= 8; x++) for (let z = -8; z <= 8; z++) {
     for (let y = 64; y <= 66; y++) h.set(x, y, z, 'water');
     h.set(x, 67, z, 'stone');
@@ -362,4 +363,146 @@ it('finds a same-depth breathing pocket under a cave roof and rejects an unloade
     expect(findWaterReflexBankCell(bot, 3, 3, () => false)).toEqual({ x: 2, y: 65, z: 0 });
     expect(findWaterReflexBankCell(bot, 3, 3, at => at.x === 2)).toBeNull();
   } finally { h.close(); }
+});
+
+it('retires a bank below a rising waterfall without surrendering the rescue or the queue', async () => {
+  const r=rescue();
+  try {
+    // Surface immediately above this column. A station at the edge is initially reachable.
+    for (let x=-8;x<=8;x++) for(let z=-8;z<=8;z++) r.set(x,67,z,'air');
+    r.set(1,66,0,'stone');
+    await vi.advanceTimersByTimeAsync(2_300);
+    const original=r.bot.pathfinder.goal;
+    expect(original).toMatchObject({x:1,y:67,z:0});
+    expect(r.reflexes.environmentOwnerKind).toBe('drown');
+
+    // Move into a rising water column while steering to the lower bank.
+    for(let y=67;y<=71;y++)r.set(0,y,0,'water');
+    r.set(1,71,0,'stone');
+    r.bot.entity.position=new Vec3(.5,68.2,.5);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.bot.pathfinder.goal).toBe(original); // the apex of a normal hop
+    r.bot.entity.position=new Vec3(.5,70.1,.5);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(r.bot.pathfinder.goal).toMatchObject({x:1,y:72,z:0});
+    expect(r.diagnostics.filter(e=>e.event==='escape-goal-stalled')).toEqual([
+      expect.objectContaining({data:expect.objectContaining({aboveBank:true,expired:false})}),
+    ]);
+    expect(r.keys.jump).toBe(true);
+    expect(r.reflexes.environmentOwnerKind).toBe('drown');
+    expect(r.diagnostics.filter(e=>e.event==='drown-clear')).toHaveLength(0);
+  } finally { r.close(); }
+});
+
+it('counts progress toward a bank, not sideways oscillations', async () => {
+  const r=rescue();
+  try {
+    for(let x=-8;x<=8;x++)for(let z=-8;z<=8;z++)r.set(x,67,z,'air');
+    r.set(3,66,0,'stone');
+    await vi.advanceTimersByTimeAsync(2_300);
+    expect(r.bot.pathfinder.goal).toMatchObject({x:3,y:67,z:0});
+    for(let i=0;i<32;i++){
+      r.bot.entity.position=new Vec3(.5,65.2,i%2?1.2:-.2);
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    expect(r.diagnostics.some(e=>e.event==='escape-goal-stalled')).toBe(true);
+  } finally { r.close(); }
+});
+
+it.each(['1.21.1','1.21.11'])('rejects floating shelves and gaps in rescue crossings on %s', version=>{
+  const h=methodHarness(version);
+  const bot=h.bot as unknown as Bot;
+  try {
+    h.bot.entity.position=new Vec3(.5,68,.5);
+    h.set(0,68,0,'water');
+    h.set(2,72,0,'stone'); // the column ends four blocks below the ledge
+    h.set(4,68,0,'stone'); // same-level ledge across open air
+    const bank=()=>findWaterReflexBankCell(bot,5,5,()=>false);
+    expect(bank()).toBeNull();
+    for(let x=1;x<=3;x++)h.set(x,68,0,'water');
+    expect(bank()).toEqual({x:4,y:69,z:0});
+    h.set(1,68,0,'magma_block');
+    expect(bank()).toBeNull();
+    h.set(1,68,0,'water');
+    h.set(4,68,0,'cactus');
+    expect(bank()).toBeNull();
+  } finally { h.close(); }
+});
+
+function edgeOfColumn(version='1.21.1') {
+  const r = rescue({version});
+  // Body 0.6 x 1.8, above the centre clear, shoulder under the neighbouring lip.
+  for (const x of [-1,0]) for (let y=67;y<73;y++) r.set(x,y,0,'water');
+  r.bot.entity.position = new Vec3(.09846,65.2,.18719);
+  r.bot.entity.yaw = 0;
+  r.bot.physicsEnabled = true;
+  return r;
+}
+
+it.each(['1.21.1','1.21.11'])('physically clears a neighbouring low ceiling in water on %s', async version => {
+  const r=edgeOfColumn(version);
+  try {
+    await vi.advanceTimersByTimeAsync(3_800);
+    expect(r.bot.entity.position.y).toBeGreaterThan(67);
+    expect(r.diagnostics.filter(e=>e.event==='drown-center')).toHaveLength(1);
+    expect(r.keys.back).toBe(false);
+    expect(r.keys.left).toBe(false);
+    expect(r.keys.right).toBe(false);
+    expect(r.keys.forward).toBe(false);
+    expect(r.bot.entity.yaw).toBe(0);
+  } finally { r.close(); }
+});
+
+it('avoids centering when ascent is free, the column is closed, or feet are not on the collision plane', () => {
+  const r = edgeOfColumn(), bot = r.bot as unknown as Bot;
+  try {
+    expect(ascentShoulderOffset(bot)).not.toBeNull();
+    r.bot.entity.position.y -= .25;
+    expect(ascentShoulderOffset(bot)).toBeNull();
+    r.bot.entity.position.y += .25;
+    r.set(0,67,0,'stone');
+    expect(ascentShoulderOffset(bot)).toBeNull();
+    r.set(0,67,0,'air');
+    r.bot.entity.position.x = r.bot.entity.position.z = .5;
+    expect(ascentShoulderOffset(bot)).toBeNull();
+  } finally { r.close(); }
+});
+
+it('leaves jump and yaw alone and does not release a successor or compete with a native input', async () => {
+  const r = edgeOfColumn(), bot = r.bot as unknown as Bot;
+  try {
+    r.bot.entity.yaw = Math.PI/2;
+    bot.setControlState('jump',true);
+    const done = ownNativeControlInput(bot);
+    expect(nudgeWaterCenter(bot,.4,0)).toBeNull();
+    done();
+    const n = bot.listenerCount('physicsTick');
+    const previous = nudgeWaterCenter(bot,.4,0)!;
+    expect(r.keys.back).toBe(true);
+    cancelControlInput(bot, 'explicit control');
+    const current = nudgeWaterCenter(bot,0,.4)!;
+    previous();
+    expect(r.keys.left).toBe(true);
+    expect(waterControlActive(bot)).toBe(true);
+    bot.emit('forcedMove');
+    expect(r.keys.left).toBe(false);
+    expect(waterControlActive(bot)).toBe(false);
+    current();
+    expect(bot.listenerCount('physicsTick')).toBe(n);
+    expect(r.keys.jump).toBe(true);
+    expect(r.bot.entity.yaw).toBe(Math.PI/2);
+  } finally { r.close(); }
+});
+
+it('bounds lateral corrections on an immovable swimmer and retains normal rescue', async () => {
+  const r=edgeOfColumn();
+  r.bot.physics.simulatePlayer=()=>{};
+  try {
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(r.diagnostics.filter(e=>e.event==='drown-center')).toHaveLength(3);
+    expect(r.keys.jump).toBe(true);
+    expect(r.keys.right).toBe(false);
+    expect(r.keys.back).toBe(false);
+    expect(r.reflexes.environmentOwnerKind).toBe('drown');
+  } finally { r.close(); }
 });

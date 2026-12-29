@@ -363,3 +363,24 @@ it.each(['unobserved-tail','no-consumption','sub-block','wrong-cell','unknown-be
   loop.observe({...task(4),phase:'blocked',evidence:{steps:[step(),s,...(variant==='unobserved-tail'?[{}]:[])]}});
   expect(loop.snapshot().slots.support?.method).toMatchObject({wins:0,adopted:false});
 });
+
+it.each([false,true])('diagnoses only the current leg for a distant destination (horizontal=%s)', horizontal=>{
+  const h=new RecoveryHistory(),s=step();
+  s.practiceInput={horizontal,exact:false};
+  s.detail={text:'走不过去: 找不到可行路线'};
+  s.observedEffect!.at=[-299,horizontal?0:68,-195];
+  const old=step(true,-299);
+  old.observedEffect!.after.position=[-299,68,-195];
+  h.record(old,clock);
+  const plan=h.incident(s,'far',clock)!.plans[0];
+  expect(plan.text).toContain('西北约 361 格');
+  expect(plan.text).toContain('[1,60,5]');
+  expect(plan.text).not.toContain('sites');
+  expect(plan.text).toContain(horizontal?'[-299,-195]':'[-299,68,-195]');
+  expect(plan.next.at).toEqual(s.observedEffect!.at);
+  expect(verifiedEffect(plan,step(true,5))).toBe(false);
+  s.observedEffect!.at=[2,horizontal?0:61,4];
+  expect(h.incident(s,'near',clock)!.plans[0].text).toContain('sites');
+  s.practiceInput.exact=true;
+  expect(h.incident(s,'precise',clock)).toBeUndefined();
+});
