@@ -367,6 +367,8 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
       throw deferRecovery(bot, boat, `服务端未确认破坏（${hits} 次，${toolNote}）。`, 'never');
     }
     if (hits === 0) throw new SkillBlocked('原船在攻击前离开了观测范围，未确认回收；继续原路线。');
+    // The hull is gone. Do not keep offering it during the separate pickup wait.
+    clearParkedBoat(bot, entityId);
     const deadline = Date.now() + 850;
     let drop = identifyDrop();
     while (counts() <= before && !drop && Date.now() < deadline) {
@@ -397,7 +399,6 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     }
     checkBody();
     const gained = counts() - before;
-    clearParkedBoat(bot, entityId);
     const dropHint = drop?.isValid && bot.entities[drop.id] === drop
       ? `对应物品最后见于 (${drop.position.floored().toArray().join(', ')})。`
       : '';
@@ -405,6 +406,10 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     return `点名空船 entityId=${entityId} 已从当前实体列表消失${toolSummary}；随身普通船净变化 ${gained >= 0 ? '+' : ''}${gained}。`
       + (gained > 0 ? '已核实对应船物品入包。' : `尚未确认收进背包。${dropHint}本次回收结束。`)
       + (shallowPickup || (gained > 0 ? '' : '继续原路线。'));
+  } catch (error) {
+    // A cancelled pickup can race the server's entity removal packet.
+    if (hits && removed() && bot.entity === player && scope === recoveryScope(bot)) clearParkedBoat(bot, entityId);
+    throw error;
   } finally {
     bot.removeListener?.('entitySpawn', noteSpawn);
   }

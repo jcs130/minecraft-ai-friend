@@ -60,6 +60,7 @@ describe('boat ride shoreline and surface contract', () => {
       const result = await drive;
       expect(result).toBeInstanceOf(Error);
       expect(result.message).toContain('碰撞处未核实可上岸');
+      expect(result.message.slice(0, 110)).toMatch(/低岸候选|沿岸另选/);
       expect(result.message).not.toContain('仅是上岸候选');
       expect(result.message).toContain('entityId=821');
       expect(bot.vehicle).toBe(boat);

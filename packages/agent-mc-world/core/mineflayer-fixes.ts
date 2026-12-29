@@ -11,6 +11,7 @@
  *
  * 水平碰撞停在离方块面 `WALL_GAP` 处:服务端拒绝包围盒恰好贴着方块侧面的位置(见 `installWallGap`)。
  */
+import { pavingConflict } from './paved-space.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
@@ -1122,6 +1123,8 @@ async function placeOnce(
     flushPlacementLookPacket(bot, yaw, pitch);
     looked = true;
   }
+  const blocked=pavingConflict(bot,'place',dest,bot.heldItem?.name ?? want);
+  if (blocked) throw new SkillBlocked(blocked,[],'local','protection-denied');
   await bot._genericPlace(referenceBlock, faceVector, {
     swingArm: 'right',
     ...(style?.half ? { half: style.half } : {}),
@@ -1278,6 +1281,8 @@ function installConfirmedDig(bot: PatchedBot, log: Logger, diag?: MinecraftLog):
       if (!live || live.stateId !== block.stateId || live.type !== block.type) {
         throw new SkillBlocked(`(${pos.x}, ${pos.y}, ${pos.z}) 的方块已变化；未发送挖掘，请重新观察`);
       }
+      const blocked=pavingConflict(bot,'break',pos,live.name);
+      if (blocked) throw new SkillBlocked(blocked,[],'local','protection-denied');
       return live;
     };
     validateTarget();

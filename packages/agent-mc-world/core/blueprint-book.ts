@@ -34,6 +34,8 @@ export interface BlueprintDesign {
   contentHash: string;
   /** 后台构思交稿时绑定不可变 job id；前台直接保存为 null。 */
   sourceJobId: string | null;
+  /** Only set by the one-wide terrain planner. Never inferred from a key. */
+  pavedTrail?: true;
   blueprint: NormalizedBlueprint;
   plan: BlueprintPlan;
   metrics: VoxelMetrics;
@@ -90,6 +92,7 @@ interface CachedBlueprint {
   version_id?: string;
   content_hash?: string;
   source_job_id?: string | null;
+  paved_trail?: true;
   size_xyz: SizeXYZ;
   site_mode?: 'new' | 'retrofit';
   axis_order: string;
@@ -206,7 +209,7 @@ export class BlueprintBook {
     plan: BlueprintPlan;
     metrics: VoxelMetrics;
   }, identity: BlueprintVersionIdentity = createBlueprintVersion(accepted.blueprint), sourceJobId: string | null = null,
-  at = Date.now(), options?: { preserveAnchors?: boolean; continueWork?: boolean }): BlueprintDesign {
+  at = Date.now(), options?: { preserveAnchors?: boolean; continueWork?: boolean; pavedTrail?: boolean }): BlueprintDesign {
     if (!identity.versionId.trim() || identity.contentHash !== blueprintContentHash(accepted.blueprint)) {
       throw new Error('蓝图版本身份与规范化内容不一致');
     }
@@ -216,6 +219,7 @@ export class BlueprintBook {
       versionId: identity.versionId,
       contentHash: identity.contentHash,
       sourceJobId,
+      ...(options?.pavedTrail && accepted.blueprint.site_mode==='retrofit' ? {pavedTrail:true as const} : {}),
       blueprint: accepted.blueprint,
       plan: accepted.plan,
       metrics: accepted.metrics,
@@ -665,6 +669,8 @@ export class BlueprintBook {
           }
           return {
             versionId: cachedIdentityValid ? cached.version_id! : createBlueprintVersionId(),
+            ...(cachedIdentityValid && cached.paved_trail===true && accepted.blueprint!.site_mode==='retrofit'
+              ? {pavedTrail:true as const} : {}),
             // 缓存中的摘要只作诊断数据；装回时以规范化内容重算，避免身份与内容脱节。
             contentHash,
             sourceJobId: cachedIdentityValid && typeof cached.source_job_id === 'string'
@@ -739,6 +745,16 @@ export class BlueprintBook {
     }
   }
 
+  /** A completed end-to-end walk can identify a legacy road. Bind the
+   * reservation to the same revision only, not to its name or progress. */
+  rememberPavedTrail(key:string,version:string,anchor:PositionXYZ) {
+    const design=this.get(key), site=this.binding(key);
+    if (!design || design.versionId!==version || design.pavedTrail || design.blueprint.site_mode!=='retrofit' ||
+        !site || site.startedAt==null || site.anchor.join(',')!==anchor.join(',')) return;
+    design.pavedTrail=true;
+    this.persist();
+  }
+
   protected persist(): void {
     if (!this.file) return;
     const cache = (d: BlueprintDesign): CachedBlueprint => ({
@@ -748,6 +764,7 @@ export class BlueprintBook {
         version_id: d.versionId,
         content_hash: d.contentHash,
         source_job_id: d.sourceJobId,
+        ...(d.pavedTrail ? {paved_trail:true as const} : {}),
         ...encodeBlueprint(d.blueprint),
     });
     const out: BlueprintCacheFile = {

@@ -219,3 +219,72 @@ it('retains an explicitly requested walk and its direction on revision',()=>{
   expect(t.list[0]!.plan.steps[0]!.verify?.[0]).toMatchObject({walk:true,at,to});
   expect(parseGoal({add:{text,plan:[{...physical,verify:{...strict,walk:'yes'}},finish]}},tables())).toHaveProperty('error');
 });
+
+it('requires a physical path and walk receipt even for a repair phrased as judgments',()=>{
+  const t=tables();
+  const text='石路缺口修复并逐格走通';
+  const patch={do:'沿原图补圆石路面', judgment:'补路回执确认路面连通'};
+  const walk={do:'沿蓝图逐格走通验证连通', judgment:'follow_route 回执确认连续走通'};
+  expect(run(t,{add:{text,plan:[patch,walk]}})).toContain('walk:true');
+  expect(run(t,{add:{text,plan:[{do:walk.do,verify:[{...road,walk:true},{...road,at:to,to:[to[0]+5,to[1],to[2]]}]}]}})).toContain('walk:true');
+  expect(run(t,{add:{text,plan:[patch,{do:walk.do,verify:road}]}})).toContain('walk:true');
+  expect(run(t,{add:{text:'修复路面并确认连通',plan:[patch]}})).toContain('source:"path"');
+  expect(t.list).toHaveLength(0);
+  run(t,{add:{text,plan:[patch,{do:walk.do,verify:{...road,walk:true}}]}});
+  expect(t.list).toHaveLength(1);
+  expect(run(t,{}, {...map(),boundTrailHint:()=> '沿用已有原图'} as any)).toContain('沿用已有原图');
+  expect(run(t,{}, {...map(),boundTrailHint:()=> '沿用已有原图'} as any)).not.toContain('key=新键');
+});
+
+it('lets a declared walk gain a strict proof without copying or dropping a mixed survey',()=>{
+  const t=tables(), title='林间小径缺口修复并逐格走通';
+  run(t,{add:{text:'收集物资',plan:[{do:'核验圆石路连通',verify:road},finish]}});
+  run(t,{add:{text:'检查现场',plan:[{do:'从低端 (0,60,0) 到高端 (4,62,0)',judgment:'现场记录'}]}});
+  const old=t.list[1]!;
+  old.status='blocked';old.text=title;
+  const original=structuredClone(t.list[0]);
+  const revise=(verify:PathProbe)=>run(t,{revise:{slot:2,expectedRevision:1,text:title,plan:[{do:'逐格验走',verify}]}});
+  const strict={...road,walk:true};
+  expect(run(t,{})).toContain('仅修订本项');
+  const diversion=run(t,{revise:{slot:2,expectedRevision:1,text:'暂时改去另一处探路',plan:[
+    {do:'接近另一个营地',verify:{source:'position',dimension,region:[[101,69,80],[102,70,81]]}}]}});
+  expect(diversion).toContain('未修订');
+  expect(old.revision).toBe(1);
+  expect(old.text).toBe(title);
+  expect(revise({...strict,at:to,to:at})).toContain('未修订');
+  expect(revise({...strict,is:'stone_bricks'})).toContain('未修订');
+  expect(revise({...strict,minCells:4})).toContain('未修订');
+  old.plan.steps[0]!.do='尚未指定端点';
+  expect(revise(strict)).toContain('未修订');
+  old.plan.steps[0]!.do='从低端 (0,60,0) 到高端 (4,62,0)';
+  revise(strict);
+  expect(t.list[0]).toEqual(original);
+  expect(old.revision).toBe(2);
+  expect(old.plan.steps[0]).toMatchObject({verify:[strict],state:'pending',evidence:null});
+  expect(run(t,{})).not.toContain('仅修订本项');
+});
+
+it('does not impose construction on a route survey, a single loose stone or normal travel',()=>{
+  for(const text of ['核查石路是否可以修复并逐格验走','在石路上修复一格','从小路回据点，暂不验走']){
+    const t=tables();
+    run(t,{add:{text,plan:[{do:'检查落脚点',judgment:'核实当地情况'}]}});
+    expect(t.list).toHaveLength(1);
+  }
+});
+
+it('keeps a promised continuous walk distinct from a connectivity check inside a mixed task',()=>{
+  const t=tables();
+  const task=(verify:PathProbe,action='连续实走核验圆石路连通')=>({add:{text:'补给后核验圆石路连通',plan:[
+    {do:'到仓库取料',judgment:'核实材料数量'},
+    {do:action,verify},
+  ]}});
+  expect(run(t,task(road))).toContain('walk:true');
+  expect(t.list).toHaveLength(0);
+  run(t,task({...road,walk:true}));
+  expect(t.list).toHaveLength(1);
+  for (const words of ['检查圆石路连通，无需连续实走','检查小径是否可以连续实走']) {
+    const inspect=tables();
+    run(inspect,task(road,words));
+    expect(inspect.list).toHaveLength(1);
+  }
+});

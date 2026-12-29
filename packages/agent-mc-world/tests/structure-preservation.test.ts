@@ -1,3 +1,4 @@
+import { installPavedSpace } from '../core/paved-space.ts';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
@@ -608,4 +609,23 @@ it('checks the crown beyond a wide trunk scan without treating an attached beam 
     h.set(1,84,0,h.stateId('spruce_log',{axis:'x'}));
     expect(scan()).toBeNull();
   } finally { h.close(); }
+});
+
+it('refuses even built:remove on the precise delivered surface without recommending a retry',async()=>{
+  const h=fixture();
+  try {
+    h.set(1,64,0,'cobblestone');
+    const site:any={key:'trail',versionId:'v1',startedAt:1,pavedTrail:true,anchor:[1,64,0],
+      blueprint:{size_xyz:[2,1,1],layers:[[['cobblestone','cobblestone']]],site_mode:'retrofit'}};
+    installPavedSpace(h.bot,()=>({desk:{get:()=>site,keys:()=>['trail']},paths:[]}));
+    const call:Parameters<typeof skillExcavate>[1]={skill:'excavate',shape:'box',anchors:[[1,64,0],[1,64,0]],built:'remove'};
+    const err=await skillExcavate(h.bot,call,h.ctx).then(()=>null,e=>e);
+    expect(err).toMatchObject({code:'protection-denied'});
+    expect(err.message).toContain('保留的路面');
+    expect(err.message).not.toContain('"built":"remove"');
+    expect(h.dig).not.toHaveBeenCalled();
+    h.set(1,65,0,'crafting_table');
+    await skillExcavate(h.bot,{...call,anchors:[[1,65,0],[1,65,0]]},h.ctx);
+    expect(h.dig).toHaveBeenCalledTimes(1);
+  } finally {h.close();}
 });

@@ -1,3 +1,4 @@
+import { installPavedSpace } from '../core/paved-space.ts';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
@@ -126,4 +127,21 @@ describe('placement negative cache avoids self-hitbox poisoning and prunes on co
     expect(r.bot.placeMisses).toHaveLength(1);
     expect(r.bot.placeMisses?.[0]).toMatchObject({ x: -690, y: 63, z: 419 });
   });
+});
+
+it('guards the final placement attempt, leaving off-road placement available', async()=>{
+  const r=makePlacementRig(new Vec3(-691.5,63,419.5),'crafting_table');
+  const {x,y,z}=r.dest;
+  const site:any={key:'lane',versionId:'v1',startedAt:1,pavedTrail:true,anchor:[x,y-1,z],
+    blueprint:{size_xyz:[1,1,2],layers:[[['cobblestone'],['cobblestone']]],site_mode:'retrofit'}};
+  let active=true;
+  installPavedSpace(r.bot,()=>active?{desk:{get:()=>site,keys:()=>['lane']},paths:[]}:undefined);
+  const place=vi.spyOn(r.bot as any,'_genericPlace');
+  r.setAccept(true);
+  await expect(r.place()).rejects.toMatchObject({code:'protection-denied'});
+  expect(place).not.toHaveBeenCalled();
+  expect(r.bot.placeMisses??[]).toHaveLength(0);
+  active=false;
+  await r.place();
+  expect(place).toHaveBeenCalledOnce();
 });

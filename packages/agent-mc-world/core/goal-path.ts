@@ -8,6 +8,10 @@ type GoalPlanStep=GoalPlan['steps'][number];
 const connection=/(?:连通|连接|接通|贯通|通往|铺通|修通|打通|接到|通到|直达|连续(?:可走的?|的?)?(?:路面|步道|小径)|\bconnect(?:ed|ing|s)?\b)/iu;
 const route=/(?:小径|步道|步行道|栈道|道路|路面|通路|通道|小路|石路|桥面|铺路|修路|筑路|\b(?:road|path|walkway|trail)\b)/iu;
 const construct=/(?:铺设?|修建|修通|建造|搭建|修筑|铺砌|修好|修路|筑路|搭桥|\b(?:build|pave|construct|lay)\b)/iu;
+// "Fix a missing span" is a delivery even if the plan avoids "build".
+// Keep partial maintenance, passive surveys and ordinary hiking separate.
+const repairSpan=/(?:修复|抢修|修补|填补|补齐|补路|补(?:上|好)?(?:圆石|石砖|木板)?路面|恢复通行|\b(?:repair|restore|reconnect)\b)/iu;
+const traverse=/(?:逐格(?:实地)?(?:走通|验走|验证通行|实走)|全程(?:步行验收|实走|验走)|连续(?:实走|验走)|沿(?:蓝图|铺面|路面)(?:逐格|连续)?(?:实走|走通|验走)|分段(?:逐格)?(?:验走|实走)|\bwalk (?:the )?(?:entire|full) (?:path|road|trail)\b)/iu;
 const question=/(?:是否|能否|可否|能不能|有没有|勘测|勘察|选址|可行性|\b(?:whether|survey|check if)\b)/iu;
 const quota=/(?:铺|搭建|修建|放置|铺砌|搭设|建造)[^\d，。；]{0,14}(\d{1,3})\s*格/u;
 const fieldGuide='道路用 verify:{source:"path",dimension:"当前世界键",at:[x,y,z],to:[x,y,z],is:"cobblestone",minCells:5}，填实际两端路面与铺材。先勘察实际地点。窄路可用 mc_blueprint plan:{kind:"road",key:"trail",width:1,from:起点,to:终点} 沿坡规划。';
@@ -44,15 +48,19 @@ export function deferredSurvey(goal: MinecraftGoal, title: string, next: GoalPla
   // an endpoint or certify a journey must never move implicitly.
   if (!/^(?:(?:再|重新)?(?:核验|验证|复核|核对|检查|确认)(?:旧|原|现有)?(?:[\p{Script=Han}]{0,6})(?:路|径|道|桥)(?:是否)?连通(?:性)?|(?:verify|check) (?:the )?(?:road|path|trail) connectivity)$/iu.test(audit.do.trim())
       || /建|修|补|改|拆|铺|造|搭|绕|走|通过|到达/u.test(audit.do)) return;
+  // A direction of travel is not a dependency on a constructed road.
+  // Remove only generic route-choice phrases. Named roads, contracts or
+  // explicit sequencing still veto rescheduling an independent inspection.
+  const withoutTransit=(text:string)=>text.replace(/(?:沿|循|选择|另寻|换用)(?:安全|可达|可行){1,2}路线/gu,'');
   for (const text of [goal.text, title]) {
-    const primary = text.split(/[。；;！!\n]/u,1)[0]!;
+    const primary = withoutTransit(text).split(/[。；;！!\n]/u,1)[0]!;
     if (!primary.trim() || route.test(primary) || connection.test(primary) || /路|桥/u.test(primary) || commitsConstruction(text)) return;
   }
   const steps = [...previous, ...next.steps];
   for (const s of steps) {
     if (s.id || s.dependsOn?.length || s.state !== 'pending') return;
     if (s === audit) continue;
-    const text = s.do + ' ' + (s.judgment ?? '');
+    const text = withoutTransit(s.do + ' ' + (s.judgment ?? ''));
     if (route.test(text) || connection.test(text) || construct.test(text)
         || /路|桥|起点|终点|前置|第[一二三四五六七八九十\d]+步|(?:核验|复核|验收|检查)后/u.test(text)) return;
   }
@@ -73,6 +81,31 @@ export function separateWalkCheck(title:string, plan:GoalPlan) {
   const step=plan.steps[0], p=step?.verify?.[0];
   return plan.steps.length===1 && step?.verify?.length===1 && p?.source==='path' && p.walk &&
     !commitsConstruction(objectiveTitle(title)) && !commitsConstruction(step.do) ? p : undefined;
+}
+
+// Older boards may have a declaration-only walk and a connectivity
+// survey buried in another task. Permit *strengthening* the former, never
+// importing progress. Only an explicit ordered pair in that original job
+// can identify the single survey. No fuzzy project or title association.
+export function legacyWalkContract(g:MinecraftGoal, list:readonly MinecraftGoal[], world?:string|null):PathProbe|undefined {
+  if (!world || g.blueprint || g.projectId || g.siteId || g.structureId || g.evidenceScope ||
+      g.delivery || g.progress || g.target || g.plan.steps.some(s=>s.verify?.length) ||
+      !route.test(g.text) || !traverse.test(g.text) || !roadPlanIssue(g.text,g.plan)) return;
+  const pairs=new Set<string>();
+  for(const s of [g.text,...g.plan.steps.map(s=>s.do)]) {
+    const pts=[...s.matchAll(/[（(\[]\s*(-?\d+)[，,\s]+(-?\d+)[，,\s]+(-?\d+)\s*[）)\]]/gu)];
+    if(pts.length===2) pairs.add(pts.map(m=>m.slice(1).map(Number).join(',')).join('>'));
+  }
+  if(pairs.size!==1) return;
+  const matches=list.filter(other=>other.slot!==g.slot).flatMap(other=>
+    pathProbes(other.plan).filter(p=>world===p.dimension && pairs.has(p.at.join(',')+'>'+p.to.join(',')))
+      .map(p=>({other,walk:{...p,walk:true as const}})));
+  if(matches.length!==1) return;
+  const {other,walk}=matches[0]!;
+  if (other.blueprint || other.siteId || other.structureId || other.projectId || other.evidenceScope ||
+      other.plan.steps.length===1 || !other.plan.steps.some(s=>!s.verify?.some(v=>v.source==='path')) ||
+      pathProbes(other.plan).some(p=>sameEndpoints(p,walk) && p.walk)) return;
+  return walk;
 }
 
 export function pathConflict(existing:GoalPlan, incoming:GoalPlan, walk?:PathProbe) {
@@ -146,10 +179,17 @@ export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
   const spanWork = plan.steps.some(s => commitsConstruction(s.do)
     && (route.test(s.do) || roadTask) && !single && (connection.test(s.do) || connection.test(title) ||
       /(?:分段|两端|整段|全段|沿途|起点|终点|折返|连续铺)/u.test(s.do)));
-  const required=built || spanWork || (roadTask && steps.some(commitsConstruction) && steps.some(s=>connection.test(s))) ||
+  const clauses=[title,...steps].flatMap(s=>s.split(/[，,。；;！!\n]/u));
+  const promised=(re:RegExp)=>clauses.some(c=>re.test(c) && !question.test(c) &&
+    !/(?:无需|不必|不需|不用|暂不|放弃|不要|不要求|不执行|跳过|取消|禁止)[^，,。；;！!\n]{0,8}(?:验走|走通|实走|follow_route|修复|修补|补路)/iu.test(c));
+  const journey=(roadTask || steps.some(s=>route.test(s))) && promised(traverse);
+  const repair=roadTask && !single && promised(repairSpan) &&
+    (connection.test(title) || steps.some(s=>connection.test(s)) || /(?:两端|低端.*高端|起点.*终点)/u.test(title));
+  const required=built || spanWork || repair || journey || (roadTask && steps.some(commitsConstruction) && steps.some(s=>connection.test(s))) ||
     steps.some(s=>route.test(s) && commitsConstruction(s) && connection.test(s));
   const weak=plan.steps.find(incompleteBlockCheck);
   if (weak) return '一处读数不能证明整段或多格成果。'+(required ? fieldGuide : '逐格 verify，或以实际施工回执核对数量。');
+  if (journey && (!paths.length || paths.some(p=>!p.walk))) return '承诺逐格验走须用 walk:true，检查连通或文字判定不算走通。'+fieldGuide.replace('minCells:5','minCells:5,walk:true');
   if (required && !paths.length) return fieldGuide;
   if (paths.length>4) return '每个目标最多核对 4 段路面，长距离按阶段推进。';
   if (required && paths.length) {
@@ -167,7 +207,7 @@ export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
     if (min>0 && !paths.some(p=>span(p)>=min)) return '单段验收不足 '+min+' 格。'+fieldGuide;
     // A supplied surface anchor cannot be exchanged for a parallel route on another floor.
     for (const [index,s] of words.entries()) {
-      for (const m of s.matchAll(/(?:从|起点|终点|铺到|铺至|接到|通到)\s*[:：]?\s*[（(\[]\s*(-?\d+)[，,\s]+(-?\d+)[，,\s]+(-?\d+)\s*[）)\]]/gu)) {
+      for (const m of s.matchAll(/(?:从(?:低端|高端)?|起点|终点|低端|高端|铺到|铺至|接到|通到)\s*[:：]?\s*[（(\[]\s*(-?\d+)[，,\s]+(-?\d+)[，,\s]+(-?\d+)\s*[）)\]]/gu)) {
         if (index===0 && /^铺[至到]/u.test(m[0]) && pastCheckpoint(title,m.index,paths)) continue;
         if (!paths.some(p=>[p.at,p.to].some(end=>end.every((n,i)=>n===Number(m[1+i])))))
           return '声明的路面端点 '+m[0]+' 与实际核验坐标不符。'+fieldGuide;

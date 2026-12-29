@@ -615,7 +615,7 @@ test('a blind full site check can measure travel only on the same live approach'
 });
 
 test('wide summary polls yield only after three safe forward rounds with the same task and sample',()=>{
-  const run=(fan:boolean,patch?:(s:any)=>void,yaw=[0,90,-90])=>{
+  const run=(fan:boolean,patch?:(s:any)=>void,yaw=[0,90,-90],tail?:object)=>{
     const g=new ObservationDisclosure();
     return [52,50,48].map((z,i)=>{
       const rays=yaw.map((v,n)=>[0,v,n?12:16]);
@@ -631,6 +631,7 @@ test('wide summary polls yield only after three safe forward rounds with the sam
       const facts={world:{key:'w'},liveQueue:{observedAt:1000,running,hold:null,waiting:[]},
         decision:{sampledAtMs:1000,state:{connection:{ready:true},constraints:{body:null},danger:{hostileCount:0,water:false},health:20,food:19}},
         decisionStability:{sampledAtMs:1000,route}};
+      if(tail)(facts.liveQueue.waiting as object[]).push({...tail});
       if(i===2)patch?.({running,data,facts,args,route});
       return g.reviewRead(g.epoch,'scope',i+1,'mc_observe',args,{data},facts,false,1000+i*500);
     });
@@ -644,6 +645,18 @@ test('wide summary polls yield only after three safe forward rounds with the sam
     assert.notEqual(run(true,undefined,yaw).at(-1),'yield');
   for(const fan of [true,false]){
     assert.deepEqual(run(fan),['normal','normal','yield']);
+    const next={id:35,skill:'find',label:'scan'};
+    assert.deepEqual(run(fan,undefined,undefined,next),['normal','normal','yield']);
+    for (const change of [
+      (s:any)=>s.facts.liveQueue.waiting[0].id++,
+      (s:any)=>s.facts.liveQueue.waiting[0].skill='goto',
+      (s:any)=>s.facts.liveQueue.hold='emergency',
+      (s:any)=>s.route.journeyReason='cue',
+      (s:any)=>s.route.environment='lava',
+      (s:any)=>s.running.pos.z=50,
+    ]) assert.equal(run(fan,change,undefined,next).at(-1),'normal');
+    for(const blocked of [{}, {...next,id:30},{...next,skill:'attack'}, {...next,nextSkill:'break'}])
+      assert.notEqual(run(fan,undefined,undefined,blocked).at(-1),'yield');
     for(const patch of [(s:any)=>s.running.id++,(s:any)=>s.data.summary.entities=[{}],(s:any)=>s.route.positionEpoch++,
       (s:any)=>s.facts.decision.state.health--,(s:any)=>s.route.risks.push('lava'),(s:any)=>s.data.next_safe_read={},
       (s:any)=>s.running.pos.z=50,(s:any)=>s.data.readout.worldKey='other',(s:any)=>s.facts.liveQueue.waiting.push({})])

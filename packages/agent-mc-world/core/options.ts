@@ -309,7 +309,7 @@ function renderBoatPresence(c: MinecraftOptionsSnapshot['context']): string {
   const visible = boats?.length ? boats.slice(0, 2).map(b => `${b.name}#${b.entityId ?? '?'} ${b.distance}格`).join('、')
     + (boats.length > 2 ? `等${boats.length}条` : '') : '本次近处未报告';
   const parked = c.parkedBoat
-    ? `；最近停靠原船：${c.parkedBoat.name}#${c.parkedBoat.entityId} 位于 [${c.parkedBoat.at.join(', ')}]（约 ${c.parkedBoat.distance} 格）`
+    ? `；${c.parkedBoat.loaded ? '原船' : '上次泊位（未加载）'} ${c.parkedBoat.name}#${c.parkedBoat.entityId} [${c.parkedBoat.at.join(', ')}]（约 ${c.parkedBoat.distance} 格）`
     : '';
   return `${mounted}；已见船：${visible}（非全域搜索，归属/空座待核）${parked}`;
 }
@@ -370,7 +370,7 @@ export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): strin
   const next = hull?.name && Number.isSafeInteger(hull.entityId) ? boatContinuation(hull.name, hull.entityId!, !!riding)
     : c.carriedBoats ? '长段通航水面优先用随身船，无需再造；放船后按回执实体号乘坐。'
     : c.parkedBoat
-      ? `优先走回上次停靠的原船 ${c.parkedBoat.name}#${c.parkedBoat.entityId} 泊位 [${c.parkedBoat.at.join(', ')}]（约 ${c.parkedBoat.distance} 格）继续航行，无需重新找木造船。`
+      ? '沿岸靠近泊位，重新核实船和空座后再乘坐。'
     : c.inWater
       ? `当前泡在水中不能放工作台造船；先回${shoreText}站稳再造船，小水沟/窄流直接游过即可。`
       : '长段通航水面先在岸上确认可用船，无船先在岸上造 1 条再下水；小水沟不用船。';

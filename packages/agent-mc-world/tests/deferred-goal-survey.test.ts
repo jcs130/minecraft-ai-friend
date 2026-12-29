@@ -39,6 +39,20 @@ describe('separate pending inspections from independent work without waiving pro
     call(t,{done:1});
     expect(t.list).toHaveLength(1);
   });
+  it('keeps a survey pending when an independent supply step describes a viable route, not a built road',()=>{
+    const t=mixed(), old=t.list[0]!;
+    old.status='blocked';
+    const next={...edit,text:'白天沿可达路线收集物资',plan:[{...hunt,do:'沿安全路线寻找食物'},arrow]};
+    for(const doIt of ['沿原路寻找食物','沿可达路线铺设小路','沿可达路线复核石桥','检查后沿可达路线继续']){
+      const failed=call(t,{revise:{...next,plan:[{...hunt,do:doIt},arrow]}});
+      expect(failed).not.toContain('goal-revision');
+      expect(t.list[0]?.revision).toBe(1);
+    }
+    const reply=call(t,{revise:next});
+    expect(JSON.parse(reply)).toMatchObject({kind:'goal-revision',retainedSurveyStep:3,goalCompleted:false});
+    expect(old.plan.steps[2]).toMatchObject({verify:[path],state:'pending',evidence:null,completedAt:null});
+    expect(old.status).toBe('blocked');
+  });
   it('keeps a paused goal paused and never rewrites a plan on a read',()=>{
     const t=mixed();
     t.list[0]!.status='paused';

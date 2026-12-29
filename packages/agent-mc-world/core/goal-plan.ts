@@ -108,6 +108,8 @@ export interface GoalProbeContext {
   /** A delayed pickup may only close the last observation while the same body is at rest. */
   mayReadLatePickup?():boolean;
   pathProof?(probe: PathProbe): CheckResult;
+  /** Read-only guidance. Not an input to verification. */
+  boundTrailHint?(probe: PathProbe, blocked?: boolean): string | undefined;
   /** A step-bound observation of the body, never sourced from a tool argument. */
   passage?(step: GoalPlanStep): PassageReceipt | undefined;
   inventoryInFlight?: {taskId:number; step:number; skill:string};

@@ -3,6 +3,7 @@
  *
  * 只管一格一格地放与站位,放什么、放成什么形状由技能族决定。
  */
+import { pavingConflict } from './paved-space.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate as yieldPlacementSearch } from 'node:timers/promises';
 import type { Bot } from 'mineflayer';
@@ -1408,6 +1409,7 @@ export async function placeBlockNearby(
   let lastError = '';
   let vanished = false;
   let skippedScaffold = 0;
+  let skippedPavement: string | undefined;
   const isDirectStationSlot = (at: NonNullable<ReturnType<Bot['blockAt']>>): boolean =>
     AIR_NAMES.has(at.name)
     || isVanillaPlaceReplaceable(at.name)
@@ -1438,6 +1440,8 @@ export async function placeBlockNearby(
       for (const [dx, dz] of ringOffsets) {
         checkAbort(ctx);
         const spot = me.offset(dx, pass === 'lower' ? -1 : 0, dz);
+        const reserved=pavingConflict(bot,'place',spot,block);
+        if (reserved) { skippedPavement=reserved; continue; }
         if (pass === 'lower' && !lowerSlot(spot)) continue;
         let at = bot.blockAt(spot);
         const below = bot.blockAt(spot.offset(0, -1, 0));
@@ -1484,6 +1488,8 @@ export async function placeBlockNearby(
           await placeWithDispatch(bot, below, 'up', undefined, () => {
             checkAbort(ctx);
             if (!stillInScope()) throw new SkillBlocked('放置工作站前连接或世界已变化');
+            const reserved=pavingConflict(bot,'place',spot,block);
+            if (reserved) throw new SkillBlocked(reserved,[],'local','protection-denied');
             if (pass === 'lower' && (!lowerSlot(spot) || bodyInWater(bot))) {
               throw new SkillBlocked('低一格的工作站位置已不再适用，重新确认地面');
             }
@@ -1534,6 +1540,7 @@ export async function placeBlockNearby(
         `当前泡在水里，无法在水中放置${station.label}（${stock}）；请勿在水中 excavate 或 build 垫脚，先返回已确认的干燥岸点站稳后再合成。`,
       );
     }
+    if (skippedPavement) throw new SkillBlocked(skippedPavement,[],'local','protection-denied');
     const why = skippedScaffold > 0
       ? '脚边仅有临时垫脚可借力，为防设施悬空或卡死支撑，不在临时垫脚上放工作站'
       : '脚边没有稳定的永久实心落脚地面，不会为了放工作站凭空在半空伸临时垫脚';

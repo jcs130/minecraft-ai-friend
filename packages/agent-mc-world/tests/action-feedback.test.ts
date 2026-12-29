@@ -16,6 +16,36 @@ it('separates client acceptance from a verified command effect without relying o
 });
 const clean: Array<() => void> = [];
 afterEach(() => { while (clean.length) clean.pop()!(); vi.useRealTimers(); });
+it('marks active travel in a fresh ordinary terrain sweep without hiding facts or interrupting recovery',async()=>{
+  const {exec,call,bot}=rig();
+  const base=exec.status();
+  const queue={...base,running:{id:41,skill:'goto',stepIndex:0}} as any;
+  vi.spyOn(exec,'status').mockImplementation(()=>queue);
+  const fan={mode:'rays',rays:[[0,0,8],[0,-90,8],[0,90,8],[0,180,8]]};
+  const observe=async(extra={})=>{
+    bot.entity.position.x++;
+    return await call('mc_observe',{...fan,...extra});
+  };
+  const first=await observe();
+  expect(first.text).toContain('#41 goto 执行中');
+  expect(first.text).toContain('end_turn');
+  expect(first.data.summaryPoll).toBeUndefined();
+  expect(first.data.changed).toBe(true);
+  expect(first.data.readout).toEqual(first.meta.observation);
+  expect(first.text).toContain('clearBearings');
+  queue.running.skill='find';
+  expect((await observe()).text).toContain('#41 find 执行中');
+  queue.hold='rescue';
+  expect((await observe()).text).not.toContain('end_turn');
+  queue.hold=null;
+  expect((await observe({detail:'full'})).data.rays).toHaveLength(4);
+  expect((await observe({rays:[[0,0,8]]})).text).not.toContain('end_turn');
+  bot.health=7;
+  expect((await observe()).text).not.toContain('end_turn');
+  bot.health=20;
+  queue.running.skill='flee';
+  expect((await observe()).text).not.toContain('end_turn');
+});
 function rig() {
   const r = methodHarness('1.21.11');
   clean.push(r.close);
@@ -1155,4 +1185,28 @@ it('does not pool independent admission failures against the same arguments', ()
   expect(win.note('world', 'content', reject('stow.goalReserve'), 1).terminalNoRetry).not.toBe(true);
   expect(win.note('world', 'content', reject('stow.goalReserve'), 2).terminalNoRetry).toBe(true);
   expect(win.note('other', 'content', reject('stow.goalReserve'), 3).terminalNoRetry).not.toBe(true);
+});
+
+it('deduplicates only the unused reach past a confirmed face, retaining a fresh frame, risks and raw evidence',async()=>{
+  const {call,bot,set}=rig();
+  set(0,65,-2,'stone');
+  set(-3,65,0,'glass');
+  const rays=(n:number)=>({mode:'rays',rays:[[0,0,n],[0,90,n]]});
+  const first=await call('mc_observe',rays(6));
+  expect(first.data.summary.blockHits).toBe(2);
+  const further=await call('mc_observe',rays(12));
+  expect(further.data).toMatchObject({summaryPoll:'same_ray_hits',summary:first.data.summary,changed:true});
+  expect(further.meta.observation).toEqual(further.data.readout);
+  expect(further.data.readout.revision).not.toBe(first.data.readout.revision);
+  expect(further.text.length).toBeLessThan(first.text.length);
+  bot.health-=1;
+  expect((await call('mc_observe',rays(8))).data.summaryPoll).toBeUndefined();
+  set(-3,65,0,'air');
+  expect((await call('mc_observe',rays(7))).data.summaryPoll).toBeUndefined();
+  expect((await call('mc_observe',rays(9))).data.summaryPoll).toBeUndefined();
+  set(-3,65,0,'glass');
+  expect((await call('mc_observe',rays(10))).data.summaryPoll).toBeUndefined();
+  const raw=await call('mc_observe',{...rays(16),detail:'full'});
+  expect(raw.data.rays.map((r:any)=>r.range)).toEqual([16,16]);
+  expect(raw.data.summaryPoll).toBeUndefined();
 });

@@ -1,6 +1,8 @@
 import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
 import {resolveInventoryLabel} from './goal-acquisition.ts';
 import {materialOutput, naturalSearchLabel} from './goal-output.ts';
+import type { PathProbe } from './path-proof.ts';
+import type { PositionXYZ } from './blueprint.ts';
 import {zhName} from './names.ts';
 import {isNaturalLogName} from './navigation-stewardship.ts';
 
@@ -948,25 +950,38 @@ export function pendingPlacementReading(goal: MinecraftGoal, ctx?: GoalProbeCont
 /** A pending surface proof names a paving material but is not a bill. Hold
  * at most one carried working stack, bounded by the planned span. Never ask
  * to mine its length or infer the number of absent blocks. A linked design
- * already has a measured bill. A hold does not prevent construction. */
+ * already has a measured bill. A hold does not prevent construction.
+ * A sighted opening is an actual shortfall: include it in the supply view
+ * and protect that much even during a detour. Never infer a hole from text. */
 export function reserveCarriedPathMaterials(
   needs: ReturnType<typeof goalRequirements>,
   goals: readonly Pick<MinecraftGoal,'slot'|'status'|'plan'|'blueprint'>[],
   world: string,
   registry: Readonly<Record<string,{stackSize?:number}>>,
   stacks: readonly {name:string;count:number}[],
+  gaps?: (p:PathProbe)=>readonly PositionXYZ[],
+  reserve=true,
 ): void {
   if (!world) return;
+  const measured=new Map<string,Set<string>>();
   for (const g of goals) {
-    if (g.blueprint || g.status === 'paused' || g.status === 'blocked') continue;
+    if (g.blueprint || g.status === 'paused') continue;
     for (const step of g.plan?.steps ?? []) {
-      if (step.state !== 'pending' || step.blocker) continue;
+      if (step.state !== 'pending') continue;
       for (const p of step.verify ?? []) {
         if (p.source !== 'path' || p.dimension !== world || !Object.hasOwn(registry,p.is)) continue;
         const held = stacks.reduce((n,s)=>s.name === p.is ? n+s.count : n,0);
         const cap = registry[p.is]?.stackSize ?? 64;
         const span = 1+Math.max(Math.abs(p.at[0]-p.to[0])+Math.abs(p.at[2]-p.to[2]),Math.abs(p.at[1]-p.to[1]));
-        const required = Math.min(held,cap,Math.max(span,p.minCells));
+        const missing=gaps?.(p) ?? [];
+        if (missing.length) {
+          const cells=measured.get(p.is) ?? new Set<string>();
+          for (const at of missing) cells.add(at.join(','));
+          measured.set(p.is,cells);
+        }
+        const heldForWork = reserve && g.status!=='blocked' && !step.blocker
+          ? Math.min(held,cap,Math.max(span,p.minCells)) : 0;
+        const required=Math.max(heldForWork,missing.length ? measured.get(p.is)!.size : 0);
         if (!Number.isSafeInteger(required) || required<=0) continue;
         const existing = needs.find(n=>n.item === p.is);
         if (!existing) needs.push({item:p.is,required,slots:[g.slot]});
