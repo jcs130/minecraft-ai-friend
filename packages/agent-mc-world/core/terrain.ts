@@ -641,15 +641,16 @@ export function narrateWorldSegments(
   if (!s.blocksScanned) {
     structLines.push('这一份没扫方块和地形，周围有什么不知道。');
   } else {
-    structLines.push(
-      s.nearbyBlocks.length > 0
-        ? '看得见的：' +
-            s.nearbyBlocks
-              .map((b) => `${whereIs(b.direction, b.distance, b.dy)}是${zhName(b.name)}${blockSuffix(b)}${blockCoordinateSuffix(b)}`)
-              .join('、') +
-            '。'
-        : '当前已读且可见区域未见可报告的人工方块；未加载或被遮挡区域仍未知。',
-    );
+    const { locations, history, others } = nearbyContainers(s);
+    if (locations) structLines.push(locations);
+    if (history) structLines.push(history);
+    if (others.length) {
+      structLines.push('看得见的：' + others
+        .map((b) => `${whereIs(b.direction, b.distance, b.dy)}是${zhName(b.name)}${blockSuffix(b)}${blockCoordinateSuffix(b)}`)
+        .join('、') + '。');
+    } else if (!locations) {
+      structLines.push('当前已读且可见区域未见可报告的人工方块；未加载或被遮挡区域仍未知。');
+    }
   }
   const structCmp = s.nearbyBlocks.map((b) =>
     `块:${b.name}|${b.x},${b.y},${b.z}|${isDoorOrGate(b.name) ? '' : `${b.direction ?? '脚边'}|${distBucket(b.distance)}|${dyBand(b.dy)}`}|${contentsCmp(b.contents)}|${stateCmpOf(b)}`,
@@ -698,10 +699,18 @@ export function narrateWorldSegments(
 }
 
 /**
- * 世界快照事件与其余事件正文那一份(全量形态):各段按序拼接。
+ * 首次到场优先传达当前容器位置。历史仅作补充，放在背包与实体读数之后。
  */
 export function narrateWorld(s: WorldSnapshot, near?: string | null): string {
-  return narrateWorldSegments(s, near).map((g) => g.text).filter(Boolean).join('\n');
+  // The first frame can be clipped before structure, even by the bag alone.
+  // Keep health first and project each visible container exactly once.
+  const { locations, history, others } = nearbyContainers(s);
+  const rest = locations ? { ...s, nearbyBlocks: others } : s;
+  return narrateWorldSegments(rest, near).flatMap(g => {
+    if (locations && g.key === 'body') return [g.text, locations];
+    if (locations && g.key === 'structure') return [others.length ? g.text : '', history];
+    return [g.text];
+  }).filter(Boolean).join('\n');
 }
 
 function companionObservation(e: EntityInfo): { key: string; label: string } | undefined {
@@ -783,7 +792,7 @@ function blockSuffix(b: WorldSnapshot['nearbyBlocks'][number]): string {
       + (soil.moisture ? `，moisture ${soil.moisture.value}/${soil.moisture.max}` : soil.name === 'farmland' ? '，moisture 未读到' : '') + '）';
   }
   if (b.moisture) return `（moisture ${b.moisture.value}/${b.moisture.max}）`;
-  return containerSuffix(b.contents);
+  return '';
 }
 
 /**
@@ -810,11 +819,35 @@ function isDoorOrGate(name: string): boolean {
   return name.endsWith('_door') || name.endsWith('_fence_gate');
 }
 
-function containerSuffix(contents: ItemStack[] | null | undefined): string {
-  if (contents === undefined) return '';
-  if (contents === null) return '（没开过）';
-  if (contents.length === 0) return '（空的）';
-  return `（${narrateInventory(contents)}）`;
+/** Only the visibility-filtered snapshot supplies positions. No lookup of unseen sites. */
+function nearbyContainers(s: WorldSnapshot) {
+  const containers = s.blocksScanned ? s.nearbyBlocks.filter(b => CONTAINER_BLOCKS.has(b.name)) : [];
+  if (!containers.length) return { locations: '', history: '', others: s.nearbyBlocks };
+  // Put live anchors ahead of all historical data. Item names, especially
+  // custom ones, must never push the next usable coordinate off the page.
+  const locations = containers.map(b => `${whereIs(b.direction, b.distance, b.dy)}是${zhName(b.name)}${blockCoordinateSuffix(b)}`);
+  const history: string[] = [];
+  let more = false;
+  for (const b of containers) {
+    if (b.contents === undefined) continue;
+    const at = `[${b.x},${b.y},${b.z}]`;
+    if (b.contents === null) history.push(at + '没开过');
+    else if (!b.contents.length) history.push(at + '上次为空');
+    else {
+      const preview = b.contents.length <= 3 ? narrateInventory(b.contents) : '';
+      if (preview && preview.length <= 30 && !/[\r\n]/u.test(preview)) history.push(at + '上次' + preview);
+      else {
+        history.push(at + '上次有物品');
+        if (!FURNACE_BLOCKS.some(name => name === b.name)) more = true;
+      }
+    }
+  }
+  return {
+    locations: '可见容器：' + locations.join('、') + '。',
+    history: (history.length ? '容器历史：' + history.join('；') + '。' : '')
+      + (more ? '箱内历史用 mc_bag({detail:"storage",at:[x,y,z]})。' : ''),
+    others: s.nearbyBlocks.filter(b => !CONTAINER_BLOCKS.has(b.name)),
+  };
 }
 
 function contentsCmp(contents: ItemStack[] | null | undefined): string {
