@@ -322,10 +322,48 @@ export function isMaterialShortageReason(reason: string): boolean {
 export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' | null {
   if (isExplicitPermanentCancel(reason)) return null;
   if (isMaterialShortageReason(reason)) return 'shortage';
-  const defer = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做|补齐后再|补齐后续建|凑齐后再|齐了再)(?=$|[\s，,。;；！!]|等|建|盖|做|续|来)/u.test(reason)
-    || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
+  // A task noun need not be a separate word in Chinese. Match the *end*
+  // of a decision clause so "修桥暂缓" counts, but "暂停站" is not a decision.
+  const clauses = reason.normalize('NFKC').split(/[，,。；;：:！!？?\n]/u).map(s => s.trim());
+  const defer = clauses.some(s =>
+    /(?:暂缓|暂停|搁置一下|先搁置|稍后继续|稍后再做|明天再做|补齐后再|补齐后续建|凑齐后再|齐了再)(?=$|\s|等|建|盖|做|续|来)/u.test(s)
+    || /(?:稍后|以后|改天|明天|白天|天亮|回头|之后|下次).{0,12}再(?:回来|试|探|找|走|做|建|采|继续|恢复|顺手)/u.test(s)
+    || /先(?:转去|转做|做|去做)(?:其他|别的)/u.test(s)
+    || /\b(?:pause|paused|defer|deferred)(?: (?:this|it|the goal))?(?:[.!]?$| for now\b| until\b)/iu.test(s)
+    || /\b(?:resume|retry|try again|come back|continue) (?:later|tomorrow|after|when|at dawn)\b/iu.test(s));
   if (defer) return 'defer';
   return null;
+}
+
+/** Parsing and mutation share the same intent check. Typed callers can skip
+ * parsing and the slot can acquire a new blocker between these two steps.
+ * Refuse a conflicting write without inferring a pause, success or restoration. */
+function dropRefusal(slot: number, reason: string, existing?: MinecraftGoal):
+  { error: string; code?: 'MATERIAL_SHORTAGE_DROP' } | undefined {
+  // Keep cancellation separate from success. A short, explicit claim of
+  // completion must use the real completion checks, even on a paused slot.
+  if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
+    return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
+  }
+  const deferral = isTemporaryDeferralReason(reason);
+  if (deferral === 'shortage') {
+    return { code: 'MATERIAL_SHORTAGE_DROP', error: materialShortageDropError(slot) };
+  }
+  if (deferral === 'defer') {
+    return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
+  }
+  // Structured state guard: if this goal is already structurally marked blocked
+  // for material shortage, do not allow an unconfirmed non-permanent drop even
+  // when the drop reason omits shortage keywords.
+  if (!isExplicitPermanentCancel(reason)) {
+    if (existing && (existing.blockerKind === 'material_shortage'
+      || (existing.status === 'blocked' && isMaterialShortageReason(existing.blockerReason ?? '')))) {
+      return {
+        code: 'MATERIAL_SHORTAGE_DROP',
+        error: materialShortageDropError(slot, `当前处于结构化缺料阻塞状态：${existing.blockerReason ?? '材料缺口未补齐'}`),
+      };
+    }
+  }
 }
 
 /** Format a consistent MATERIAL_SHORTAGE_DROP rejection message. */
@@ -625,34 +663,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
       || typeof reason !== 'string' || reason.length > 2000) {
       return { error: '明确撤销用 drop:{slot,expectedRevision,reason}，说明撤销依据（1..2000 字）。临时受阻用 block。' };
     }
-    // Keep cancellation separate from success. A short, explicit claim of
-    // completion must use the real completion checks, even on a paused slot.
-    if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
-      return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
-    }
-    // A stated deferral must not silently delete a live slot. Recognize BOTH
-    // structured material-shortage goal state AND shortage/deferral reasons.
-    // Never perform a different write on the caller's behalf.
-    const deferral = isTemporaryDeferralReason(reason);
-    if (deferral === 'shortage') {
-      return { code: 'MATERIAL_SHORTAGE_DROP', error: materialShortageDropError(slot) };
-    }
-    if (deferral === 'defer') {
-      return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
-    }
-    // Structured state guard: if this goal is already structurally marked blocked
-    // for material shortage, do not allow an unconfirmed non-permanent drop even
-    // when the drop reason omits shortage keywords.
-    if (table && !isExplicitPermanentCancel(reason)) {
-      const existing = table.list.find(g => g.slot === slot);
-      if (existing && (existing.blockerKind === 'material_shortage'
-        || (existing.status === 'blocked' && isMaterialShortageReason(existing.blockerReason ?? '')))) {
-        return {
-          code: 'MATERIAL_SHORTAGE_DROP',
-          error: materialShortageDropError(slot, `当前处于结构化缺料阻塞状态：${existing.blockerReason ?? '材料缺口未补齐'}`),
-        };
-      }
-    }
+    const refused = dropRefusal(slot, reason, table?.list.find(g => g.slot === slot));
+    if (refused) return refused;
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason,
       ...(typeof body.cancelProject==='string' ? { cancelProject:body.cancelProject } : {}) } };
   }
@@ -1140,6 +1152,10 @@ export function applyGoal(
     const revision = hit.revision ?? 1;
     if (op.confirmation && op.confirmation.expectedRevision !== revision) {
       return `[mc_goal 失败] #${hit.slot} 未撤销，expectedRevision 与当前 v${revision} 不符。用 {} 核对。`;
+    }
+    if (op.confirmation) {
+      const refused = dropRefusal(hit.slot, op.confirmation.reason, hit);
+      if (refused) return '[mc_goal 失败] ' + refused.error;
     }
     if (!op.confirmation && (hit.status === 'blocked' || hit.status === 'paused' || hit.plan.steps.some(s => s.blocker))) {
       return `[mc_goal 失败] #${hit.slot} v${revision} 未撤销。先排障，暂时无解可做别的；条件变化后核实再用 {"resume":${hit.slot}}。仅确已取消才用 drop:{slot,expectedRevision,reason}。`;
