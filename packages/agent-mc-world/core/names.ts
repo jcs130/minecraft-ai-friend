@@ -385,6 +385,7 @@ export function normalizeLegacyMcZhText(text: string): string {
 }
 
 const LEGACY_ZH_ITEM_ALIASES: Readonly<Record<string, string>> = {
+  '砂砾': 'gravel',
   '罂粟': 'poppy',
   '罂粟花': 'poppy',
   '虞美人': 'poppy',

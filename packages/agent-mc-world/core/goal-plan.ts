@@ -1,3 +1,4 @@
+import { acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { attestedChange, type ProductionChange, type ProductionReport } from './goal-production.ts';
@@ -57,6 +58,7 @@ interface GoalEvidence {
 
 interface GoalJudgmentEvidence {
   production?: ProductionChange;
+  acquisition?: AcquisitionReceipt;
   depositId?: string;
   verifiedAttempt?: string;
   observation?: import('./goal-exploration.ts').ExplorationEvidence;
@@ -101,6 +103,8 @@ export interface GoalProbeContext {
   world: CheckWorld;
   visibleCell?(x:number, y:number, z:number): boolean;
   productionReports?():Iterable<ProductionReport>;
+  /** A delayed pickup may only close the last observation while the same body is at rest. */
+  mayReadLatePickup?():boolean;
   pathProof?(probe: PathProbe): CheckResult;
   inventoryInFlight?: {taskId:number; step:number; skill:string};
   inventoryReady?(): boolean;
@@ -1559,7 +1563,7 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
@@ -1578,6 +1582,22 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 // the same rules. In particular a replay cannot turn a refusal into credit.
 function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
+  if (acquisitionPending(step,trimmed)) {
+    return {ok:false,incomplete:true,error:'第 '+stepNumber+' 步入包结果仍未核实，先等掉落结算或查看背包。不要重做或把目击当成实收'};
+  }
+  if (!acquisitionValid(step,trimmed,receipt?.acquisition)) {
+    const required=acquisitionRequest(step);
+    const missing=required?.via==='source' ? '需背包实有 '+required.item+' 或给出当前可见 '+required.block+' 的准确 [x,y,z]'
+      : '需同世界本步的实测入包增量。等待同步，已有物资请直接核对库存，不要为补证重复攻击';
+    return {ok:false,incomplete:true,error:'第 '+stepNumber+' 步缺实据，'+missing};
+  }
+  // A pillar can rescue the player. That alone cannot attest a second,
+  // explicit stair-access condition. Leave observations of access open.
+  if (/(?:且|并)(?:确认)?(?:螺旋)?(?:楼梯|台阶|阶梯)(?:能走|可走|能通行|可通行)/u.test(step.judgment??'')
+      && /塔垫|垫柱|垫高|垫回|搭柱|传送|瞬移/u.test(trimmed)
+      && !/(?:实走|走过|走通|走完)(?:了)?(?:螺旋)?(?:楼梯|台阶|阶梯)|(?:楼梯|台阶|阶梯)(?:已实走|已走通|实走通过)/u.test(trimmed)) {
+    return {ok:false,incomplete:true,error:'脱困不等于楼梯已通。先保留安全落点，另行核实楼梯通行，无法验走时记录阻碍。'};
+  }
   if (invalidMiningJudgment(step, trimmed, receipt?.observation)) {
     return { ok: false, incomplete: true, error: '第 ' + stepNumber + ' 步没登记，需本步实际产物，不能以地标或自行放宽条件替代' };
   }
