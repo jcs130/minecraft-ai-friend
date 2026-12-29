@@ -259,7 +259,14 @@ export class ProximityVoiceLane {
           world:this.context?.world??null,transport:this.context?.nativeUpload?'simple-voice-chat':'mcagent:voice',outputMode:config.outputMode,speechSource:config.speechSource??'artifact',connectionError:this.connectionError,serverAcknowledged:this.serverAcknowledged,
           audioProducerConfigured:!!config.audioProducerUrl,autoSpeechOff:this.context?.nativeUpload?'not applicable to SVC':'requested; server acknowledgement not verified',
           serverHearingReady:this.serverHearingReady(),autoSpeechOffRequested:this.autoSpeechOffRequested,activeRequest:this.active?.requestId??null,
-          recent:[...this.receipts.values()].slice(-6),audience:'nearby game players; livestream mirror only in live-and-game mode'})};
+          // Status is an index, not a transcript. Full receipts remain
+          // available by their original ID; sent does not prove hearing.
+          recent:[...this.receipts.values()].slice(-6).map(r=>({
+            requestId:r.requestId,createdAt:r.createdAt,world:{key:r.world?.key ?? null},
+            game:{state:r.game.state},broadcast:{state:r.broadcast.state},
+            nearbyText:r.nearbyText && {state:r.nearbyText.state},recipientHeard:'unknown',
+          })),detail:this.receipts.size ? 'status + requestId' : undefined,
+          audience:'nearby game players; livestream mirror only in live-and-game mode'})};
       }
       if(!this.client||!this.context)throw Error('VOICE_AUTHENTICATED_PLAY_AND_NATIVE_WORLD_REQUIRED');
       const requestId=args.requestId??randomUUID();if(typeof requestId!=='string'||!uuid.test(requestId))throw Error('VOICE_REQUEST_UUID_REQUIRED');

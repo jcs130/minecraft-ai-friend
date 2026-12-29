@@ -231,6 +231,27 @@ describe('independent game voice lane',()=>{
      expect(writes).toEqual([]);expect(uploads).toEqual([id]);
    }finally{await lane.stop();http.closeAllConnections();http.close();}
  });
+ it('summarizes recent status without replaying voice content and keeps each full receipt by ID',async()=>{
+   const f=laneFixture({speechSource:'server',caption:true});
+   try {
+     const ids=Array.from({length:7},()=>randomUUID());
+     for(const requestId of ids) {
+       expect((await f.lane.call({action:'speak',requestId,text:'private fixture audio'})).failed).toBeUndefined();
+       await eventually(()=>f.changes.some(r=>r.requestId===requestId && r.game.state==='sent' && r.nearbyText?.state==='sent'));
+     }
+     const summary=(await f.lane.call({action:'status'})).text;
+     const recent=JSON.parse(summary).recent;
+     expect(recent.map((r:any)=>r.requestId)).toEqual(ids.slice(-6));
+     expect(recent[0]).toMatchObject({world:{key:'minecraft:town'},game:{state:'sent'},nearbyText:{state:'sent'},recipientHeard:'unknown'});
+     expect(summary).not.toMatch(/private fixture|fingerprint|timings|audioProducerUrl|deliveries/);
+     expect(summary.length).toBeLessThan(2400);
+     for (const requestId of [ids[0],ids[6]]) {
+       const full=JSON.parse((await f.lane.call({action:'status',requestId})).text);
+       expect(full).toMatchObject({requestId,nearbyText:{deliveries:[{text:'private fixture audio'}]},fingerprint:expect.any(String)});
+     }
+     expect(f.ops.filter(op=>op==='say')).toHaveLength(7);
+   } finally {await f.lane.stop();}
+ });
  it('sends one server-selected utterance without WAV production and keeps a durable receipt',async()=>{
    const file=join(await mkdtemp(join(tmpdir(),'server-voice-')),'ledger.json');
    const f=laneFixture({file,speechSource:'server',caption:true,url:'unused by server speech'});

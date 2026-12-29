@@ -122,16 +122,20 @@ export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], 
   if(item) return {item,required:target.required};
 }
 
+// Resolve the whole label once. Neither an ambiguous translation nor a
+// missing registry item is a zero count.
+function exactOutputItem(name:string, registry:Readonly<Record<string,unknown>>, labels = stockLabels(registry)) {
+  return Object.hasOwn(registry,name) ? name : labels.has(name) ? labels.get(name)
+    : name==='箭矢' && Object.hasOwn(registry,'arrow') ? 'arrow' : undefined;
+}
+
 /** A positive bag count is necessary but not sufficient for 'acquire/craft X
  * and check inventory'. Only match a single material in the local registry. */
 export function inventoryOutput(step: MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
   if (!registry || step.verify?.length) return;
   const output=materialOutput(step);
   if (!output) return;
-  const name=output.label;
-  const labels=stockLabels(registry);
-  const item=Object.hasOwn(registry,name) ? name : labels.has(name) ? labels.get(name)
-    : name==='箭矢' && Object.hasOwn(registry,'arrow') ? 'arrow' : undefined;
+  const item=exactOutputItem(output.label,registry);
   if (item) return {action:output.action,item};
 }
 
@@ -717,6 +721,11 @@ export function goalStockReadings(
       if (step.state==='pending' && !step.verify?.length && step.do) {
         const label=/^(?:寻找|找)\s*(?:minecraft:)?([a-z0-9_]{2,64}|[\u3400-\u9fff]{1,20})\s*来源(?:[：:，,。；;]|$)/u.exec(step.do.trim())?.[1];
         if (label) include(Object.hasOwn(registry,label)?label:labels.get(label));
+        // A reminder to find a source is not a production requirement.
+        if (purpose==='display' && !label) {
+          const source=/^(?:补齐|补足|补充)\s*(?:minecraft:)?([a-z0-9_]{2,64}|[\u3400-\u9fff]{1,20})\s*来源(?:[：:，,。；;]|$)/u.exec(step.do.trim())?.[1];
+          if (source) include(exactOutputItem(source,registry,labels));
+        }
       }
     }
     // Legacy textual cards often disagree about current stock. Only exact
@@ -737,7 +746,8 @@ export function goalStockReadings(
         for (let i = Math.max(0,name.length-20); i < name.length; ++i) {
           const suffix = name.slice(i);
           if (!labels.has(suffix)) continue;
-          if (i === 0 || /(?:随身|背包|包中|身上|带有|手上|现有|收集|需|还差|缺|有|补|带|留|余|备|取|存|剩|凑齐|备足)$/u.test(name.slice(0,i)))
+          if (i === 0 || (purpose==='display' && /(?:获得|取到|制得|合成)$/u.test(name.slice(0,i)))
+            || /(?:随身|背包|包中|身上|带有|手上|现有|收集|需|还差|缺|有|补|带|留|余|备|取|存|剩|凑齐|备足)$/u.test(name.slice(0,i)))
             include(labels.get(suffix), fromBlocker);
           break; // never fall back to a shorter ambiguous suffix
         }

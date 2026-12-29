@@ -28,6 +28,38 @@ export function lostPathProbe(previous:GoalPlan,next:GoalPlan) {
   return pathProbes(previous).find(p=>!requested.some(n=>sameEndpoints(n,p) && n.is===p.is && n.minCells>=p.minCells &&
       (!p.walk || (n.walk && n.at.join(',')===p.at.join(',')))));
 }
+/** A stand-alone survey inherited by a mixed plan may move behind the
+ * independent work when the owner explicitly revises it. Treat an omitted
+ * check as deferred, never as permission to delete it or to carry its result.
+ * Unknown dependency, construction, changed path and walk contracts fail closed. */
+export function deferredSurvey(goal: MinecraftGoal, title: string, next: GoalPlan, world: string): GoalPlanStep | undefined {
+  const previous = goal.plan.steps;
+  if (previous.length < 2 || !next.steps.length || next.steps.some(s => s.verify?.length)) return;
+  const measured = previous.filter(s => s.verify?.length);
+  const audit = measured[0];
+  if (!audit || measured.length !== 1 || audit.verify?.length !== 1) return;
+  const p = audit.verify[0];
+  if (p?.source !== 'path' || p.walk || p.dimension !== world) return;
+  // Only a single unqualified survey. A promise to fix the road, reach
+  // an endpoint or certify a journey must never move implicitly.
+  if (!/^(?:(?:再|重新)?(?:核验|验证|复核|核对|检查|确认)(?:旧|原|现有)?(?:[\p{Script=Han}]{0,6})(?:路|径|道|桥)(?:是否)?连通(?:性)?|(?:verify|check) (?:the )?(?:road|path|trail) connectivity)$/iu.test(audit.do.trim())
+      || /建|修|补|改|拆|铺|造|搭|绕|走|通过|到达/u.test(audit.do)) return;
+  for (const text of [goal.text, title]) {
+    const primary = text.split(/[。；;！!\n]/u,1)[0]!;
+    if (!primary.trim() || route.test(primary) || connection.test(primary) || /路|桥/u.test(primary) || commitsConstruction(text)) return;
+  }
+  const steps = [...previous, ...next.steps];
+  for (const s of steps) {
+    if (s.id || s.dependsOn?.length || s.state !== 'pending') return;
+    if (s === audit) continue;
+    const text = s.do + ' ' + (s.judgment ?? '');
+    if (route.test(text) || connection.test(text) || construct.test(text)
+        || /路|桥|起点|终点|前置|第[一二三四五六七八九十\d]+步|(?:核验|复核|验收|检查)后/u.test(text)) return;
+  }
+  if (!next.steps.some(n => previous.some(s => s !== audit && s.do === n.do))) return;
+  return {do:audit.do, verify:[structuredClone(p)], state:'pending', judgment:null, evidence:null, completedAt:null};
+}
+
 export function overlapsPath(a:GoalPlan,b:GoalPlan,previous?:GoalPlan) {
   const old=previous ? pathProbes(previous) : [];
   const added=pathProbes(b).filter(n=>!old.some(p=>sameEndpoints(p,n)));
