@@ -50,12 +50,13 @@ export function methodHarness(version = '1.20.6', createWorld = () => new Minecr
   const exec = new Executor({ getBot: () => bot as unknown as Bot,
     report: report => internals.onTaskReport(report), log: host.log, nextId: nextTaskId() });
   Object.assign(world, { host, executor: exec, bridge: { bot, invSynced: true, connected: true } });
-  const timer = setInterval(() => {
+  const physicsFrame = () => {
     if (bot.physicsEnabled) { const state = new PlayerState(bot, bot.controlState); bot.physics.simulatePlayer(state, blockWorld); state.apply(bot); }
     bot.emit('physicsTick');
-  }, 50);
+  };
+  const timer = setInterval(physicsFrame, 50);
   const detach = watchFlightAbilities(bot as unknown as Bot);
-  return { world, exec, bot, said, keys, host, runner: internals.methods,
+  return { world, exec, bot, said, keys, host, physicsFrame, runner: internals.methods,
     set: (x: number, y: number, z: number, block: string | number) => cells.set(new Vec3(x, y, z).toString(), block),
     close: () => { internals.methods.stop('测试结束'); exec.shutdown(); clearInterval(timer); detach(); } };
 }

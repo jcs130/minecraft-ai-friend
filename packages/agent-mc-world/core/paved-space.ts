@@ -83,6 +83,12 @@ type Cell={x:number;y:number;z:number};
 type Scope={desk:Desk;paths:PathProbe[]};
 const sources=new WeakMap<Bot,()=>Scope|undefined>();
 
+// A numeric length is a shape constraint, never evidence of a finished road.
+export function boundPavingLength(desk:Desk, p:PathProbe):number|undefined {
+  const site=matchingPavement(desk,p);
+  return site ? layout(site).deck.size : undefined;
+}
+
 /** Re-evaluate session, world, anchors and contract on each candidate and at dispatch. */
 export function installPavedSpace(bot:Bot, read:()=>Scope|undefined) {
   sources.set(bot,read);
@@ -162,6 +168,26 @@ export function pavingConflict(bot:Bot, op:'break'|'place', cell:Cell, block:str
 }
 
 
+// A named break can also be attached to one explicit coordinate in
+// a manual step. Do not parse project prose, inventories or travel history.
+function* breakPoints(action:string) {
+  const gap=/(?:断点|断口|断路处|缺口|破损处|补路点|\b(?:road|path|trail) (?:gap|break)\b)/iu;
+  for (const part of action.normalize('NFKC').split(/[;。!?\n]/u)) {
+    if (!gap.test(part)) continue;
+    for (const point of part.matchAll(/[\[(]\s*(-?\d{1,8})\s*,\s*(-?\d{1,5})\s*,\s*(-?\d{1,8})\s*[\])]/gu)) {
+      const head=part.slice(0,point.index).trimEnd(), tail=part.slice(point.index+point[0].length).trimStart();
+      if (/(?:取料|补给|备料|营地|仓库|箱子|途经|中转|并非|不是|曾经|原先|排除|另一个|疑似|可能|是否|无需|若|从|经过|\b(?:via|from|storage|camp)\b)[^,]{0,24}$/iu.test(head)) continue;
+      const before=head.match(gap);
+      const namedBefore=before && /^(?:(?:位置|处|位于|坐标|在|为|:)\s*)*$/u.test(head.slice(before.index!+before[0].length));
+      const namedAfter=tail.search(gap)===0 && !/^(?:断点|缺口)(?:吗|是否|已排除)/u.test(tail);
+      if (namedBefore || namedAfter) {
+        const at=point.slice(1).map(Number) as PositionXYZ;
+        yield {min:at,max:at};
+      }
+    }
+  }
+}
+
 /** A position attached to a claimed break must approach the actual
  * trace. Remote errands, waypoints and ambiguous projects are not gaps.
  * This checks plan consistency only and never awards a step. */
@@ -169,15 +195,15 @@ export function pavedRepairIssue(desk:Desk, p:PathProbe, plan:GoalPlan):string|u
   let shape:Deck|undefined;
   for (const [i,step] of plan.steps.entries()) {
     if (!/(?:断点|断口|断路处|缺口|破损处|补路点|\b(?:road|trail|path) (?:gap|break)\b)/iu.test(step.do)) continue;
-    if (/(?:取料|补给|取回|备料|采集|仓库|箱子|途经|中转|\b(?:stock|storage|supply|via|fetch)\b)/iu.test(step.do)) continue;
-    for (const v of step.verify??[]) {
-      if (v.source!=='position' || v.region.dimension!==p.dimension) continue;
+    const errand=/(?:取料|补给|取回|备料|采集|仓库|箱子|途经|中转|\b(?:stock|storage|supply|via|fetch)\b)/iu.test(step.do);
+    const checks=errand ? [] : (step.verify??[]).flatMap(v=>v.source==='position' && v.region.dimension===p.dimension ? [v.region] : []);
+    const approaches=step.judgment && !step.verify?.length ? [...breakPoints(step.do)] : checks;
+    for (const {min,max} of approaches) {
       if (!shape) {
         const site=matchingPavement(desk,p);
         if (!site) return;
         shape=layout(site);
       }
-      const {min,max}=v.region;
       // Allow approaches within six blocks of any planned floor or
       // standing cell, including a switchback outside the endpoint box.
       if (![...shape.deck.values()].some(cell=>cell.every((x,k)=>

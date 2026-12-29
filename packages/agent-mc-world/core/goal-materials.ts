@@ -195,7 +195,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   }
   for (const g of goals) {
     if (g.status === 'paused') continue;
-    const pending = g.plan?.steps?.filter(s=>s.state === 'pending' || judgmentNeedsReview(s)) ?? [];
+    const pending = g.plan?.steps?.filter((s,i)=>s.state === 'pending' || judgmentNeedsReview(s,i)) ?? [];
     // An intermediate route is not the delivery. Only a matching handover,
     // pause/removal or explicit rescope releases the committed quantity.
     const delivery = outstandingDelivery(g,registry);

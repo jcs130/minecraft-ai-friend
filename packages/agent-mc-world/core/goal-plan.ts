@@ -3,7 +3,7 @@ import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { passageIssue, type PassageReceipt } from './goal-passage.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { attestedChange, type ProductionChange, type ProductionReport } from './goal-production.ts';
-import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
+import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, reportsPendingStep, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
 import { matchesObservedBlock } from './block-evidence.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
@@ -108,6 +108,10 @@ export interface GoalProbeContext {
   /** A delayed pickup may only close the last observation while the same body is at rest. */
   mayReadLatePickup?():boolean;
   pathProof?(probe: PathProbe): CheckResult;
+  /** One complete, uniquely anchored retrofit in this live world. No credit. */
+  boundPavingLength?(probe:PathProbe):number|undefined;
+  /** Read-only, same-session traversal trace. Never substitutes for the final path check. */
+  recentWalk?(probe:PathProbe):string|undefined;
   /** Read-only guidance. Not an input to verification. */
   boundTrailHint?(probe: PathProbe, blocked?: boolean): string | undefined;
   /** A step-bound observation of the body, never sourced from a tool argument. */
@@ -1081,23 +1085,23 @@ export function isPendingStepWithMetDependencies(plan: GoalPlan, stepIndex: numb
   if (step.dependsOn?.length) {
     return step.dependsOn.every((dep) => {
       const idx = resolveDependencyIndex(plan, dep);
-      return idx >= 0 && countsAsProgress(plan.steps[idx]!);
+      return idx >= 0 && countsAsProgress(plan.steps[idx]!,idx);
     });
   }
   if (hasDag(plan)) return true;
   for (let i = 0; i < stepIndex; i++) {
-    if (!countsAsProgress(plan.steps[i]!)) return false;
+    if (!countsAsProgress(plan.steps[i]!,i)) return false;
   }
   return true;
 }
 
-function countsAsProgress(step: GoalPlanStep) {
-  return step.state !== 'pending' && !incompleteBlockCheck(step) && !stockCheckIssue(step) && !judgmentNeedsReview(step);
+function countsAsProgress(step: GoalPlanStep, index:number) {
+  return step.state !== 'pending' && !incompleteBlockCheck(step) && !stockCheckIssue(step) && !judgmentNeedsReview(step,index);
 }
 
 export function completedGoalSteps(plan: GoalPlan): number {
   if (hasDag(plan)) return plan.steps.filter(countsAsProgress).length;
-  const first = plan.steps.findIndex(step => !countsAsProgress(step));
+  const first = plan.steps.findIndex((step,i) => !countsAsProgress(step,i));
   return first < 0 ? plan.steps.length : first;
 }
 
@@ -1105,7 +1109,7 @@ export function goalPlanSummary(plan: GoalPlan): { completed: number; total: num
   const completed = completedGoalSteps(plan);
   if (!hasDag(plan)) return { completed, total: plan.steps.length, next: plan.steps[completed] ?? null };
   const readyIdx = plan.steps.findIndex((_, idx) => isStepReady(plan, idx));
-  const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find(s => !countsAsProgress(s)) ?? null);
+  const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find((s,i) => !countsAsProgress(s,i)) ?? null);
   return { completed, total: plan.steps.length, next };
 }
 
@@ -1641,7 +1645,7 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   }
   if (unresolvedConnection(step,trimmed))
     return {ok:false,incomplete:true,error:'回执明确仍未连通，保留原目标。沿已确认的端点补齐缺口后再验收'};
-  if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed) || sourceStillMissing(step,trimmed)) {
+  if (reportsPendingStep(trimmed,stepNumber) || reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed) || sourceStillMissing(step,trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }
   const missed=passageIssue(step,trimmed,receipt?.passage) ?? distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
@@ -1680,11 +1684,13 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   }
 }
 
-export function judgmentNeedsReview(step: GoalPlanStep): boolean {
+// Array index (not the display number) also makes findIndex callbacks
+// validate the same step as the original write.
+export function judgmentNeedsReview(step: GoalPlanStep, index=0): boolean {
   if (step.state !== 'judged') return false;
   const evidence=step.evidence;
   return !step.judgment || !evidence || !('note' in evidence) || typeof evidence.note !== 'string'
-    || !evidence.note.trim() || !!judgmentIssue(step, 1, evidence.note, evidence);
+    || !evidence.note.trim() || !!judgmentIssue(step, index+1, evidence.note, evidence);
 }
 
 export function recordGoalJudgment(
@@ -1710,7 +1716,7 @@ export function recordGoalJudgment(
   const trimmed = normalizeLegacyMcZhText(note.trim());
   if (!trimmed) return { ok: false, error: 'judgment 说明不能空' };
   if (step.blocker) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步仍有阻塞记录，解除后用 resume 恢复再核验` };
-  if (judgmentNeedsReview(step)) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步原判断尚未达标，先用 reopen 重开该步` };
+  if (judgmentNeedsReview(step,index)) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步原判断尚未达标，先用 reopen 重开该步` };
   const completed = completedGoalSteps(plan);
   if (completed === plan.steps.length) {
     return { ok: false, error: `本目标共 ${plan.steps.length} 步，均已有里程碑记录，没有下一步。`
@@ -1723,7 +1729,7 @@ export function recordGoalJudgment(
     if (!isStepReady(plan, index)) {
       const pendingDeps = (step.dependsOn ?? [])
         .map(d => ({ d, idx: resolveDependencyIndex(plan, d) }))
-        .filter(x => x.idx >= 0 && !countsAsProgress(plan.steps[x.idx]!))
+        .filter(x => x.idx >= 0 && !countsAsProgress(plan.steps[x.idx]!,x.idx))
         .map(x => `第 ${x.idx + 1} 步「${plan.steps[x.idx]!.do}」`);
       return {
         ok: false,

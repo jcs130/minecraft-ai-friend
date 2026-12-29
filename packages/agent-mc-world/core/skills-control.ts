@@ -92,7 +92,7 @@ export async function surfacePause<T>(bot:Bot,ctx:SkillContext,run:(check:()=>vo
 
 /** One ground controller shares input revocation with ordinary direct control. */
 export async function groundInputSequence<T>(bot:Bot,ctx:SkillContext,
- run:(input:{check():void;keys(keys:ControlKey[]):void})=>Promise<T>):Promise<T>{
+ run:(input:{check():void;keys(keys:ControlKey[]):void;brake():void})=>Promise<T>):Promise<T>{
   checkAbort(ctx);
   if(inputs.has(bot))throw new SkillBlocked('上一段直接控制尚未交还身体');
   if(!bot.physicsEnabled||flightState(bot).flying||bodyInWater(bot)||(bot as Bot & {vehicle?:unknown}).vehicle)
@@ -106,7 +106,12 @@ export async function groundInputSequence<T>(bot:Bot,ctx:SkillContext,
   const death=()=>cancel('玩家已死亡','server'),respawn=()=>cancel('出生位置或维度已变化','server'),forced=()=>cancel('服务端修正了位置；重新观察后再选择路线','server');
   const detach=onConnectionEnd(bot,()=>cancel('Minecraft连接已结束','server'));
   bot.on('death',death);bot.on('respawn',respawn);bot.on('forcedMove',forced);
-  try{keys([]);return await run({check,keys});}
+  // Physics may catch up several frames in one event-loop turn. This
+  // callback can only release an input owned by this exact live lease.
+  const brake=()=>{
+    if (inputs.get(bot)===lease && !lease.reason) bot.setControlState('forward',false);
+  };
+  try{keys([]);return await run({check,keys,brake});}
   finally{cancel('精确路线控制结束');release();detach();bot.off('death',death);bot.off('respawn',respawn);bot.off('forcedMove',forced);}
 }
 

@@ -61,7 +61,7 @@ export function pendingHandoffStock(goal:MinecraftGoal,registry:Readonly<Record<
   if(goal.status==='paused'||goal.blueprint||goal.delivery||!goal.plan?.steps)return [];
   const measured=new Map<string,number>();
   const holds=new Map<string,number>();
-  for(const step of goal.plan.steps){
+  for(const [index,step] of goal.plan.steps.entries()){
     // An outstanding threshold can revert to pending on recheck or on
     // reconnect. Reserve just the carried share, never infer possession.
     // An invalidated completed check still needs its original evidence.
@@ -74,7 +74,7 @@ export function pendingHandoffStock(goal:MinecraftGoal,registry:Readonly<Record<
       }
       continue;
     }
-    if(!measured.size||step.verify?.length||!(step.state==='pending'||judgmentNeedsReview(step)))continue;
+    if(!measured.size||step.verify?.length||!(step.state==='pending'||judgmentNeedsReview(step,index)))continue;
     const action=step.do.trim();
     if(!action||/取消|放弃|拒绝|无需|不必|不用|不要|不再|不交|暂不|(?:能|是)否|如果|若|备选|改为|箱|仓库|[?？]|\b(?:cancel|not|skip|instead|if|without|storage)\b/iu.test(action))continue;
     for(const [item,required] of measured){

@@ -54,6 +54,7 @@ export function chooseGoal(selection:GoalChoice|undefined, goal:MinecraftGoal, s
 type Scene = {
   scope?:string;
   choice?:GoalChoice;
+  recentWalk?:(probe:PathVisit['path'])=>string|undefined;
   pathSupply?:(probe:PathVisit['path'], visit?:PathVisit, selected?:boolean)=>string|undefined;
   visit?: PathVisit;
   recent: readonly Encounter[];
@@ -107,9 +108,10 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
   const paths=first && first.plan.steps.flatMap(step=>step.state==='pending'&&!step.blocker
     ? step.verify?.filter(p=>p.source==='path')??[] : []);
   const path=visit?.path ?? (paths?.length===1 ? paths[0] : undefined);
+  const receipt=path?.walk && scene?.recentWalk?.(path);
   const inspection=path?.walk && first && separateWalkCheck(first.text,first.plan);
-  const budget=path && !inspection && scene?.pathSupply?.(path,visit,!!chosen);
-  const route=inspection ? pathContract(inspection)+'；'+walkCheckHint(inspection)
+  const budget=path && !receipt && !inspection && scene?.pathSupply?.(path,visit,!!chosen);
+  const route=receipt ? receipt : inspection ? pathContract(inspection)+'；'+walkCheckHint(inspection)
     : path && (visit || chosen || budget) && (pathContract(path) + (budget?'；'+budget:'') +
     (visit?.crossed ? '，两端已到过，通行不等于铺通。' : '。'));
   return { first, ordered, cue, ...(route ? {route} : {}) };
@@ -134,7 +136,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '目标:' + ref(first) + ' 验收待复核，先 revise。' + clip(invalid, 82)
     : first && plan?.next
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
-      + (judgmentNeedsReview(plan.next) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
+      + (judgmentNeedsReview(plan.next,first.plan.steps.indexOf(plan.next)) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
       }) : '') + ' 下一步:' + clip(plan.next.do, 64) + passageHint(plan.next)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';

@@ -264,6 +264,30 @@ export function pendingSiteDelivery(step: Step, note: string): boolean {
   return stages.size === 1 && destinations.size === 1 && !stages.has([...destinations][0]!);
 }
 
+/**
+ * Progress notes can mention other milestones. Bind an explicit pending
+ * status to the step being judged, including on restore. A negative survey
+ * ("searched, no village") can itself satisfy an inspection; it is the
+ * explicit decision to leave this step open that precludes completion.
+ */
+export function reportsPendingStep(note:string, number:number):boolean {
+  let pending=false;
+  for (const raw of note.normalize('NFKC').split(/[,;。!?\n]|(?:随后|后来|最终|但是?)/u)) {
+    const part=raw.trim();
+    if (!part || /^(?:若|如果|此前|之前|上次|曾经|原本|原来|假如|previously\b|if\b)/iu.test(part)) continue;
+    const subject=/^(?:#\d+\s*)?(?:(?:第\s*(\d+)\s*步|本步|这一步|当前(?:步[骤]?|里程碑)|此步|本项|(?:this|current) step|step\s*#?(\d+))\s*[:=]?\s*)/iu.exec(part);
+    if (subject) {
+      const n=subject[1] ?? subject[2];
+      if (n && Number(n)!==number) continue;
+    }
+    const state=subject ? part.slice(subject[0].length) : part;
+    if (/^(?:(?:仍然?|依然|暂时|暂|先|继续|现在|目前|还|请|应|状态|维持|保持|保留|改为|标记为|列为|视为|作为|为|是|[:=])\s*)*(?:待办|待完成|未完成|未达标|未达成|待核验|尚未完成|尚未达成)(?:$|\s|中|[(:、]|并继续)/u.test(state)
+        || /^(?:(?:is|still|remains?|keep|leave|it|as)\s+)*(?:pending|incomplete|not yet done)\b/iu.test(state)) pending=true;
+    else if (subject && /^(?:(?:现已|已|已经)(?:完成|达成|核验通过)|(?:is )?(?:now )?(?:done|complete))$/iu.test(state)) pending=false;
+  }
+  return pending;
+}
+
 /** Only a positive requirement to locate a specific supply source. An
  * absence survey can succeed, and the source of a different item is not
  * evidence either way. Look at the final explicit result for this subject. */

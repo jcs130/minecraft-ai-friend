@@ -1,6 +1,7 @@
-import { legacyWalkContract, overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
+import { reportsPendingStep } from './goal-output.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { passageContract, passageHint, validPassage } from './goal-passage.ts';
@@ -731,7 +732,7 @@ function renderGoalQuery(
           const routeEvidence=path && step.evidence && 'results' in step.evidence
             ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
           const state = step.state === 'verified' ? (invalidProof ? '条件待复核' : '机械旁证符合')
-            : judgmentNeedsReview(step) ? '原判断待重开'
+            : judgmentNeedsReview(step,index) ? '原判断待重开'
             : step.state === 'judged' ? '已判断'
               : step.blocker ? `阻塞:${step.blocker.reason}` : '待完成';
           const stepIdTag = step.id ? `#${step.id} ` : '';
@@ -767,7 +768,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   world?: string | null): string | undefined {
   if (goal.slot !== op.slot || (goal.status && goal.status !== 'active') || roadPlanIssue(goal.text,goal.plan)) return;
   const step = goal.plan.steps[op.step - 1];
-  if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step)) return;
+  if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step,op.step-1)) return;
   const evidence = step.evidence;
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
   if (evidence.passage && evidence.passage.dimension!==world) return;
@@ -978,7 +979,8 @@ export function applyGoal(
   }
   if (op.kind === 'add') {
     const inspection=!op.blueprint && !op.progress && !op.projectId && !op.siteId && !op.structureId && op.trackingKind!=='build' && op.trackingKind!=='建造'
-      ? separateWalkCheck(op.text,op.plan) : undefined;
+      ? separateWalkCheck(op.text,op.plan) ?? (!op.target && world && ctx?.dimension===world && ctx.boundPavingLength
+        ? maintenanceWalk(table.list,op.plan,world,ctx.boundPavingLength) : undefined) : undefined;
     const road=table.list.find(g=>pathConflict(g.plan,op.plan,inspection));
     if (road) return '[mc_goal 失败] 两端已在 #'+road.slot+' 登记，沿原目标继续，勿重复建项。';
     const repeated = repeatedSupplyGoal(table.list, op);
@@ -1049,6 +1051,13 @@ export function applyGoal(
       walk.at.join()===upgrade.at.join() && walk.to.join()===upgrade.to.join();
     if (upgrade && !strengthens) return '#'+op.slot+' 未修订：旧项仍承诺逐格验走，需保留原段并补 verify='+
       JSON.stringify(upgrade)+'。其他地点的工作另立目标，不覆盖原项。';
+    // A previously static survey cannot turn into a second owner of a
+    // walk that was admitted independently after the survey was created.
+    const previousPaths=pathProbes(hit.plan);
+    const newWalks=paths.filter(p=>p.walk && !previousPaths.some(old=>old.walk && sameEndpoints(old,p)));
+    const otherOwner=newWalks.length && table.list.find(g=>g!==hit && pathProbes(g.plan).some(other=>other.walk &&
+      newWalks.some(p=>sameEndpoints(other,p))));
+    if (otherOwner) return '#'+op.slot+' 未修订：两端已在 #'+otherOwner.slot+' 登记验走，保留原检查，勿重复建项。';
     const conflict=table.list.find(g=>g!==hit && overlapsPath(g.plan,op.plan,hit.plan) &&
       !(strengthens && !pathConflict(g.plan,op.plan,walk)));
     if (conflict) return '#'+op.slot+' 未修订：两端已在 #'+conflict.slot+' 登记，别把另一项目的路段加进来。';
@@ -1063,11 +1072,13 @@ export function applyGoal(
       plan={...plan,steps:[...plan.steps,{do:action,verify:[structuredClone(retained.check)],
         judgment:null,state:'pending',evidence:null,completedAt:null}]};
     }
+    const walkReceipt=paths.length===1 && walk?.walk && world && ctx?.dimension===world && walk.dimension===world &&
+        (!hit.status || hit.status==='active') ? ctx.recentWalk?.(walk) : undefined;
     if (sameGoalIntent(hit, {...op,plan})) {
       onAccepted?.();
       return JSON.stringify({protocol:'agent-mc/v1', kind:'goal-unchanged', slot:hit.slot,
         goalId:`${hit.slot}:${hit.at}:${hit.realTime}`, revision, changed:false, goalCompleted:false,
-        status:hit.status ?? 'active', reason:'same-plan',
+        status:hit.status ?? 'active', reason:'same-plan',walkReceipt,
         next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
     }
     // An active measured handoff can lack a formal delivery target. Editing
@@ -1117,6 +1128,7 @@ export function applyGoal(
     onAccepted?.();
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       slot:hit.slot,revision:hit.revision,status:hit.status??'active',
+      walkReceipt,
       footingHint:footingCorrection(hit,world,ctx) || undefined,
       ...(hit.status==='paused' ? {
         next:'只更新了计划，#'+hit.slot+' 仍暂停，未投入执行。要继续原目标请用 mc_goal {"resume":'+hit.slot+'}，不必再修订。'
@@ -1232,6 +1244,11 @@ export function applyGoal(
       return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
         (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
     }
+    // Check the original claim before replacing any quantities with the
+    // measured receipt. A pickup alone cannot close a still-open step.
+    if (hit.plan.steps[op.step-1]?.judgment && reportsPendingStep(op.judgment,op.step)) {
+      return '#'+op.slot+' 第'+op.step+'步仍为待办，未登记完成。阶段发现可以记下，达标后再登记；有阻碍用 block。';
+    }
     const conflict = judgmentDiscrepancy(hit, op.step - 1, op.judgment)
       ?? (ctx && ctx.dimension===world ? depositDiscrepancy(hit,ctx,op.judgment) : undefined);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
@@ -1288,7 +1305,10 @@ export function applyGoal(
       if (support) return '#'+op.slot+' 判断没登记。'+support;
       const probe=hit.plan.steps[op.step-1]?.verify;
       const walk = probe?.find(p=>p.source==='path' && p.walk);
-      if (walk?.source==='path') return '#'+op.slot+' 判断没登记：'+result.error+'。'+walkCheckHint(walk);
+      if (walk?.source==='path') {
+        const recent=ctx && ctx.dimension===world && world===walk.dimension && ctx.recentWalk?.(walk);
+        return '#'+op.slot+' 判断没登记：'+result.error+'。'+(recent || walkCheckHint(walk));
+      }
       if (probe?.some(p=>p.source==='equipment')) return `#${op.slot} 判断没登记：${result.error}。核对 mc_bag 的 equipment，整套需逐槽核验。`;
       if (!probe?.some(p=>p.source==='inventory')) return '#'+op.slot+' 判断没登记：'+result.error.replace(/。?$/u,'。');
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;

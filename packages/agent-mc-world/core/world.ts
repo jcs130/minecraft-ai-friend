@@ -39,9 +39,9 @@ import { inspectGoalPath, loadedSurfaceReader } from './path-sight.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { passageContract, PassageTracker } from './goal-passage.ts';
 import { roadNoteConflict, type RoadNoteReview } from './path-claims.ts';
-import { boundTrailHint, hasRecentPavingGap, measuredPavingGaps, reviewPavementPatch, walkingPlanHint } from './paved-route.ts';
+import { boundTrailHint, hasRecentPavingGap, measuredPavingGaps, reviewPavementPatch, trailHistory, walkingPlanHint } from './paved-route.ts';
 import { pathProbes, walkCheckHint } from './goal-path.ts';
-import { installPavedSpace, matchingPavement, pavedRepairIssue } from './paved-space.ts';
+import { boundPavingLength, installPavedSpace, matchingPavement, pavedRepairIssue } from './paved-space.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
@@ -2956,6 +2956,7 @@ export class MinecraftWorld implements World {
     const scope=bot?.players && (this.routeVisit || this.goalChoice || this.recentTrail) ? this.explorationScope(bot) : undefined;
     const view = goalAttention(presented, now, bot?.players && readWorldIdentity(bot).key ? {
       scope, choice:this.goalChoice,
+      recentWalk:probe=>this.confirmedWalkHint(bot,probe),
       pathSupply:(probe,visit,selected)=>{
         const draft=scope && this.recentTrail ? this.recentTrail.find(probe,scope,this.blueprints,this.plannedAnchors,now) : undefined;
         if (draft || selected || visit) return pathStockLine(probe,inv,visit && this.pathSupply?.estimate(visit,now),draft);
@@ -10819,12 +10820,28 @@ export class MinecraftWorld implements World {
     return this.blueprintDesk();
   }
 
+  private confirmedWalkHint(bot:Bot, probe:PathProbe) {
+    if (!probe.walk || !this.pathSurvey || !this.bridge?.connected || this.bridge.bot!==bot ||
+        !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
+        !readWorldIdentity(bot).key || worldDimensionOf(bot)!==probe.dimension) return;
+    const receipt=this.pathSurvey.recentWalk(probe,this.explorationScope(bot),loadedSurfaceReader(bot));
+    if (!receipt) return;
+    const desk=this.currentTrailDesk(bot,probe);
+    return receipt+(desk ? trailHistory(bot,desk,probe) : '');
+  }
+
   private currentTrailHint(bot:Bot, probe:PathProbe, issueOnly=false, blocked=false) {
+    if (!issueOnly && !blocked) {
+      const done=this.confirmedWalkHint(bot,probe);
+      if (done) return done;
+    }
     const desk=this.currentTrailDesk(bot,probe);
     return desk && boundTrailHint(bot,desk,probe,issueOnly,blocked);
   }
 
   private walkAdvice(bot:Bot, goal:MinecraftGoal, probe:PathProbe):string {
+    const done=this.confirmedWalkHint(bot,probe);
+    if (done) return done;
     if (!this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
         this.blueprints?.realm!==this.goalLoadedRealm ||
         this.blueprints.dimension!==normalizeDimension(bot.game?.dimension) ||
@@ -10910,6 +10927,11 @@ export class MinecraftWorld implements World {
       productionReports: () => this.taskReadouts.values(),
       mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
         && !this.combat?.active && !this.reflexes?.environmentOwnerKind,
+      recentWalk: probe=>this.confirmedWalkHint(bot,probe),
+      boundPavingLength: probe=>{
+        const desk=this.currentTrailDesk(bot,probe);
+        return desk && boundPavingLength(desk,probe);
+      },
       boundTrailHint: (probe,blocked)=>this.currentTrailHint(bot,probe,false,blocked),
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       passage: step=>this.goalPassages?.read(this.explorationScope(bot),step),
