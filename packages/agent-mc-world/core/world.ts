@@ -37,6 +37,7 @@ import { bindPathVisit, type PathVisit } from './goal-path.ts';
 import { PathSupplySurvey, pathStockLine, RecentTrail } from './path-supply.ts';
 import { inspectGoalPath, loadedSurfaceReader } from './path-sight.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
+import { passageContract, PassageTracker } from './goal-passage.ts';
 import { roadNoteConflict, type RoadNoteReview } from './path-claims.ts';
 import { walkingPlanHint } from './paved-route.ts';
 import { walkCheckHint } from './goal-path.ts';
@@ -252,7 +253,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -10775,6 +10776,7 @@ export class MinecraftWorld implements World {
   }
 
   private pathSurvey?: PathSurvey;
+  private goalPassages?: PassageTracker;
   private lastWalkAdvice?: {key:string; until:number};
 
   private walkAdvice(bot:Bot, goal:MinecraftGoal, probe:PathProbe):string {
@@ -10855,6 +10857,7 @@ export class MinecraftWorld implements World {
       mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
         && !this.combat?.active && !this.reflexes?.environmentOwnerKind,
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
+      passage: step=>this.goalPassages?.read(this.explorationScope(bot),step),
       inventoryRegistry: bot.registry?.itemsByName,
       blockRegistry: bot.registry?.blocksByName,
       cursorClear: () => !bot.inventory.selectedItem,
@@ -10918,9 +10921,12 @@ export class MinecraftWorld implements World {
   /** 同一份现读依次协调全部 plan；返回的只是状态边沿，不周期复述。 */
   protected coordinateGoalPlans(notifyHeld = false): string[] {
     const list = this.goalTable().list;
-    if (list.length === 0) return [];
     const bot = this.bridge?.bot;
-    if (!bot?.entity) return [];
+    if (!list.length || !bot?.entity) {
+      this.goalPassages=undefined;
+      return [];
+    }
+    const routes:GoalPlan['steps']=[];
     const ctx = this.goalProbeContext(bot);
     const bagContext = notifyHeld && list.some(g=>g.status==='blocked') ? this.goalInventoryContext() : undefined;
     const held = heldInventoryChecks(list,bagContext);
@@ -10956,6 +10962,9 @@ export class MinecraftWorld implements World {
       }
       if (goal.status === 'paused' || (goal.status === 'blocked' && !goal.plan.steps.some(s => s.blocker))) continue;
       const coordinated = coordinateGoalPlan(goal.plan, ctx);
+      goal.plan.steps.forEach((step,index)=>{
+        if (step.state==='pending' && passageContract(step)?.to && isStepReady(goal.plan,index)) routes.push(step);
+      });
       if (notifyHeld && this.goalReviews) {
         const review = this.taskReview(goal, ctx);
         if (review) notices.push(review);
@@ -10968,6 +10977,8 @@ export class MinecraftWorld implements World {
         notices.push(`#${goal.slot} ${coordinated.transitions.map(renderGoalPlanTransition).join('；')}`);
       }
     }
+    if (!routes.length) this.goalPassages=undefined;
+    else (this.goalPassages??=new PassageTracker()).sync(this.explorationScope(bot),routes);
     if (moved) this.markGoalWrite();
     return notices;
   }
@@ -14071,6 +14082,7 @@ export class MinecraftWorld implements World {
       this.plannedAnchors.clear();
       this.goalChoice=undefined;
       this.recentTrail=undefined;
+      this.goalPassages=undefined;
       this.routeVisit=undefined;
       this.pathSupply=undefined;
       this.activeBuildingBlueprintKey = null;
@@ -15042,6 +15054,12 @@ export class MinecraftWorld implements World {
       (at) => { if (this.bridge?.bot === bot) this.noteSpawnUse(bot, at); });
     bot._client.on('end', detachUses);
     bot.on('physicsTick', () => {
+      if (this.goalPassages?.active && this.bridge?.bot===bot) {
+        const body=bot.entity;
+        if (!this.bridge?.connected || !body?.position || body.vehicle || bot.vehicle) this.goalPassages.interrupt();
+        else this.goalPassages.sample(this.explorationScope(bot),worldDimensionOf(bot),Date.now(),
+          body.position,body.onGround,()=>bot.blockAt(body.position.offset(0,-0.05,0),false)?.name);
+      }
       if (this.idleBehavior?.active) {
         const reason = this.idleUnavailableReason();
         if (reason) {
@@ -15365,6 +15383,7 @@ export class MinecraftWorld implements World {
     bot.on("game", () => this.observeNativeWorldChange(bot));
     bot.on('forcedMove', () => {
       this.routePositionEpoch++;
+      if (this.bridge?.bot===bot) this.goalPassages?.interrupt();
       this.interruptIdle('forced-move');
       const p = bot.entity?.position;
       if (!p) return;
