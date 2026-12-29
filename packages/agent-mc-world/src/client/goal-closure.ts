@@ -38,7 +38,7 @@ export function createGoalClosureHandler(options: {
     const repeated = previous?.identity === after.identity && previous.fingerprint === fingerprint;
     rejected.set(after.slot, { identity: after.identity, fingerprint });
     const hint = repeated
-      ? '\n[目标结案] 相同目标与里程碑仍返回同一拒绝结果；尚未结案，本轮与其他活动不受影响。判断型里程碑用 milestone 登记真实依据，机械条件按现场结果处理。'
+      ? '\n[目标结案] 同一拒绝结果。条件改变前勿重复 done，可继续其他活动。'
       : '\n[目标结案] 未完成结案。done 只核验并关闭目标，不会执行步骤或代填判断；判断型里程碑用 milestone 登记真实依据，机械条件按现场结果处理。';
     return { text: options.log(args, receipt + hint), failed: true };
   };

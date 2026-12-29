@@ -382,7 +382,7 @@ import {
   GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, goalSightings, parseGoal, applyGoal, recordedMilestone, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
-  goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError,
+  goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError, pendingBlockHint,
 } from './goal-board.ts';
 export {
   type MinecraftGoal, type GoalTable, type GoalStamp, goalLine, goalAge, goalSnapshotLine,
@@ -10251,7 +10251,10 @@ export class MinecraftWorld implements World {
         }
         if (claimsShelter(goal, step)) {
           const result = this.checkManualShelter(goal);
-          if (result.defect) return '#' + goal.slot + ' 住所尚未验收：' + result.defect + ' 只记录实际完成的部分；改计划用 revise，放弃用 drop。';
+          if (result.defect) {
+            const hint = op.kind === 'done' ? pendingBlockHint(goal, this.goalWorld(), this.goalInventoryContext()) : '';
+            return '#' + goal.slot + ' 住所尚未验收：' + result.defect + (hint || ' 只记录实际完成的部分；改计划用 revise，放弃用 drop。');
+          }
         }
         if (goal.blueprint && finalBuild) {
           const bot = this.bridge?.bot;
