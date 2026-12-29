@@ -1,4 +1,4 @@
-import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
@@ -987,14 +987,19 @@ export function applyGoal(
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
     const lostPath=lostPathProbe(hit.plan,op.plan);
-    if (lostPath) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
+    const audit = lostPath && world && op.plan.steps.length < GOAL_PLAN_SCHEMA.maxItems
+      && !op.restartAttempt && !hit.evidenceScope && !hit.delivery && !hit.progress && !op.progress
+      && !hit.kind && (!hit.target || hit.target === world) && (op.target === undefined || op.target === hit.target)
+      && !hit.blueprint && !op.blueprint && !hit.projectId && !op.projectId && !hit.siteId && !op.siteId
+      && !hit.structureId && !op.structureId ? deferredSurvey(hit, op.text, op.plan, world) : undefined;
+    if (lostPath && !audit) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
       +JSON.stringify(lostPath)+'。可直接按原计划施工；延长路段另加一步，勿替换原段。';
     const conflict=table.list.find(g=>g!==hit && overlapsPath(g.plan,op.plan,hit.plan));
     if (conflict) return '#'+op.slot+' 未修订：两端已在 #'+conflict.slot+' 登记，别把另一项目的路段加进来。';
     const lost=lostBlockCheck(hit,op);
     if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
     const retained=carriedRouteCheck(hit,op,items);
-    let plan=op.plan;
+    let plan = audit ? {...op.plan, steps:[...op.plan.steps, audit]} : op.plan;
     if (retained) {
       const action='确认随身 '+retained.item+' 至少 '+retained.required+' 个';
       if (plan.steps.length>=GOAL_PLAN_SCHEMA.maxItems)
@@ -1061,6 +1066,8 @@ export function applyGoal(
         next:'只更新了计划，#'+hit.slot+' 仍暂停，未投入执行。要继续原目标请用 mc_goal {"resume":'+hit.slot+'}，不必再修订。'
       } : hit.recheckHold ? { previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
+      ...(audit ? {retainedSurveyStep:plan.steps.length,
+        surveyNote:'独立连通核验保留在末步，先做前面的工作。未验证路面前不能登记完成。'} : {}),
       ...(retained ? {retainedInventory:{item:retained.item,required:retained.required},
         inventoryNote:'路线已更新，原随身数量核验保留在最后一步。发现位置还需采集入包。若改为仅探路，请明确更改目标。'} : {}),
       ...(criteriaWeakened ? { criteriaWeakened: true,
