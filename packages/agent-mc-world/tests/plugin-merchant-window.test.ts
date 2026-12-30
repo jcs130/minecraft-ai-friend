@@ -92,6 +92,67 @@ it('does not claim or close a pre-existing window when the entity interaction fa
   expect(h.raw._client.listeners('trade_list')).toEqual([h.preserved]);
 });
 
+function withShortcut() {
+  const h = fixture();
+  const slots: any[] = h.bot.inventory.slots;
+  for (let i = 36; i < 45; ++i) slots[i] = { slot: i, name: 'dirt', count: 1 };
+  slots[36] = { slot: 36, name: 'player_head', count: 1, customName: 'Quick access' };
+  slots[37] = { slot: 37, name: 'bone', count: 1, components: [{type:'custom_data', data:{}}] };
+  slots[38] = { slot: 38, name: 'stick', count: 1, nbt:{type:'compound',value:{}} };
+  slots[41] = { slot: 41, name: 'bone', count: 2 };
+  Object.assign(h.bot.inventory, { hotbarStart: 36 });
+  const choose = vi.fn((i: number) => { h.bot.quickBarSlot = i; });
+  Object.assign(h.bot, {quickBarSlot: 0, setQuickBarSlot: choose});
+  Object.defineProperty(h.bot, 'heldItem', {get: () => slots[36 + h.bot.quickBarSlot!]});
+  return { ...h, slots, choose };
+}
+
+it('prepares a vanilla merchant read without dispatching the currently held menu shortcut', async () => {
+  const h = withShortcut();
+  const call = skillTrade(h.bot, {target:'villager'}, h.ctx);
+  await vi.advanceTimersByTimeAsync(10);
+  await expect(call).resolves.toContain('未成交');
+  expect(h.choose).toHaveBeenCalledWith(5);
+  expect(h.raw.openEntity).toHaveBeenCalledOnce();
+  expect(h.raw.clickWindow).not.toHaveBeenCalled();
+  expect(h.bot.heldItem).toBe(h.slots[41]);
+  expect(h.slots[36].name).toBe('player_head');
+});
+
+it.each(['no-slot','missed-selection','cursor','window'] as const)('blocks a risky merchant read before opening any window on %s', async mode => {
+  const h = withShortcut();
+  if (mode === 'no-slot') h.slots[41].customName = 'Quick access';
+  if (mode === 'missed-selection') h.choose.mockImplementation(() => {});
+  if (mode === 'cursor') h.raw.inventory = Object.assign(h.raw.inventory, { selectedItem: h.slots[41] });
+  if (mode === 'window') h.raw.currentWindow = h.menu;
+  await expect(skillTrade(h.bot, {target:'villager'}, h.ctx)).rejects.toMatchObject({code: 'interaction-hand-unavailable'});
+  expect(h.raw.openEntity).not.toHaveBeenCalled();
+  expect(h.raw.clickWindow).not.toHaveBeenCalled();
+  expect(h.raw._client.listeners('trade_list')).toEqual([h.preserved]);
+});
+
+it.each(['changed-hand','despawned','interrupted'] as const)('rechecks the selected stack and live target on %s', async mode => {
+  const h = withShortcut();
+  h.choose.mockImplementation(index => {
+    h.bot.quickBarSlot = index;
+    if (mode === 'changed-hand') h.slots[41].customName = 'Changed';
+    if (mode === 'despawned') h.entity.isValid = false;
+    if (mode === 'interrupted') h.abort();
+  });
+  await expect(skillTrade(h.bot, {target:'villager'}, h.ctx)).rejects.toThrow();
+  expect(h.raw.openEntity).not.toHaveBeenCalled();
+  expect(h.raw.clickWindow).not.toHaveBeenCalled();
+  expect(h.raw._client.listeners('trade_list')).toEqual([h.preserved]);
+});
+
+it('leaves a normal trading hand alone', async () => {
+  const h = withShortcut();
+  h.slots[36] = { slot: 36, name: 'emerald', count: 1 };
+  await expect(skillTrade(h.bot, {target:'villager'}, h.ctx)).resolves.toContain('未成交');
+  expect(h.choose).not.toHaveBeenCalled();
+  expect(h.raw.openEntity).toHaveBeenCalledOnce();
+});
+
 it('keeps native merchant quotation behavior and closes its completed read window', async () => {
   const h = fixture('minecraft:merchant');
   setTimeout(() => { h.menu.trades = [{ inputItem1: { name: 'emerald', count: 1 }, hasItem2: false,

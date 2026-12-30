@@ -221,6 +221,11 @@ async function clearMainHandConfirmed(bot: Bot, checkActive: () => void): Promis
   const empty = window.slots.findIndex((item, i) => i >= window.inventoryStart && i < hotbar && !item);
   if (empty < 0 || handSlot < hotbar || handSlot >= hotbar + 9 || window.selectedItem)
     throw new SkillBlocked('没有可安全交换的空格或光标仍有物品，未腾手或丢弃', [], 'local', 'interaction-hand-unavailable');
+  // The same number-key guard applies to clearing a selected menu slot.
+  // A real empty hotbar slot above is still selectable after a refusal.
+  if (refusedHotbarDestination(window, handSlot))
+    throw new SkillBlocked('此快捷栏格的交换刚被服务端原样退回，未重复操作。先切到普通格或空格再腾手。',
+      [], 'server', 'inventory-click-sync');
   await equipmentMove(bot, handSlot, async () => {
     await clickInventoryConfirmed(bot, empty, handSlot - hotbar, 2, window, stillSelected);
   });
