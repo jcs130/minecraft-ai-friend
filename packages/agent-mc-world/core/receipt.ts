@@ -163,7 +163,7 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       if (c.target) {
         if (typeof c.sit === 'boolean') return `让${zhEntity(c.target)}${c.sit ? '坐下' : '站起来'}`;
         if (c.index === undefined) return `${what}右键${zhEntity(c.target)}${n}`;
-        return `按${zhEntity(c.target)}报价 ${c.index} 号成交${n}`;
+        return `尝试${zhEntity(c.target)}第 ${c.index} 号报价${n}`;
       }
       if (c.text !== undefined && c.at) {
         return `在 ${anchorsText([c.at])} 的告示牌${c.back ? '背面' : ''}上写 ${signLinesText(c.text)}`;

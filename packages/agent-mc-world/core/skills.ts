@@ -1,3 +1,4 @@
+import { nativeMerchant, OFFER_TARGET_ERROR } from './merchant-interaction.ts';
 import { SWIM_RANGE } from './swim-limits.ts';
 /**
  * mc_do 的契约面:技能注册表。
@@ -997,6 +998,7 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
   let index: number | undefined;
   if (c.index !== undefined) {
     if (!target) return { error: `${at} use 的 index 是报价菜单序号,要和 target 一起给` };
+    if (!nativeMerchant(target)) return { error: `${at} ${OFFER_TARGET_ERROR}` };
     const i = intIn(c.index, 1, 99, 1);
     if (i === null) return { error: `${at} use 的 index 要是报价菜单里的序号(1 起)` };
     index = i;
@@ -2063,7 +2065,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  倒水走这条,build 的 material 不认水桶
 {"skill":"use","item":"shears","target":"sheep"} 右键活物:剪毛、挤奶、喂食、繁殖、驯宠物、装箱子/狼铠、捞水生生物、开箱船/运输矿车。
                                                  target 不写 item = 用手上现在拿着的。写 villager/wandering_trader = 看报价菜单(只看不买);
-                                                 再带 "index":1,"times":2 = 按菜单 1 号成交 2 次
+                                                 再带 "index":1,"times":2 = 尝试第 1 号报价 2 次。player 即使打开交易窗口也不可传 index，交易入口以本服说明为准
                                                  喂鸡用 wheat_seeds；驯狼用 bone+times（一旦归属本人会自动停手），喂狼用肉、装狼铠用 wolf_armor；驯猫/喂猫用 cod/salmon；驯鹦鹉用种子。已驯服宠物用 sit:true 坐下 / sit:false 起立跟走（不填 item）。
                                                  水桶对鱼/美西螈/蝌蚪可装入水桶；碗对哞菇可盛汤；箱子(chest)可给驴/骡/羊驼装箱；先下车，再点名箱船或运输/漏斗矿车查看内容。同一批次后接 take from:"open" 或 stow into:"open" 可存取。对铁轨 at 使用 minecart/chest_minecart 等可放矿车并返回 entityId。
                                                  为繁殖依次给两只不同成年同类动物喂食（各自 entityId）；breed_pair 核对饲料消耗，幼体出生另行观察。
@@ -2088,7 +2090,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'at', kind: 'anchor', error: `use 的 at 要 [x,y,z](${RELATIVE_HINT})`, doc: '世界里要点击的方块绝对坐标，点击已有方块不要求背包有同名物品；face 指它的表面；放置目标用 build.anchors；与 target 二选一' },
       { key: 'target', kind: 'string', doc: '要右键的活物名称，不是方块或背包物品；与 at 二选一。点击世界里的方块只给 at，不填 target' },
       { key: 'entityId', kind: 'int', lo: 0, hi: 2_147_483_647, def: 0, doc: '可选；本连接里观察到的实体 ID，与 target 一起给，精确点该实体，不退回最近者' },
-      { key: 'index', kind: 'int', lo: 1, hi: 99, def: 1 },
+      { key: 'index', kind: 'int', lo: 1, hi: 99, def: 1, doc: '仅 villager/wandering_trader 的原版报价序号；查看时省略' },
       { key: 'times', kind: 'int', lo: 1, hi: USE_TIMES_MAX, def: 1, doc: '连着右键几次;带 index 时是成交几次' },
       { key: 'sleep', kind: 'flag', doc: '就寝用 sleep:true 和近处可见床的 at；检查实际维度、床与原生入睡事件后等待醒来' },
       { key: 'open', kind: 'flag', doc: '门、活板门、栅栏门的期望状态；true 开、false 关，已符合不点击；与 at 一起给' },

@@ -47,6 +47,7 @@ import { DIRECTION_ZH, bearing, canSeeEntity, droppedStackOf, positiveDimension 
 import { isGroundedFacilityBlock } from './placement.ts';
 import { assertBlockVisibleForInteraction, findEntity, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
+import { nativeMerchant, OFFER_TARGET_ERROR } from './merchant-interaction.ts';
 import { renderScreen, serverScreen } from './server-screens.ts';
 import { skillTrade } from './skills-gather.ts';
 import { wornItemNamed } from './inventory.ts';
@@ -1057,8 +1058,12 @@ async function useTameRepeatedly(
 export async function skillUse(bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, ctx: SkillContext): Promise<string> {
   // 商人的"右键"开出来的是报价窗口,交易两段式走自己那条路(times 在那边是成交几次)
   const held = call.item ? invItemNamed(bot, call.item) : bot.heldItem;
-  if ((call.target === 'villager' || call.target === 'wandering_trader') && held?.name !== 'name_tag') {
+  if (nativeMerchant(call.target) && held?.name !== 'name_tag') {
     return skillTrade(bot, { ...call, target: call.target }, ctx);
+  }
+  // Callers using the skill API directly can bypass parseSteps.
+  if (call.index !== undefined) {
+    throw new SkillBlocked(nativeMerchant(call.target) ? '手持命名牌时不能按报价交易，未点击。' : OFFER_TARGET_ERROR);
   }
   if (call.target && call.sit === undefined && held?.name && (TAME_ITEMS[call.target] ?? []).includes(held.name)) {
     return useTameRepeatedly(bot, call, held.name, call.target, ctx);
@@ -1075,9 +1080,15 @@ export async function skillUse(bot: Bot, call: Extract<SkillCall, { skill: 'use'
   };
   for (let i = 0; i < times; i += 1) {
     try {
-      last = await useOnce(bot, call, ctx);
+      let inspected = false;
+      last = await useOnce(bot, call, ctx, undefined, () => { inspected = true; });
       receipts.push(last);
       done += 1;
+      if (inspected && done < times) {
+        const reason = `右键 ${done}/${times} 次，只查看了交易窗口，未提交交易，已停止重复点击。`;
+        ctx.partial?.(reason);
+        return reason + last;
+      }
     } catch (err) {
       if (err instanceof Aborted || done === 0) throw err;
       if (call.target === 'piglin' && call.item === 'gold_ingot') {
@@ -1119,7 +1130,8 @@ function farmingUseBlockedFact(
 
 /** 一次右键:三种宾语(某一格 / 某只活物 / 手上这样东西本身) */
 export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' }>, ctx: SkillContext,
-  tameTarget?: NonNullable<Bot['entities'][string]>): Promise<string> {
+  tameTarget?: NonNullable<Bot['entities'][string]>, onInspection?: () => void): Promise<string> {
+  if (call.index !== undefined) throw new SkillBlocked('单次右键不执行报价交易，请通过 use 的村民交易入口核对报价。');
   if (call.sleep && call.at) {
     checkAbort(ctx);
     if (!bedsWorkHere(bot)) throw new SkillBlocked('当前维度没有确认床可用，未点击');
@@ -1288,6 +1300,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       boxNote = `。打开了交易界面「${title}」；窗口已关，请通过服务端或对应交易入口核对报价后再交易。本次只查看，没有提交交易，勿把报价号当菜单槽位。`;
       bot.closeWindow(win);
       ctx.recordObservation?.({kind:'merchant-window',entityId:entity.id,action:'inspect',tradeSubmitted:false});
+      onInspection?.();
     }
     const note = useInvNote(beforeInv, bot);
     const facts = useNoteOn(bot, held, call.target, entity) + leaveVehicle(bot, call.target) + boxNote;

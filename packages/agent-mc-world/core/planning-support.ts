@@ -1,4 +1,5 @@
 import type { MinecraftGoal } from './goal-board.ts';
+import { merchantInspection } from './merchant-interaction.ts';
 import type { TaskReport } from './executor.ts';
 import type { MinecraftAnalysisJobs } from './analysis-jobs.ts';
 import type { MinecraftPlanAdvice, MinecraftPlanningPort, MinecraftPlanningRequest } from '../src/contracts/planning.ts';
@@ -37,8 +38,7 @@ function attemptOf(event: PlanningEvidence): Attempt | undefined {
     if (task.kind==='done') {
       const last=task.steps?.at(-1);
       const observed=last?.observation;
-      if (last?.skill==='use' && last.outcome==='ok' && observed?.kind==='merchant-window'
-          && observed.action==='inspect' && observed.tradeSubmitted===false) {
+      if (last?.skill==='use' && last.outcome==='ok' && merchantInspection(observed)) {
         return {id:task.taskId,skill:'use',code:'merchant.inspection-only',
           blocked:'只打开并关闭交易窗口，未提交交易。菜单槽与报价序号不能互换，重复查看不能证明成交。'};
       }

@@ -1,4 +1,9 @@
 import type { Bot } from 'mineflayer';
+import { Vec3 } from 'vec3';
+import { parseSteps } from '../core/skills.ts';
+import { describeSkill } from '../core/receipt.ts';
+import { skillUse } from '../core/skills-interact.ts';
+import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { expect,it,vi } from 'vitest';
 import { methodHarness } from './method-harness.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
@@ -15,12 +20,71 @@ function fixture() {
   return {...f,push,ctx,planning,close:()=>{detach();f.close();}};
 }
 
+it('rejects an unsupported offer index before queueing any clicks, including direct skill calls',async()=>{
+  const h=fixture();
+  try {
+    const order=h.world.tools().find(t=>t.name==='mc_do')!;
+    const sent=vi.spyOn(h.exec,'submit');
+    const useOn=vi.fn();
+    Object.assign(h.bot,{useOn});
+    const wrong={skill:'use' as const,target:'player',entityId:7,index:1};
+    for(const target of ['player','cow','CustomTrader']){
+      const steps=[{skill:'use',target:'player',entityId:7},{...wrong,target}];
+      const result=await order.handler({steps},h.ctx);
+      expect(result).toMatchObject({failed:true,text:expect.stringMatching(/index.*villager.*服务器交易入口/)});
+    }
+    expect(sent).not.toHaveBeenCalled();
+    await expect(skillUse(h.bot as unknown as Bot,wrong,{aborted:()=>false} as never)).rejects.toThrow(/index.*villager/);
+    expect(useOn).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
+it('keeps native trades and plain entity inspection distinct in the contract and task label',()=>{
+  for(const target of ['villager','wandering_trader']){
+    const action={skill:'use' as const,target,index:3,times:2};
+    expect(parseSteps([action])).toMatchObject({steps:[expect.objectContaining(action)]});
+    expect(describeSkill(action)).toContain('尝试');
+    expect(describeSkill(action)).not.toContain('成交');
+  }
+  expect(parseSteps([{skill:'use',target:'player',entityId:7}])).toHaveProperty('steps');
+});
+
+it.each([1,3])('retains merchant inspection evidence after a real executor landing with times %i',async times=>{
+  const h=fixture();
+  try {
+    const order=h.world.tools().find(t=>t.name==='mc_do')!;
+    const bot=h.bot as unknown as Bot;
+    bot.physicsEnabled=false;
+    bot.world.raycast=()=>null;
+    bot.lookAt=vi.fn(async()=>{});
+    bot.entities[7]={id:7,type:'player',name:'player',username:'Fixture',position:new Vec3(1.5,64,0.5),
+      isValid:true,height:1.8,metadata:[]} as unknown as Bot['entity'];
+    const useOn=vi.fn(()=>{Object.assign(bot,{currentWindow:{id:42,type:'minecraft:merchant',title:'Private label'}});});
+    const closeWindow=vi.fn(()=>{Object.assign(bot,{currentWindow:null});});
+    Object.assign(bot,{useOn,closeWindow});
+    const first=await order.handler({steps:[{skill:'use',target:'player',entityId:7,times}]},h.ctx);
+    expect(first).not.toHaveProperty('failed',true);
+    await vi.waitFor(()=>expect((h.world as any).lastFinishedTask?.steps?.[0]).toBeDefined(),{timeout:3000});
+    const terminal=(h.world as any).lastFinishedTask;
+    const step=terminal.steps[0];
+    expect(step.observation).toMatchObject({kind:'merchant-window',action:'inspect',tradeSubmitted:false});
+    expect(step.outcome).toBe(times===1?'ok':'partial');
+    expect(step.detail.text).toContain('未提交交易');
+    expect(step.detail.text).not.toContain('Private label');
+    expect(compactWorkExecutionEvidence({steps:[step]})).toMatchObject({
+      steps:[{detail:{text:expect.stringContaining('未提交交易')}}],
+    });
+    expect(useOn).toHaveBeenCalledTimes(1);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+  } finally { h.close(); }
+});
+
 it.each([true,false])('reconciles an immediate reissue of a failed entity batch only on stable ground (%s)',async grounded=>{
   const h=fixture();
   try {
     const order=h.world.tools().find(t=>t.name==='mc_do')!;
     const sent=vi.spyOn(h.exec,'submit');
-    const steps=[{skill:'use',item:'villager',target:'Trader'},{skill:'use',item:'villager',target:'Trader',index:1,times:1}];
+    const steps=[{skill:'use',target:'villager',entityId:333},{skill:'use',target:'villager',entityId:333,index:1,times:1}];
     const first=await order.handler({steps,queue:'afterCheckpoint'},h.ctx);
     expect(first).not.toHaveProperty('failed',true);
     await vi.waitFor(()=>expect(h.push.mock.calls.some(([e])=>e.type==='minecraft.task')).toBe(true),{timeout:1800});
