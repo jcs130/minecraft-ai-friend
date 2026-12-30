@@ -26,6 +26,93 @@ function setup() {
     planner.consider(event,jobs,call,()=>fixture,at);
   return {fixture,published,jobs,call,send,planner};
 }
+function stockCase() {
+  const h=setup();
+  const {fixture}=h;
+  Object.assign(fixture,{inventoryRegistry:{wheat:{}}});
+  fixture.goal.plan.steps[0]!.verify=[{source:'inventory',item:'wheat',count:{op:'>=',n:9}}];
+  fixture.stock.mockReturnValue([...Array.from({length:16},(_,i):[string,number]=>['other_'+i,1]),['wheat',1]]);
+  return h;
+}
+it('grounds the first exact inventory floor before sampling and rejects a remote total-as-shortfall',async()=>{
+  const {call,send,published,fixture}=stockCase();
+  call.mockResolvedValue({...suggestion,next:'确认现有小麦缺口为9，未成交前不重派。'});
+  send({goal:fixture.goal});
+  await tick();
+  const input=call.mock.calls[0]?.[0];
+  expect(input?.sampledStock).toHaveLength(16);
+  expect(input?.goal?.checks[0]).toContain('wheat 实有1，目标至少9，还差8');
+  expect(published[0]?.text).toContain('wheat 实有1，目标至少9，还差8');
+  expect(published[0]?.text).not.toContain('缺口为9');
+  expect(published[0]?.text).toContain('未成交前不重派');
+  expect(published[0]?.text).toContain(suggestion.alternative);
+  expect(fixture.goal.plan.steps[0]?.state).toBe('pending');
+});
+it('does not infer an empty bag when the inventory window is unsettled',async()=>{
+  const {fixture,call,published,send}=stockCase();
+  fixture.stock.mockReturnValue(undefined as never);
+  call.mockResolvedValue({...suggestion,alternative:'还差 9 个。'});
+  send({goal:fixture.goal});
+  await tick();
+  expect(call.mock.calls[0]?.[0].goal?.checks[0]).toContain('随身未核实');
+  expect(published[0]?.text).toContain('随身未核实');
+  expect(published[0]?.text).not.toMatch(/还差|实有/);
+});
+it('discards stock-specific advice when the relevant item changes in flight',async()=>{
+  const {fixture,call,published,send}=stockCase();
+  const waiting=Promise.withResolvers<typeof suggestion>();
+  call.mockReturnValueOnce(waiting.promise);
+  send({goal:fixture.goal});
+  await tick();
+  fixture.stock.mockReturnValue([['wheat',9]]);
+  waiting.resolve(suggestion);
+  await tick();
+  expect(published).toEqual([]);
+});
+it('keeps advice when unrelated items change and does not count a surplus as proof of a sale',async()=>{
+  const {fixture,call,published,send}=stockCase();
+  fixture.stock.mockReturnValue([['wheat',10]]);
+  const waiting=Promise.withResolvers<typeof suggestion>();
+  call.mockReturnValueOnce(waiting.promise);
+  send({goal:fixture.goal});
+  await tick();
+  fixture.stock.mockReturnValue([['torch',3],['wheat',10]]);
+  waiting.resolve({...suggestion,next:'需要先核对两名商人的身份'});
+  await tick();
+  expect(published[0]?.text).toContain('wheat 实有10，目标至少9，已够');
+  expect(published[0]?.text).toContain('需要先核对两名商人');
+  expect(fixture.goal.plan.steps[0]?.state).toBe('pending');
+});
+it('leaves aggregate, upper-bound and ambiguous inventory criteria to the normal verifier',async()=>{
+  for (const item of ['free_slots','planks','unknown','wheat']) {
+    const {fixture,call,published,send}=stockCase();
+    fixture.goal.plan.steps[0]!.verify=[{source:'inventory',item,count:{op:item==='wheat'?'<=':'>=',n:9}}];
+    send({goal:fixture.goal});
+    await tick();
+    expect(call.mock.calls[0]?.[0].goal?.checks[0]).toContain('"source":"inventory"');
+    expect(published[0]?.text).not.toContain('实有');
+  }
+});
+it('uses a confirmed zero only for known exact items and leaves other steps untouched',async()=>{
+  const {fixture,call,send,published}=stockCase();
+  fixture.stock.mockReturnValue([['wheat_seeds',73]]);
+  send({goal:fixture.goal});
+  await tick();
+  expect(call.mock.calls[0]?.[0].goal?.checks[1]).toBe('待验');
+  expect(published[0]?.text).toContain('wheat 实有0，目标至少9，还差9');
+});
+it('does not reinterpret a combined prerequisite as a single quantity or bypass dependencies',async()=>{
+  for (const locked of [true,false]) {
+    const {fixture,call,published,send}=stockCase();
+    const first=fixture.goal.plan.steps[0]!;
+    if (locked) first.dependsOn=['other'];
+    else first.verify!.push({source:'inventory',item:'torch',count:{op:'>=',n:2}});
+    send({goal:fixture.goal});
+    await tick();
+    expect(call.mock.calls[0]?.[0].goal?.checks[0]).toContain('"source":"inventory"');
+    expect(published[0]?.text).not.toContain('实有');
+  }
+});
 it('selects active complex goals, keeping short independent actions local',()=>{
   expect(complexMinecraftGoal(goal(1))).toBe(false);
   expect(complexMinecraftGoal(goal(2))).toBe(false);

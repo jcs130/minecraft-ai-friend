@@ -8521,8 +8521,10 @@ export class MinecraftWorld implements World {
         const focus=this.sceneGoals(null, Date.now()).first;
         const goal=focus && (!focus.status || focus.status==='active') && !focus.recheckHold ? focus : undefined;
         const pos=bot.entity.position;
-        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],stock:()=>{
-          if (!inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
+        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],
+          inventoryRegistry:bot.registry?.itemsByName, stock:()=>{
+          if (this.bridge?.invSynced===false || bot.currentWindow || bot.inventory?.selectedItem ||
+              this.executor?.inventoryInFlight?.() || !inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
           const items=new Map<string,number>();
           for(const item of bot.inventory.items())if(/^[a-z0-9_:]{1,64}$/.test(item.name))items.set(item.name,(items.get(item.name)??0)+item.count);
           return [...items];
