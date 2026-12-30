@@ -62,7 +62,7 @@ import {
 } from './skills.ts';
 import {
   FALLBACK_DEFAULTS, isGravityBlock, isSpawnAnchorBlock,
-  type PolicyDefaults, type PolicySettings,
+  type MovementPosture, type PolicyDefaults, type PolicySettings,
 } from './policy.ts';
 import { HOE_TILLED, SHOVEL_PATH, blockStateItem } from './blueprint-registry.ts';
 import { ShowPacer, type ShowTempo } from './show.ts';
@@ -234,7 +234,7 @@ import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
 import { observedBlock } from './perception-sight.ts';
 import { skillExcavate, skillTunnel } from './skills-dig.ts';
 import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
-import { reachCell, withMovementPosture } from './travel.ts';
+import { reachCell, sneakDeparture, sneakEdgeHint, withMovementPosture } from './travel.ts';
 import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, containerStacks, findContainers, findStationCell,
   furnaceDoneAt, knownChestNote, takeMissRemaining, takeShortageText, noContainerNearby, openNearbyContainer, openStationWindow,
@@ -631,13 +631,15 @@ function lastAbsoluteGoto(steps: readonly SkillCall[]): { x: number; y: number; 
 
 /** Same evidence at admission and dispatch. A new world, tile or terrain
  * invalidates the observation in localStallFailureCount, without a second timer. */
-function stalledDeparture(bot:Bot, target:{x:number;y?:number;z:number}): string|null {
+function stalledDeparture(bot:Bot, target:{x:number;y?:number;z:number}, posture?:MovementPosture): string|null {
   if (flightState(bot).flying) return null;
-  if(repeatedSilentStart(bot,target))return '这个出口到同一远处目标已两次有路却未起步，换任务编号也不会改变路线。先走到三格外的可达侧路或换交通方式；原目标保留。';
-  const n=localStallFailureCount(bot,target);
+  const now = Date.now();
+  const hint = sneakEdgeHint(bot, posture);
+  if(repeatedSilentStart(bot,target,now,posture))return hint + '这个出口到同一远处目标已两次有路却未起步，换任务编号也不会改变路线。先走到三格外的可达侧路或换交通方式；原目标保留。';
+  const n=localStallFailureCount(bot,target,now,posture);
   if (n<2) return null;
   const p=feetOf(bot);
-  return `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${n} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，先换方向走到可达干地，保留原目标。站位或地形改变后再续行。`;
+  return hint + `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${n} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，先换方向走到可达干地，保留原目标。站位或地形改变后再续行。`;
 }
 
 function firstAbsoluteGoto(steps: readonly SkillCall[]): { x: number; y: number; z: number } | null {
@@ -1087,6 +1089,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const release = walk ? walkOnlyPath(bot) : undefined;
           try {
             if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw new SkillBlocked(
+              sneakEdgeHint(bot) +
               '当前起点已两次有路线但未发出移动键，已停止这段重复规划。保留目标，改从可见开口或安全侧路接近。',[], 'local','control-no-progress');
             const tentative = walk && at!==target && !recoveredLoop && !diverted && detourBudget>0 &&
               (walkProbes?.[0]?.status==='partial' || walkProbes?.[0]?.status==='timeout');
@@ -4153,7 +4156,7 @@ export class Executor {
     if (!bot || !pos) return null;
     const here = `${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
     const movement = flightState(bot).flying ? 'flying' : 'ground';
-    const key = `${JSON.stringify(steps[0])}@${worldDimensionOf(bot)}:${here}:${movement}`;
+    const key = `${JSON.stringify(steps[0])}@${worldDimensionOf(bot)}:${here}:${movement}:${sneakDeparture(bot, steps[0].posture)}`;
     if (this.recentGotoRequests.has(key)) {
       return `同一个 goto 刚从 (${here}) 提交过，目前仍在同一格；这只记录请求和位置，未证明本次路径或现场仍相同`;
     }
@@ -4993,7 +4996,7 @@ export class Executor {
     if (!target || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
     const bot=this.opts.getBot();
     if (!bot?.entity?.position || !bot.entity.onGround || (bot as Bot & {vehicle?:unknown}).vehicle || bodyInWater(bot)) return null;
-    return stalledDeparture(bot,target);
+    return stalledDeparture(bot,target,steps[0]?.skill === 'goto' ? steps[0].posture : undefined);
   }
 
   private impossibleDropNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
@@ -5082,7 +5085,7 @@ export class Executor {
       + '勿在同一片区域微调坐标重试。先沿已走过的安全落脚点退回，或换入口；若困在地下，确认能安全施工才考虑 surface，或核实本服允许的返程方式。按实际高度与位移验收。';
   }
 
-  private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void {
+  private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string, code?: StepLanding['code']): void {
     const target = lastAbsoluteGoto(steps);
     const bot = this.opts.getBot();
     const pos = bot?.entity?.position;
@@ -5090,6 +5093,10 @@ export class Executor {
     const now = Date.now();
     const dim = dimensionOf(bot);
     const step = [...steps].reverse().find(s => s.skill === 'goto' && !s.dryRun);
+    // Crouch-specific start failures already have a local retry budget. They
+    // give no evidence that a nearby destination is unreachable on foot.
+    if (failed && code === 'control-no-progress' && step?.skill === 'goto'
+      && sneakDeparture(bot, step.posture) && !bodyInWater(bot)) return;
     // Exact occupancy is a constraint on a single feet cell, not evidence about
     // routes to a nearby entrance. The exact request ledger and live collision
     // preflight still apply. Never count this as a failure of the whole area.
@@ -7728,7 +7735,7 @@ export class Executor {
       if (!stepLanding) continue;
       if (call.skill === 'goto') {
         this.recordSpatialOutcome([call], stepLanding.outcome === 'fail',
-          stepLanding.why ?? firstWhy ?? '没说清为什么');
+          stepLanding.why ?? firstWhy ?? '没说清为什么', stepLanding.code);
       } else if (call.skill === 'tunnel') {
         let target: { x: number; y: number; z: number } = feetOf(bot);
         if ('at' in call && call.at !== undefined && call.at !== null) {

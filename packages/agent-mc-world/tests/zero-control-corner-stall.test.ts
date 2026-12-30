@@ -8,7 +8,7 @@ import { installDoorWaypointRepair } from '../core/path-waypoints.ts';
 import {
   GOTO_ZERO_CONTROL_STALL_MS, goals, gotoGoal, gotoGoalOnce, repeatedSilentStart, walkOnlyPath,
   localStallFailureCount, microStepSafe, recordLocalStall, tryAlternateEntryStaging,
-  unwedgeBody, wallEdgeRecenterTarget,
+  unwedgeBody, wallEdgeRecenterTarget, recordEffectiveMovementPosture, stallBlocked, withMovementPosture,
 } from '../core/travel.ts';
 import type { TaskReport } from '../core/executor.ts';
 import type { SkillContext } from '../core/skill-context.ts';
@@ -28,6 +28,65 @@ const settled = (h: ReturnType<typeof methodHarness>) => new Promise<void>((reso
 });
 
 describe('zero-control corner stall detection, safe recentering, and alternate staging', () => {
+  it('keeps a crouched start local to that stance, with a remedy in the short receipt', () => {
+    const h = methodHarness('1.21.1'); rigs.push(h);
+    const bot = h.bot as unknown as Bot;
+    bot.physicsEnabled = false;
+    bot.entity.onGround = true;
+    bot.entity.position.set(.5,64,.5);
+    recordEffectiveMovementPosture(bot, 'sneak');
+    const target = {x:9, y:64, z:0};
+    const step = {skill:'goto', at:[9,64,0]};
+    const exec = h.exec as any;
+    const stall = {ms:2100, gate:'idle' as const, metric:'水平' as const, best:8, now:8,
+      at:{x:0,y:64,z:0}, leg:target, wedged:true};
+    const short = stallBlocked(bot,stall).message.slice(0,105);
+    expect(short).toContain('posture:"walk"');
+    expect(short).toContain('mc_policy {"posture":"auto"}');
+    expect(stallBlocked(bot,{...stall,activity:'planning'}).message).not.toContain('潜行');
+    recordLocalStall(bot,target);
+    recordLocalStall(bot,target);
+    expect(exec.immediateDepartureNote([step], 'now')).toContain('posture:"walk"');
+    expect(exec.immediateDepartureNote([{...step,posture:'walk'}], 'now')).toBeNull();
+    const release = withMovementPosture(bot,'walk');
+    try {
+      expect(localStallFailureCount(bot,target)).toBe(0);
+      expect(stallBlocked(bot,stall).message).not.toContain('潜行');
+    } finally { release(); }
+    expect(localStallFailureCount(bot,target)).toBe(2);
+    expect(exec.repeatStationaryGotoNote([step],bot,100)).toBeNull();
+    expect(exec.repeatStationaryGotoNote([step],bot,101)).not.toBeNull();
+    recordEffectiveMovementPosture(bot,'auto');
+    exec.queue.push({ id: 91, steps: [step] });
+    try {
+      expect(exec.repeatStationaryGotoNote([step],bot,102)).toContain('任务#91');
+    } finally { exec.queue.pop(); }
+    expect(exec.repeatStationaryGotoNote([step],bot,102)).toBeNull();
+    recordEffectiveMovementPosture(bot,'sprint');
+    expect(exec.repeatStationaryGotoNote([step],bot,103)).not.toBeNull();
+    expect(exec.immediateDepartureNote([step],'now')).toBeNull();
+  });
+
+  it('does not blacklist a destination for a crouched start failure or erase hard terrain failures', () => {
+    const h = methodHarness('1.21.1'); rigs.push(h);
+    const bot = h.bot as unknown as Bot;
+    bot.physicsEnabled = false;
+    bot.entity.onGround = true;
+    bot.entity.position.set(.5,64,.5);
+    const step = {skill:'goto', at:[9,64,0], posture:'sneak'};
+    const exec = h.exec as any;
+    recordEffectiveMovementPosture(bot,'walk');
+    for (let i=0; i<3; i++) exec.recordSpatialOutcome([step],true,'钉在原地','control-no-progress');
+    expect(exec.spatialFailures).toHaveLength(0);
+    expect(exec.targetClusterFailures.size).toBe(0);
+    exec.recordSpatialOutcome([step],true,'目标那一格站不进人','noStand');
+    expect(exec.spatialFailures).toHaveLength(1);
+    exec.recordSpatialOutcome([step],true,'钉在原地','control-no-progress');
+    expect(exec.spatialFailures[0].count).toBe(1);
+    exec.recordSpatialOutcome([{...step,posture:'walk'}],true,'钉在原地','control-no-progress');
+    expect(exec.spatialFailures[0].count).toBe(2);
+  });
+
   it('remembers two silent exits across task IDs and removes temporary path costs even on abort', async()=>{
     vi.useFakeTimers();
     const h=methodHarness('1.21.1');rigs.push(h);
@@ -64,6 +123,8 @@ describe('zero-control corner stall detection, safe recentering, and alternate s
     }
     expect(fees).toEqual([0,16]);
     expect(repeatedSilentStart(bot,target)).toBe(true);
+    expect(repeatedSilentStart(bot,target,Date.now(),'sneak')).toBe(false);
+    expect(repeatedSilentStart(bot,target,Date.now(),'walk')).toBe(true);
     expect(repeatedSilentStart(bot,{...target,x:4})).toBe(false);
     expect(repeatedSilentStart(bot,{...target,x:22})).toBe(false);
     h.set(0,63,1,'air');

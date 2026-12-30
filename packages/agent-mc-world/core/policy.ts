@@ -548,7 +548,7 @@ const STOP_MODE_ZH: Record<StopMode, string> = {
 const POSTURE_ZH: Record<MovementPosture, string> = {
   auto: '移动姿态默认（陆地允许疾跑）',
   walk: '移动姿态仅步行（禁用疾跑）',
-  sneak: '移动姿态潜行（保持蹲伏，禁用疾跑与跑酷）',
+  sneak: '移动姿态潜行（持续蹲伏，禁疾跑与跑酷，可能无法下台阶；单步可用姿态覆盖）',
   sprint: '移动姿态疾跑',
 };
 const AUTO_EAT_ZH: Record<ReflexMode, string> = { default: '自动进食默认开启', on: '自动进食开启', off: '自动进食关闭' };
