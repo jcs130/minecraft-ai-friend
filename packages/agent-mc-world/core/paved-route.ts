@@ -203,14 +203,14 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
         p.y>=q[1]+.85 && p.y<=q[1]+3.35)) off=true;
     };
     // During a lag spike Mineflayer advances several physics ticks before
-    // sleep(50) resumes. A held forward input can carry the body across
-    // the next *lower* edge. Only release on tick; the ordinary controller
-    // retains turn, jump, checks, and all decisions about landing.
+    // sleep(50) resumes. A held forward input can overshoot any cell,
+    // including the last flat block before a corner. Only release on tick;
+    // the ordinary controller retains turns, jumps and landing checks.
     const tick=()=>{
       track();
       if (off) { input.brake(); return; }
-      const next=path[i], prev=path[i-1];
-      if (!next || !prev || prev[1]<=next[1]) return;
+      const next=path[i];
+      if (!next) return;
       const {position:p,velocity:v,onGround}=bot.entity;
       const dx=next[0]+.5-p.x, dz=next[2]+.5-p.z;
       if (shouldBrake(Math.hypot(dx,dz),Math.hypot(v.x,v.z),onGround)) input.brake();
