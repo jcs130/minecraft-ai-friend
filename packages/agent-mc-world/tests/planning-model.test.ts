@@ -30,6 +30,34 @@ describe('opt-in Responses planner',()=>{
     expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({cacheMissTokens:160}),{model:'primary',trigger:'complex-goal'});
     expect(onResult).toHaveBeenCalledWith(expect.objectContaining({model:'primary',status:'ok'}));
   });
+  it('keeps internal goal slots and receipt ids out of both model prompts, without altering local identity',async()=>{
+    const send=vi.fn()
+      .mockResolvedValueOnce(new Response(null,{status:429}))
+      .mockResolvedValueOnce(valid('standby'));
+    vi.stubGlobal('fetch',send);
+    const sample={
+      ...input,trigger:'repeated-block' as const,
+      goal:{slot:3,revision:92874,description:'仅查看报价',pending:['核对结果'],checks:['价格未变'],
+        progress:{current:0,total:1,privateNote:'extra-field'}},
+      attempts:[{id:79864,skill:'use',blocked:'实体 18 是 player',code:'not-open',trace:'extra-field'}],
+      sampledStock:[['paper',4] as [string,number]],privateNote:'extra-field'
+    };
+    const before=JSON.stringify(sample);
+    await expect(createMinecraftPlanner(options)(sample,signal)).resolves.toEqual(advice);
+    expect(JSON.stringify(sample)).toBe(before);
+    expect(send).toHaveBeenCalledTimes(2);
+    for(const [,wire] of send.mock.calls){
+      const text=JSON.parse(wire.body).input[1].content[0].text;
+      const json=JSON.parse(text.split('\n')[0].slice('现场数据：'.length));
+      expect(json).toEqual({
+        trigger:'repeated-block',position:[2,64,3],
+        goal:{description:'仅查看报价',pending:['核对结果'],checks:['价格未变'],progress:{current:0,total:1}},
+        attempts:[{skill:'use',blocked:'实体 18 是 player',code:'not-open'}],
+        sampledStock:[['paper',4]]
+      });
+      expect(wire.body).not.toMatch(/extra-field|92874|79864/);
+    }
+  });
   it('backs off on quota exhaustion and recovers the primary automatically',async()=>{
     vi.useFakeTimers({toFake:['Date']});
     const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:429}))
