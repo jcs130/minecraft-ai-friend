@@ -1,3 +1,4 @@
+import { heightIssue, progressIssue, type HeightSample } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn, type BoatReturn } from './goal-boat-return.ts';
 import { inventoryMinimum, acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
@@ -59,6 +60,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  heightSample?: HeightSample;
   boatReturn?: BoatReturn;
   passage?: PassageReceipt;
   production?: ProductionChange;
@@ -1607,7 +1609,7 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage' | 'boatReturn'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage' | 'boatReturn' | 'heightSample'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
@@ -1624,8 +1626,10 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 
 // Every write and every projection of a restored judgment must apply
 // the same rules. In particular a replay cannot turn a refusal into credit.
-function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, receipt?: GoalReceiptLink):
+function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, at: number, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
+  const unmet = heightIssue(step, receipt?.heightSample, at) ?? progressIssue(step, trimmed, receipt?.verifiedAttempt);
+  if (unmet) return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步'+unmet};
   const boat = boatRequirement(step);
   if (boat && !validBoatReturn(step, receipt?.boatReturn, 0, Number.MAX_SAFE_INTEGER)) {
     return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步缺'+(boat === 'voyage' ? '同一艘船的航行和' : '')+
@@ -1705,7 +1709,7 @@ export function judgmentNeedsReview(step: GoalPlanStep, index=0): boolean {
   if (step.state !== 'judged') return false;
   const evidence=step.evidence;
   return !step.judgment || !evidence || !('note' in evidence) || typeof evidence.note !== 'string'
-    || !evidence.note.trim() || !!judgmentIssue(step, index+1, evidence.note, evidence);
+    || !evidence.note.trim() || !!judgmentIssue(step, index+1, evidence.note, evidence.judgedAt, evidence);
 }
 
 export function recordGoalJudgment(
@@ -1760,7 +1764,7 @@ export function recordGoalJudgment(
           + `(${blocker.judgment ? '判断型，核对成果后登记' : `机械核验:${describeProbes(blocker.verify)}`})` : ''),
     };
   }
-  const issue=judgmentIssue(step,stepNumber,trimmed,receipt);
+  const issue=judgmentIssue(step,stepNumber,trimmed,at,receipt);
   if (issue) return issue;
   step.state = 'judged';
   step.evidence = { ...receipt, judgedAt: at, note: trimmed };

@@ -1,3 +1,4 @@
+import { arrivalHeight, heightIssue } from './goal-measurements.ts';
 import { validBoatReturn } from './goal-boat-return.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -122,6 +123,12 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
+        const sample = previous.evidence.heightSample;
+        if (sample && arrivalHeight(step) && !heightIssue(step, sample, previous.evidence.judgedAt)
+            && sample.observedAt >= Math.max(goal.at,goal.revisionStartedAt??0) && sample.observedAt <= saved.savedAt) {
+          const {dimension,y,observedAt} = sample;
+          step.evidence.heightSample = {dimension,y,observedAt};
+        }
         const recovery=previous.evidence.boatReturn;
         if (validBoatReturn(step,recovery,Math.max(goal.at,goal.revisionStartedAt??0),previous.evidence.judgedAt)
             && previous.evidence.judgedAt<=saved.savedAt) {

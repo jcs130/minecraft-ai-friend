@@ -1,3 +1,4 @@
+import { arrivalHeight } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn } from './goal-boat-return.ts';
 import { legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
@@ -772,6 +773,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step,op.step-1)) return;
   const evidence = step.evidence;
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
+  if (evidence.heightSample && evidence.heightSample.dimension!==world) return;
   if (evidence.passage && evidence.passage.dimension!==world) return;
   if (evidence.acquisition && evidence.acquisition.dimension!==world) return;
   if (evidence.observation) {
@@ -1313,8 +1315,12 @@ export function applyGoal(
       }
       if (sample?.dimension === world && validBoatReturn(step,sample,since,stamp.at)) boatReturn = sample;
     }
+    // Only the live body supplies the Y reading. Do not accept it as a tool argument.
+    const heightSample = step?.state === 'pending' && arrivalHeight(step) && world && ctx?.dimension === world
+      ? {dimension: world, y: Math.floor(ctx.position()[1]), observedAt: stamp.at} : undefined;
+    const links = boatReturn ? {...linkProof,boatReturn} : linkProof;
     const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, judgment, stamp.at,
-      boatReturn ? {...linkProof,boatReturn} : linkProof);
+      heightSample ? {...links,heightSample} : links);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const support = footingCorrection(hit,world,ctx);
@@ -1370,6 +1376,8 @@ export function applyGoal(
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
       if (step.evidence.acquisition && step.evidence.acquisition.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的物资回执来自其他世界。';
+      if (step.evidence.heightSample && step.evidence.heightSample.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的高度读数来自其他世界。';
       if (step.evidence.boatReturn && step.evidence.boatReturn.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的收船回执不属于当前世界。';
       if (step.evidence.passage && step.evidence.passage.dimension!==world)
