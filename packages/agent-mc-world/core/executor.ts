@@ -1087,7 +1087,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           try {
             if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw new SkillBlocked(
               '当前起点已两次有路线但未发出移动键，已停止这段重复规划。保留目标，改从可见开口或安全侧路接近。',[], 'local','control-no-progress');
-            await gotoGoal(bot, goal, ctx,undefined,true);
+            const tentative = walk && at!==target && !recoveredLoop && !diverted && detourBudget>0 &&
+              (walkProbes?.[0]?.status==='partial' || walkProbes?.[0]?.status==='timeout');
+            await gotoGoal(bot, goal, ctx,undefined,tentative?'unconfirmed-waypoint':true);
             return;
           } catch (error) {
             if (error instanceof TravelLoopBlocked || diverted) throw error;
