@@ -1214,7 +1214,18 @@ export function installPathfinderPerf(log?: Logger): void {
     this.movements.__sliceCache = this.__searchCache;
     this.movements.__siteZones = this.__searchCache.zones;
     try {
-      return origCompute.call(this);
+      const result = origCompute.call(this) as { status: string; path: object[] };
+      if (result.status === 'partial') {
+        // Pathfinder 2.4.5 returns references to A* nodes, sometimes even
+        // the goal still waiting in the open set. Its movement pass centres
+        // waypoints in place. Keep integer search coordinates and Move's
+        // prototype, but share toBreak/toPlace so consumed work stays consumed.
+        for (let i = 0; i < result.path.length; i++) {
+          const move = result.path[i];
+          result.path[i] = Object.assign(Object.create(Object.getPrototypeOf(move)), move);
+        }
+      }
+      return result;
     } finally {
       this.movements.__sliceCache = null;
       this.movements.__siteZones = null;
