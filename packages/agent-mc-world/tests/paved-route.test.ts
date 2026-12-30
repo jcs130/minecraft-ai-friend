@@ -50,16 +50,22 @@ function hill(cells:PositionXYZ[]=slope) {
   return {h,bot,probe,check,site,run,ctx,walkedTrail,close:()=>{detach();h.close();}};
 }
 
-it.each([3,5])('brakes a descent inside a catch-up burst of %i physics frames',async burst=>{
-  const route:PositionXYZ[]=[[0,67,0],[0,66,1],[0,65,2],[0,64,3],[1,64,3]];
+it.each([
+  {rise:-1,burst:3,offset:0}, {rise:-1,burst:5,offset:0},
+  {rise:0,burst:4,offset:1}, {rise:0,burst:4,offset:2},
+  {rise:1,burst:5,offset:1}, {rise:1,burst:5,offset:2},
+])('brakes on rise=$rise during $burst catch-up ticks, offset=$offset',async ({rise,burst,offset})=>{
+  const y=63+rise;
+  const route:PositionXYZ[]=rise<0
+    ? [[0,67,0],[0,66,1],[0,65,2],[0,64,3],[1,64,3]]
+    : [[0,63,0],[0,y,1],[1,y,1],[2,y,1]];
   const t=hill(route);
-  let injected=false;
+  let injected=false,frame=0;
   const inject=()=>{
     const pos=t.bot.entity.position;
-    if (!injected && pos.z>=1 && pos.z<1.25) {
-      injected=true;
-      for(let n=1;n<burst;n++) t.h.physicsFrame();
-    }
+    if (injected || pos.z<1 || frame++!==offset) return;
+    injected=true;
+    for(let n=1;n<burst;n++) t.h.physicsFrame();
   };
   try {
     t.bot.on('physicsTick',inject);
