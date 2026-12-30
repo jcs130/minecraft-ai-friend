@@ -84,6 +84,41 @@ function makeBot(world: unknown) {
 
 interface SearchOut { status: string; cost: number; pathLen: number; breaks: Array<{ x: number; y: number; z: number }> }
 
+it('keeps a yielded waypoint separate from an unvisited A* goal while preserving consumed work', () => {
+  installPathfinderPerf();
+  const moves = new Movements(makeBot(makeWorld()) as never);
+  moves.canDig = false;
+  moves.allowParkour = false;
+  moves.scafoldingBlocks = [];
+  const start = new (Move as any)(0, 64, 0, 0, 0);
+  const astar = new (AStar as any)(start, moves, new goals.GoalNear(1, 64, 0, 0), 5000, 5000, 3);
+  // End the slice exactly after the goal enters the open set. No wall-clock
+  // sleeps or dependence on host load, and the next slice uses the real A*.
+  const expand = moves.getNeighbors.bind(moves);
+  moves.getNeighbors = node => {
+    const neighbors = expand(node);
+    astar.tickTimeout = -1;
+    return neighbors;
+  };
+  const slice = astar.compute();
+  expect(slice.status).toBe('partial');
+  expect(slice.path).toHaveLength(1);
+  const point = slice.path[0];
+  expect(point).toBeInstanceOf(Move);
+  // As in pathfinder's postProcessPath, aim at the centre of a block.
+  point.x += 0.5;
+  point.z += 0.5;
+  moves.getNeighbors = expand;
+  astar.tickTimeout = 5000;
+  const finished = astar.compute();
+  expect(finished.status).toBe('success');
+  expect(finished.path[0]).toMatchObject({ x: 1, y: 64, z: 0 });
+  // These queues are consumed with shift() across slices. A deep copy
+  // would reintroduce already executed breaks or placements.
+  expect(point.toPlace).toBe(finished.path[0].toPlace);
+  expect(point.toBreak).toBe(finished.path[0].toBreak);
+});
+
 it('routes onto one real block but never directly jumps a two-block column without construction', () => {
   installPathfinderPerf();
   const world = makeWorld(), bot = makeBot(world);

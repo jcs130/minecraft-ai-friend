@@ -58,6 +58,20 @@ export function effectiveMovementPosture(bot: Bot): MovementPosture | null {
   return activeMovementPosture(bot) ?? observedEffectivePostures.get(bot) ?? null;
 }
 
+/** A crouch can prevent stepping down a ledge. A step override is already
+ * known at admission, before the movement driver can apply it. */
+export function sneakDeparture(bot: Bot, requested?: MovementPosture): boolean {
+  const mode = requested ?? effectiveMovementPosture(bot);
+  return mode === 'sneak' || (mode === null && bot.getControlState?.('sneak') === true);
+}
+
+export function sneakEdgeHint(bot: Bot, posture?: MovementPosture): string {
+  if (!sneakDeparture(bot, posture) || bodyInWater(bot)) return '';
+  return SNEAK_EDGE_HINT;
+}
+
+const SNEAK_EDGE_HINT = '本单潜行(posture:"sneak")可能卡边。仅在仍需重试、落脚安全且无需隐蔽时，单步 goto 加 posture:"walk"。已有新单或已抵达就结束本轮，不改长期设置。';
+
 /** Register a host posture driver sync hook for immediate restoration when a step override ends. */
 export function registerMovementPostureSync(bot: Bot, sync: () => void): () => void {
   postureSyncCallbacks.set(bot, sync);
@@ -1404,7 +1418,7 @@ function localStallTerrainDigest(bot: Bot, cell: Cell): string {
   return parts.join('|');
 }
 
-function stallKey(bot: Bot, target: { x: number; z: number }): {
+function stallKey(bot: Bot, target: { x: number; z: number }, posture?: MovementPosture): {
   key: string; worldKey: string; revision: number; cell: Cell;
 } {
   const id = readWorldIdentity(bot);
@@ -1413,7 +1427,7 @@ function stallKey(bot: Bot, target: { x: number; z: number }): {
   const worldKey = id.key ?? 'unknown';
   const revision = id.revision;
   return {
-    key: `${worldKey}|${revision}|${cell.x},${cell.y},${cell.z}|${headingOctant(p, target)}`,
+    key: `${worldKey}|${revision}|${cell.x},${cell.y},${cell.z}|${headingOctant(p, target)}|${sneakDeparture(bot, posture)}`,
     worldKey, revision, cell,
   };
 }
@@ -1435,9 +1449,9 @@ function pruneLocalStalls(bot: Bot, now: number): Map<string, LocalStallEntry> {
   return map;
 }
 
-export function localStallFailureCount(bot: Bot, target: { x: number; z: number }, now = Date.now()): number {
+export function localStallFailureCount(bot: Bot, target: { x: number; z: number }, now = Date.now(), posture?: MovementPosture): number {
   const map = pruneLocalStalls(bot, now);
-  return map.get(stallKey(bot, target).key)?.failures ?? 0;
+  return map.get(stallKey(bot, target, posture).key)?.failures ?? 0;
 }
 
 export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now = Date.now()): number {
@@ -1460,11 +1474,12 @@ export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now
 // Keep this separate from the per-task retry budget and from admission for
 // short, intentional moves out of the area.
 interface SilentStart {
+  sneaking:boolean;
   at:number; origin:Cell; target:Cell; waypoint:Cell; terrain:string;
   key:string|null; revision:number;
 }
 const silentStarts=new WeakMap<Bot,SilentStart[]>();
-function matchingStarts(bot:Bot,target:Cell,now:number){
+function matchingStarts(bot:Bot,target:Cell,now:number,posture?:MovementPosture){
   const all=silentStarts.get(bot);
   if(!all?.length)return [];
   const id=readWorldIdentity(bot), pos=bot.entity.position;
@@ -1472,13 +1487,14 @@ function matchingStarts(bot:Bot,target:Cell,now:number){
     &&Math.hypot(pos.x-s.origin.x-0.5,pos.y-s.origin.y,pos.z-s.origin.z-0.5)<=3
     &&s.terrain===localStallTerrainDigest(bot,s.origin));
   if(current.length!==all.length)silentStarts.set(bot,current);
-  return current.filter(s=>target.x===s.target.x&&target.y===s.target.y&&target.z===s.target.z);
+  const sneaking = sneakDeparture(bot, posture);
+  return current.filter(s=>s.sneaking===sneaking&&target.x===s.target.x&&target.y===s.target.y&&target.z===s.target.z);
 }
-export function repeatedSilentStart(bot:Bot,target:{x:number;y?:number;z:number},now=Date.now()){
+export function repeatedSilentStart(bot:Bot,target:{x:number;y?:number;z:number},now=Date.now(),posture?:MovementPosture){
   if(!silentStarts.has(bot))return false;
   const p=bot.entity.position;
   if(target.y===undefined||!bot.entity.onGround||Math.hypot(target.x-p.x,target.z-p.z)<6||bodyInWater(bot))return false;
-  return matchingStarts(bot,{...target,y:target.y},now).length>=2;
+  return matchingStarts(bot,{...target,y:target.y},now,posture).length>=2;
 }
 function silentWaypoint(bot:Bot,goal:InstanceType<typeof goals.Goal>,path:unknown[]|undefined,ctx:SkillContext){
   if(!path?.length||ctx.escape?.active||ctx.bodyState?.()?.environmentOwnerKind||!bot.entity.onGround
@@ -2175,7 +2191,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         if(silent&&zeroControlStalled){
           const {key,revision}=readWorldIdentity(bot);
           const history=silentStarts.get(bot)??[];
-          silentStarts.set(bot,[...history.slice(-3),{...silent,key,revision,at:now,
+          silentStarts.set(bot,[...history.slice(-3),{...silent,key,revision,at:now,sneaking:sneakDeparture(bot),
             terrain:localStallTerrainDigest(bot,silent.origin)}]);
         }
         writeStallProbe(bot, ctx, goal, 'stall', { zeroControlMs, lastPathStatus, failedWaypoint:silent?.waypoint });
@@ -2412,10 +2428,15 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
   // 段的目标不是步的终点:点名这一格,免得同一条回执里两个"目标"指着两处
   const leg = s.leg ? `这一段的落点 ${cellText(s.leg)}` : '这一段的落点';
   const near = s.best <= REACHED_NEARBY_BLOCKS;
+  const hint = s.wedged && s.activity !== 'planning' ? sneakEdgeHint(bot) : '';
+  // Keep the persistent control out of the short receipt. An old failed leg
+  // must not suggest disabling cover for the next, already-active task.
+  const persistent = hint && !activeMovementPosture(bot) && effectiveMovementPosture(bot) === 'sneak'
+    ? '；仅明确要切回长期默认姿态时用 mc_policy {"posture":"auto"}，单步无需修改' : '';
   const head = s.activity === 'planning'
     ? `寻路暂未形成可执行的行走: ${held} 未观察到行走或移动按键；不能据此判断人物被困或服务器冻结。核对${leg}的高度、落脚支撑与入口，必要时改用已观察到的航点`
     : s.wedged
-    ? `钉在原地: ${held} 一格都没挪动过,${unwedged !== null && unwedged >= UNWEDGE_MOVED
+    ? `钉在原地: ${hint}${held} 一格都没挪动过,${unwedged !== null && unwedged >= UNWEDGE_MOVED
       ? `跳/退解卡挪开了 ${fmtDist(unwedged)} 格,接着走还是没动`
       : unwedged === null ? '尚未执行安全解卡' : '安全解卡未取得有效位移'}；本段没有位移，不等于已证明所有路线不可达`
       + (s.zeroControl ? '（寻路器虽保留路线但未发出移动按键，多因贴边/拐角或头顶低矮碰撞，非玩家冻结）' : '')
@@ -2441,10 +2462,6 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     && bot.blockAt?.(position.floored())?.boundingBox === 'block'
     ? '；当前站在半高/容器方块上，先移到旁边平地或改用二维 [x, z] 寻路'
     : '';
-  const sneakLock = s.wedged && s.activity !== 'planning'
-    && (effectiveMovementPosture(bot) === 'sneak' || bot.getControlState?.('sneak') === true)
-    ? '；当前正处于潜行蹲伏状态(posture:"sneak")，潜行会锁死箱子/台阶边缘导致无法下步；若非潜行脱险，先用 mc_policy {"posture":"auto"} 恢复正常行走'
-    : '';
   let legObstruction = '';
   if (s.activity === 'planning' && s.leg && typeof bot.blockAt === 'function') {
     const legFeet = bot.blockAt(new Vec3(s.leg.x, s.leg.y, s.leg.z));
@@ -2464,7 +2481,7 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
   }
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
-    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${legObstruction}${perchedPartial}${sneakLock}${boatNote}`,
+    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${legObstruction}${perchedPartial}${boatNote}${persistent}`,
     [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
       : s.wedged ? 'control-no-progress' : undefined,
   );
