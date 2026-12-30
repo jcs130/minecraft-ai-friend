@@ -40,9 +40,16 @@ describe('zero-control corner stall detection, safe recentering, and alternate s
     const exec = h.exec as any;
     const stall = {ms:2100, gate:'idle' as const, metric:'水平' as const, best:8, now:8,
       at:{x:0,y:64,z:0}, leg:target, wedged:true};
-    const short = stallBlocked(bot,stall).message.slice(0,105);
+    const receipt = stallBlocked(bot,stall).message;
+    const short = receipt.slice(0,120);
     expect(short).toContain('posture:"walk"');
-    expect(short).toContain('mc_policy {"posture":"auto"}');
+    expect(short).toContain('已有新单或已抵达');
+    expect(short).not.toContain('mc_policy');
+    expect(receipt).toContain('mc_policy {"posture":"auto"}');
+    const stepOnly = withMovementPosture(bot,'sneak');
+    try {
+      expect(stallBlocked(bot,stall).message).not.toContain('mc_policy');
+    } finally { stepOnly(); }
     expect(stallBlocked(bot,{...stall,activity:'planning'}).message).not.toContain('潜行');
     recordLocalStall(bot,target);
     recordLocalStall(bot,target);

@@ -70,7 +70,7 @@ export function sneakEdgeHint(bot: Bot, posture?: MovementPosture): string {
   return SNEAK_EDGE_HINT;
 }
 
-const SNEAK_EDGE_HINT = '潜行(posture:"sneak")可能卡边。落脚安全且无需隐蔽时，单步 goto 加 posture:"walk"；解除持续潜行用 mc_policy {"posture":"auto"}。';
+const SNEAK_EDGE_HINT = '本单潜行(posture:"sneak")可能卡边。仅在仍需重试、落脚安全且无需隐蔽时，单步 goto 加 posture:"walk"。已有新单或已抵达就结束本轮，不改长期设置。';
 
 /** Register a host posture driver sync hook for immediate restoration when a step override ends. */
 export function registerMovementPostureSync(bot: Bot, sync: () => void): () => void {
@@ -2428,10 +2428,15 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
   // 段的目标不是步的终点:点名这一格,免得同一条回执里两个"目标"指着两处
   const leg = s.leg ? `这一段的落点 ${cellText(s.leg)}` : '这一段的落点';
   const near = s.best <= REACHED_NEARBY_BLOCKS;
+  const hint = s.wedged && s.activity !== 'planning' ? sneakEdgeHint(bot) : '';
+  // Keep the persistent control out of the short receipt. An old failed leg
+  // must not suggest disabling cover for the next, already-active task.
+  const persistent = hint && !activeMovementPosture(bot) && effectiveMovementPosture(bot) === 'sneak'
+    ? '；仅明确要切回长期默认姿态时用 mc_policy {"posture":"auto"}，单步无需修改' : '';
   const head = s.activity === 'planning'
     ? `寻路暂未形成可执行的行走: ${held} 未观察到行走或移动按键；不能据此判断人物被困或服务器冻结。核对${leg}的高度、落脚支撑与入口，必要时改用已观察到的航点`
     : s.wedged
-    ? `钉在原地: ${sneakEdgeHint(bot)}${held} 一格都没挪动过,${unwedged !== null && unwedged >= UNWEDGE_MOVED
+    ? `钉在原地: ${hint}${held} 一格都没挪动过,${unwedged !== null && unwedged >= UNWEDGE_MOVED
       ? `跳/退解卡挪开了 ${fmtDist(unwedged)} 格,接着走还是没动`
       : unwedged === null ? '尚未执行安全解卡' : '安全解卡未取得有效位移'}；本段没有位移，不等于已证明所有路线不可达`
       + (s.zeroControl ? '（寻路器虽保留路线但未发出移动按键，多因贴边/拐角或头顶低矮碰撞，非玩家冻结）' : '')
@@ -2476,7 +2481,7 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
   }
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
-    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${legObstruction}${perchedPartial}${boatNote}`,
+    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${legObstruction}${perchedPartial}${boatNote}${persistent}`,
     [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
       : s.wedged ? 'control-no-progress' : undefined,
   );
