@@ -87,6 +87,49 @@ describe('orders decided before the body receipt arrived',()=>{
     expect(w.read('order1',frame,1200)).toBeDefined();
     expect(w.read('order16',frame,1200)).toBeDefined();
   });
+  it('coalesces only the most recent failed entity sequence on a drained body',()=>{
+    const w=new TaskReceiptWindow();
+    const visit=[{skill:'use',target:'Trader',item:'villager'},
+      {skill:'use',target:'Trader',item:'villager',index:1,times:1}] as SkillCall[];
+    const prev=w.identify(scope,frame,'afterCheckpoint',visit);
+    const request=w.identify(scope,frame,'now',visit);
+    expect(request.key).toBeUndefined();
+    expect(request.interaction).toBeDefined();
+    w.admittedTask(161,prev.key,prev.interaction);
+    w.settle(161,'blocked','missing item',1135,true);
+    const idle=()=>true;
+    expect(w.readDrained(request.interaction,frame,1838,idle)?.data).toMatchObject({
+      dispatched:false,original:{id:161,phase:'blocked'},goal_completed:false});
+    expect(w.readDrained(request.interaction,frame,1838,()=>false)).toBeUndefined();
+    expect(w.readDrained(request.interaction,{...frame,through:1135},1838,idle)).toBeUndefined();
+    expect(w.readDrained(request.interaction,frame,4136,idle)).toBeUndefined();
+    for (const test of [w.identify('foreign',frame,'now',visit),
+        w.identify(scope,{...frame,session:'foreign'},'now',visit),w.identify(scope,frame,'now',visit.slice(1)),
+        w.identify(scope,frame,'now',[...visit].reverse())]){
+      expect(w.readDrained(test.interaction,frame,1838,idle)).toBeUndefined();
+    }
+    w.admittedTask(162,'something-else');
+    expect(w.readDrained(request.interaction,frame,1838,idle)).toBeUndefined();
+    w.admittedTask(163,request.key,request.interaction);
+    w.settle(163,'blocked','missing',1880,true);
+    expect(w.readDrained(request.interaction,frame,1920,idle)?.data).toMatchObject({original:{id:163}});
+    w.reset();
+    expect(w.readDrained(request.interaction,frame,1921,idle)).toBeUndefined();
+  });
+  it('does not reuse an immediate interaction with partial progress, or apply its priority rule to rescue',()=>{
+    const w=new TaskReceiptWindow();
+    const order=w.identify(scope,frame,'now',[{skill:'use',entityId:32}]);
+    for(const phase of ['done','cancelled','partial','blocked']){
+      w.admittedTask(3,order.key,order.interaction);
+      w.settle(3,phase,'prior',1100,phase!=='blocked');
+      expect(w.readDrained(order.interaction,frame,1150,()=>true)).toBeUndefined();
+    }
+    for(const s of [{skill:'eat'},{skill:'use',item:'water_bucket'}, {skill:'use',at:[1,2,3]},
+        {skill:'goto'}, {skill:'fight'}, {skill:'equip'}, {skill:'toss',cursor:true}]){
+      expect(w.identify(scope,frame,'now',[s] as SkillCall[])).toEqual({});
+      expect(w.identify(scope,frame,'now',[{skill:'use',entityId:7},s] as SkillCall[])).toEqual({});
+    }
+  });
   it('never gates emergency, continuous control, communication or dry runs',()=>{
     const {w}=setup();
     for (const skill of ['eat','attack','control','flee','ride','swim','chat','stop']) {

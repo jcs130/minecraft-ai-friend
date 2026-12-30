@@ -13352,8 +13352,17 @@ export class MinecraftWorld implements World {
     // parsed order before any replacement, menu preflight or cost checks.
     const frame = name === 'mc_do' && !methodAdmission && controller !== 'human'
       && controller !== 'system1' && this.bridge?.connected ? callContext?.receiptFrame : undefined;
-    const receiptKey = frame && this.receiptWindow?.key(this.actionScope(), frame, mode.mode, parsed.steps);
-    const settled = receiptKey && this.receiptWindow.read(receiptKey, frame, Date.now());
+    const identity = frame && this.receiptWindow?.identify(this.actionScope(), frame, mode.mode, parsed.steps);
+    const receiptNow = Date.now();
+    const settled = identity && (this.receiptWindow.read(identity.key, frame, receiptNow)
+      ?? this.receiptWindow.readDrained(identity.interaction, frame, receiptNow, () => {
+        const bot = this.bridge?.bot;
+        if (!bot?.entity?.onGround || this.combat?.active || this.reflexes?.environmentOwnerKind ||
+            (bot as {vehicle?:unknown}).vehicle || bot.entity.vehicle || bot.inventory?.selectedItem ||
+            bodyInWater(bot) || (bot.entity as {isInLava?:boolean}).isInLava) return false;
+        const status = this.executor?.status();
+        return !!status && !status.hold && !status.running && status.waiting.length === 0;
+      }));
     if (settled) return { ...settled, text:this.toolLog(name, args, settled.text) };
     // A stopped login cannot execute a new body task. Reject before queue=replace
     // can cancel existing work or create a misleading accepted task receipt.
@@ -13564,7 +13573,7 @@ export class MinecraftWorld implements World {
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
-      if (value && taskId !== undefined && !completed) this.receiptWindow?.admittedTask(taskId, receiptKey);
+      if (value && taskId !== undefined && !completed) this.receiptWindow?.admittedTask(taskId, identity?.key, identity?.interaction);
       if (value && !completed && taskId!==undefined && bearing && directLeg && !isScoutOrDryRunTask)
         this.routeLegs?.start(taskId,bearing);
       // A queued leg can start somewhere else. Record only immutable feet at
@@ -17630,7 +17639,8 @@ export class MinecraftWorld implements World {
     }
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
-    if (firstTerminal && r.taskId !== undefined) this.receiptWindow?.settle(r.taskId, r.kind, r.text, Date.now());
+    if (firstTerminal && r.taskId !== undefined) this.receiptWindow?.settle(r.taskId, r.kind, r.text, Date.now(),
+      !!r.steps?.length && r.steps.every(s => s.outcome === 'fail' && !Object.values(s.observedEffect?.changed ?? {}).some(Boolean)));
     if(firstTerminal && r.steps?.some(s=>s.observedEffect?.changed?.target===true ||
         ['build','place','dig','excavate','tunnel','cleanup','harvest'].includes(s.skill??''))) this.pathSupply?.clearEstimate();
     const visitor = this.bridge?.bot;

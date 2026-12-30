@@ -8,6 +8,8 @@ Pass a trusted `receiptFrame: { session, through }` in the SDK call options of a
 
 The executor owns active/queued duplicates. Once an order ends, a second decision made before that result can reach dispatch after the queue has drained. The engine compares ordered, parsed steps, queue mode and connection, realm, account, world and session. It returns `queue.terminal-in-transit` with the original id and phase for up to 12 seconds. The last 16 matching keys can coexist so a second terminal cannot hide the first one during decoding. Newer admissions for the same order supersede older ones. This has no dispatch or new terminal. It does not prove goal completion. Freshly delivered outcomes, different orders, emergencies, direct human control and dry runs are outside this window. Keep `requestId` unique even on repeated calls.
 
+Queue priority alone cannot fix an entity interaction that just failed. For up to 3 seconds the last admitted order can also match across priorities, including an immediate request, if every step failed, no observed change was reported, and the body is idle on solid ground. This rule covers only entity-targeted use and accompanying observation or probing. An active queue, a hold, rescue, combat, a different order or an acknowledged receipt preserves normal scheduling. The response still references the original blocked order and sends no new action.
+
 ## Bounded asynchronous review
 
 ```ts
