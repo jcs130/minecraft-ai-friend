@@ -13,6 +13,10 @@ interface Terminal extends Admission { at: number; phase: 'done' | 'blocked' | '
 
 const MAX_AGE = 12_000;
 const MAX_RECEIPTS = 16;
+// Only for an otherwise idle body. A queue priority is control intent while
+// work exists, but cannot fix the same rejected entity interaction.
+const DRAINED_FAILURE_MS = 3_000;
+interface Identity { key?: string; interaction?: string }
 const excluded = new Set(['control', 'attack', 'eat', 'drink', 'flee', 'escape', 'land',
   'fight', 'chat', 'follow', 'wait', 'look', 'guard', 'ride', 'swim', 'respawn', 'stop']);
 
@@ -25,18 +29,35 @@ export class TaskReceiptWindow {
   // Keep the latest outcome for each order, not just the last packet.
   private readonly recent = new Map<string, Terminal>();
 
+  private latestInteraction?: Admission & { interaction: string };
+
   key(scope: string, frame: ReceiptFrame | undefined, mode: string, steps: readonly SkillCall[]): string | undefined {
-    if (!scope || !frame || !Number.isSafeInteger(frame.through) || frame.through < 0 || !frame.session
-      || !steps.length || mode === 'now' || steps.some(s => excluded.has(s.skill) || ('dryRun' in s && s.dryRun))) return;
-    const canonical = JSON.stringify([scope, frame.session, mode, steps], (_, value) =>
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
-    return createHash('sha256').update(canonical).digest('hex');
+    return this.identify(scope, frame, mode, steps).key;
   }
 
-  admittedTask(id: number, key?: string): void {
-    // A control takeover or untracked order is an explicit continuity boundary.
-    if (!key) { this.reset(); return; }
+  identify(scope: string, frame: ReceiptFrame | undefined, mode: string, steps: readonly SkillCall[]): Identity {
+    if (!scope || !frame || !Number.isSafeInteger(frame.through) || frame.through < 0 || !frame.session
+      || !steps.length || steps.some(s => excluded.has(s.skill) || ('dryRun' in s && s.dryRun))) return {};
+    // Never subsume movement, combat, inventory/equipment recovery, block
+    // activation or item-only use. Compare the entire parsed order.
+    const interaction = steps.some(s => s.skill === 'use') && steps.every(s =>
+      s.skill === 'observe' || s.skill === 'probe' ||
+      (s.skill === 'use' && !s.at && (!!s.target || s.entityId !== undefined)));
+    if (mode === 'now' && !interaction) return {};
+    const canonical = JSON.stringify([scope, frame.session, steps], (_, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+    const order = createHash('sha256').update(canonical).digest('hex');
+    return { key:mode === 'now' ? undefined : mode + ':' + order, interaction:interaction ? order : undefined };
+  }
+
+  admittedTask(id: number, key?: string, interaction?: string): void {
+    if (!key) this.reset();
+    // An immediate order is never reusable by ordinary queue lookups. Only
+    // its first failed interaction can qualify under the narrower rule.
+    key ??= interaction;
+    this.latestInteraction = key && interaction ? { id, key, interaction } : undefined;
+    if (!key) return;
     this.recent.delete(key);
     for (const [other, prior] of this.admitted) {
       if (prior.key === key) this.admitted.delete(other);
@@ -45,11 +66,12 @@ export class TaskReceiptWindow {
     while (this.admitted.size > 64) this.admitted.delete(this.admitted.keys().next().value!);
   }
 
-  settle(id: number, phase: string, text: string, at: number): void {
+  settle(id: number, phase: string, text: string, at: number, allFailed = false): void {
     if (phase === 'suspended' || phase === 'resumed' || phase === 'reflex') return;
     const admission = this.admitted.get(id);
     if (!admission) return;
     this.admitted.delete(id);
+    if (id === this.latestInteraction?.id && (phase !== 'blocked' || !allFailed)) this.latestInteraction = undefined;
     if (phase !== 'done' && phase !== 'partial' && phase !== 'blocked') return;
     for (const [key, item] of this.recent) {
       if (at - item.at > MAX_AGE) this.recent.delete(key);
@@ -72,7 +94,18 @@ export class TaskReceiptWindow {
     };
   }
 
+  readDrained(interaction: string | undefined, frame: ReceiptFrame | undefined, now: number,
+    idle: () => boolean): ToolOutcome | undefined {
+    const prior = this.latestInteraction;
+    if (!interaction || !prior || prior.interaction !== interaction) return;
+    const receipt = this.recent.get(prior.key);
+    if (!receipt || receipt.id !== prior.id || receipt.phase !== 'blocked' || now - receipt.at > DRAINED_FAILURE_MS) return;
+    const result = this.read(prior.key, frame, now);
+    return result && idle() ? result : undefined;
+  }
+
   reset(): void {
+    this.latestInteraction = undefined;
     this.admitted.clear();
     this.recent.clear();
   }

@@ -15,6 +15,33 @@ function fixture() {
   return {...f,push,ctx,planning,close:()=>{detach();f.close();}};
 }
 
+it.each([true,false])('reconciles an immediate reissue of a failed entity batch only on stable ground (%s)',async grounded=>{
+  const h=fixture();
+  try {
+    const order=h.world.tools().find(t=>t.name==='mc_do')!;
+    const sent=vi.spyOn(h.exec,'submit');
+    const steps=[{skill:'use',item:'villager',target:'Trader'},{skill:'use',item:'villager',target:'Trader',index:1,times:1}];
+    const first=await order.handler({steps,queue:'afterCheckpoint'},h.ctx);
+    expect(first).not.toHaveProperty('failed',true);
+    await vi.waitFor(()=>expect(h.push.mock.calls.some(([e])=>e.type==='minecraft.task')).toBe(true),{timeout:1800});
+    // No server physics ticks run inside this harness. Sample support at
+    // the point of the next admission, after the first terminal.
+    h.bot.entity.onGround=grounded;
+    const retry=await order.handler({steps,queue:'now'},h.ctx);
+    if(!grounded) {
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect(retry).not.toMatchObject({feedback:{code:'queue.terminal-in-transit'}});
+      return;
+    }
+    expect(retry).toMatchObject({feedback:{code:'queue.terminal-in-transit'},
+      data:{original:{id:1,phase:'blocked'},dispatched:false,goal_completed:false}});
+    expect(sent).toHaveBeenCalledOnce();
+    expect(h.push.mock.calls.filter(([e])=>e.type==='minecraft.task')).toHaveLength(1);
+    await order.handler({steps,queue:'now'},{...h.ctx,receiptFrame:{session:'s',through:Date.now()}});
+    expect(sent).toHaveBeenCalledTimes(2);
+  } finally {h.close();}
+});
+
 it('connects the real goal board to the planning lane and accepts no autonomous completion',async()=>{
   const h=fixture();
   try {
