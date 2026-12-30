@@ -16,7 +16,7 @@ const MAX_RECEIPTS = 16;
 // Only for an otherwise idle body. A queue priority is control intent while
 // work exists, but cannot fix the same rejected entity interaction.
 const DRAINED_FAILURE_MS = 3_000;
-interface Identity { key?: string; interaction?: string }
+interface Identity { key?: string; interaction?: string; strike?: string }
 const excluded = new Set(['control', 'attack', 'eat', 'drink', 'flee', 'escape', 'land',
   'fight', 'chat', 'follow', 'wait', 'look', 'guard', 'ride', 'swim', 'respawn', 'stop']);
 
@@ -30,16 +30,23 @@ export class TaskReceiptWindow {
   private readonly recent = new Map<string, Terminal>();
 
   private latestInteraction?: Admission & { interaction: string };
+  private latestStrike?: number;
 
   key(scope: string, frame: ReceiptFrame | undefined, mode: string, steps: readonly SkillCall[]): string | undefined {
     return this.identify(scope, frame, mode, steps).key;
   }
 
   identify(scope: string, frame: ReceiptFrame | undefined, mode: string, steps: readonly SkillCall[]): Identity {
-    if (!scope || !frame || !Number.isSafeInteger(frame.through) || frame.through < 0 || !frame.session
-      || !steps.length || steps.some(s => excluded.has(s.skill) || ('dryRun' in s && s.dryRun))) return {};
-    // Never subsume movement, combat, inventory/equipment recovery, block
-    // activation or item-only use. Compare the entire parsed order.
+    if (!scope || !frame || !Number.isSafeInteger(frame.through) || frame.through < 0 || !frame.session || !steps.length) return {};
+    // A strike is never an ordinary idempotent order. Track just one plain
+    // autonomous swing for the separate, live no-target check below.
+    const first = steps[0];
+    const strike = mode === 'replace' && steps.length === 1 && first.skill === 'attack'
+      && !!first.target && !('dryRun' in first && first.dryRun) && (!first.mode || first.mode === 'auto' || first.mode === 'melee')
+      && !first.weapon && first.times === undefined && !first.noRetreat;
+    if (!strike && steps.some(s => excluded.has(s.skill) || ('dryRun' in s && s.dryRun))) return {};
+    // Only entity interaction can be reused across a change in priority.
+    // Compare the entire parsed order, including any leading probes.
     const interaction = steps.some(s => s.skill === 'use') && steps.every(s =>
       s.skill === 'observe' || s.skill === 'probe' ||
       (s.skill === 'use' && !s.at && (!!s.target || s.entityId !== undefined)));
@@ -48,14 +55,15 @@ export class TaskReceiptWindow {
       value && typeof value === 'object' && !Array.isArray(value)
         ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
     const order = createHash('sha256').update(canonical).digest('hex');
+    if (strike) return { strike:'strike:' + order };
     return { key:mode === 'now' ? undefined : mode + ':' + order, interaction:interaction ? order : undefined };
   }
 
-  admittedTask(id: number, key?: string, interaction?: string): void {
+  admittedTask(id: number, key?: string, interaction?: string, strike?: string): void {
     if (!key) this.reset();
-    // An immediate order is never reusable by ordinary queue lookups. Only
-    // its first failed interaction can qualify under the narrower rule.
-    key ??= interaction;
+    // Neither an immediate interaction nor a strike gets a generic key.
+    key ??= interaction ?? strike;
+    this.latestStrike = strike ? id : undefined;
     this.latestInteraction = key && interaction ? { id, key, interaction } : undefined;
     if (!key) return;
     this.recent.delete(key);
@@ -104,7 +112,20 @@ export class TaskReceiptWindow {
     return result && idle() ? result : undefined;
   }
 
+  // A delayed decision can arrive just after the last swing drained the
+  // queue. Do not reuse a prior hit if another swing could still be useful.
+  readDrainedStrike(strike: string | undefined, frame: ReceiptFrame | undefined, now: number,
+    idleAndAbsent: () => boolean): ToolOutcome | undefined {
+    if (!strike) return;
+    const prior = this.recent.get(strike);
+    if (!prior || prior.id !== this.latestStrike || prior.phase !== 'done' || now - prior.at > 3_000) return;
+    const result = this.read(strike, frame, now);
+    if (!result || !idleAndAbsent()) return;
+    return { ...result, text: result.text + '\n当前范围内没有匹配目标，未追加攻击。战果以实况为准。' };
+  }
+
   reset(): void {
+    this.latestStrike = undefined;
     this.latestInteraction = undefined;
     this.admitted.clear();
     this.recent.clear();

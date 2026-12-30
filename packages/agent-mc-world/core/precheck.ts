@@ -835,6 +835,18 @@ function attackEntity(bot: Bot, target: string, entityId?: number): RangedTarget
   return best?.target ?? null;
 }
 
+/** Reuse a late attack receipt only on positive evidence of an empty
+ * selector. Even a currently occluded candidate leaves combat in charge. */
+export function absentMobTarget(bot: Bot, call: Extract<SkillCall, { skill:'attack' }>): boolean {
+  const id = attackIdentity(bot, call.target);
+  const p = bot.entity?.position;
+  const registry = bot.registry?.entitiesByName;
+  if (!p || ![p.x,p.y,p.z].every(Number.isFinite) || !bot.entities || !registry || !id
+      || id.name === 'player' || !Object.hasOwn(registry, id.name) || !registry[id.name]) return false;
+  if (!id.entityOnly && Object.keys(bot.players ?? {}).some(name => name.toLowerCase() === id.name.toLowerCase())) return false;
+  return !attackEntity(bot, call.target, call.entityId);
+}
+
 function precheckAttackTarget(bot: Bot, call: Extract<SkillCall, { skill: 'attack' }>): PrecheckNote | null {
   if (!bot.entity?.position || attackEntity(bot, call.target, call.entityId)) return null;
   return { level: 'soft', rule: 'attack.noTarget', text: `${attackTargetRadius(call.target)} 格内当前没有${zhEntity(call.target)}`
