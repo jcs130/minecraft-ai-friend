@@ -1,7 +1,7 @@
 import type { MinecraftGoal } from './goal-board.ts';
 import { harvestScope, harvestWindow, matchesHarvest, offsiteHarvest, type HarvestScope } from './goal-harvest.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
-import type { StepDecision } from './step-decision.ts';
+import type { ProductionReport } from './goal-production.ts';
 
 /** Only a single declared material action with a separate bag check. A trip,
  * recipe lookup, audit, handoff or optional list is not a duty to produce. */
@@ -96,9 +96,7 @@ export function unresolvedOutput(step:Step, note:string):boolean {
   return missing;
 }
 
-type Readback = { at:number; steps?: readonly {
-  skill?: string; outcome:string; observedEffect?:ObservedEffect; decision?:StepDecision;
-}[] };
+type Readback = ProductionReport;
 
 /** Existing task readbacks are bounded and cleared at a realm change. Never
  * credit a coincidental pickup to a different recipe, a no-op, another
@@ -175,6 +173,31 @@ function* confirmedYields(
       }
     }
   }
+}
+
+/** Aggregate only disjoint, completed observation intervals for this crop.
+ * Replaying a readout or taking the crop from storage cannot add to the yield.
+ * A later use of the crop does not invalidate its historical acquisition. */
+export function measuredHarvest(scope:HarvestScope, reports:Iterable<Readback>, since:number, now:number, dimension:string){
+  if(!dimension || !Number.isFinite(since) || !Number.isFinite(now))return;
+  const samples=[];
+  for(const {effect,item,delta} of confirmedYields(reports,since,now,dimension,'harvest')){
+    if(!matchesHarvest(scope,item,effect) || effect.before.window!==null || effect.after.window!==null ||
+       (!effect.before.target && effect.skill!=='harvest'))continue;
+    const before=effect.before.inventory?.[item]??0;
+    if(!Number.isSafeInteger(before) || before<0 || !Number.isSafeInteger(before+delta))continue;
+    samples.push({start:Date.parse(effect.before.at),end:Date.parse(effect.after.at),delta});
+  }
+  samples.sort((a,b)=>a.end-b.end || a.start-b.start);
+  let count=0, startedAt:number|undefined, observedAt=-1;
+  for(const {start,end,delta} of samples){
+    if(start<observedAt || end<=observedAt)continue;
+    startedAt??=start;
+    observedAt=end;
+    count+=delta;
+  }
+  if(startedAt!==undefined && Number.isSafeInteger(count))
+    return {via:'harvest' as const,dimension,startedAt,observedAt,item:scope.item,count};
 }
 
 export function harvestReadbackIssue(

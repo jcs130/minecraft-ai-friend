@@ -45,7 +45,10 @@ describe('read-only server query lane', () => {
   it('does not turn another pending query into the requested result',async()=>{
     const {lane,send,context}=setup();const pending=lane.call({query:'status'},definitions,context);
     const busy=await lane.callAndWait({query:'inventory',arguments:['chest']},definitions,context);
-    expect(busy.data).toMatchObject({busy:true,requestId:pending.data!.requestId,phase:'sent'});expect(send).toHaveBeenCalledOnce();
+    expect(busy.data).toMatchObject({busy:true,sent:false,pendingQuery:'status',requestId:pending.data!.requestId,phase:'sent'});
+    expect(busy.text).toContain(JSON.stringify(busy.data!.next_safe_read));
+    expect(busy.text).not.toContain('chest');
+    expect(send).toHaveBeenCalledOnce();
     lane.reset('done');
   });
   it('settles reset and cancellation without resending or claiming server completion',async()=>{

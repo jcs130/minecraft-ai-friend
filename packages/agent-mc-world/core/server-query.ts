@@ -474,9 +474,13 @@ export class ServerQueryLane {
     const key = JSON.stringify([this.scopeEpoch, scopeKey(context), definition.id, arguments_]);
     if (this.pending) {
       if (this.pending.key === key) return this.outcome(this.pending, { reused: true });
-      return { text: 'Another server query is awaiting its reply. No new query was sent; read the pending requestId first.',
-        data: { busy: true, requestId: this.pending.receipt.requestId,
-          next_safe_read: receiptRead(this.pending.receipt.requestId), phase: 'sent', goal_completed: false, requestNonce: false } };
+      // Text-only consumers cannot see data.next_safe_read. Name the pending
+      // read explicitly so it cannot be mistaken for the unsent request.
+      const {query:pendingQuery,requestId}=this.pending.receipt;
+      const next=receiptRead(requestId);
+      return { text: 'Another server query is awaiting its reply ('+pendingQuery+'). No new query was sent. Wait for its receipt or read '+JSON.stringify(next),
+        data: { busy:true, sent:false, pendingQuery, requestId, next_safe_read:next,
+          phase:'sent', goal_completed:false, requestNonce:false } };
     }
     for (const record of [...this.records.values()].reverse()) {
       if (record.key === key && record.endedAtMs !== undefined && this.now() - record.endedAtMs < REUSE_MS) {

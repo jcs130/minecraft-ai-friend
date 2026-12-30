@@ -141,7 +141,10 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
           const {dimension,observedAt,via}=acq;
           if (via==='item') step.evidence.acquisition={via,dimension,observedAt,item:acq.item,count:acq.count};
           else if (via==='block') step.evidence.acquisition={via,dimension,observedAt,block:acq.block,at:[...acq.at]};
-          else if (acq.startedAt>=goal.at) step.evidence.acquisition={via,dimension,observedAt,
+          else if (via==='harvest') {
+            if(acq.startedAt>=Math.max(goal.at,goal.revisionStartedAt??0) && previous.evidence.judgedAt<=saved.savedAt)
+              step.evidence.acquisition={via,dimension,observedAt,startedAt:acq.startedAt,item:acq.item,count:acq.count};
+          } else if (acq.startedAt>=goal.at) step.evidence.acquisition={via,dimension,observedAt,
             startedAt:acq.startedAt,items:acq.items.map(({item,before,after})=>({item,before,after}))};
         }
         const change=previous.evidence.production;

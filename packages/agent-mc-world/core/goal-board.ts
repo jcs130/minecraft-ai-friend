@@ -772,6 +772,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   const evidence = step.evidence;
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
   if (evidence.passage && evidence.passage.dimension!==world) return;
+  if (evidence.acquisition && evidence.acquisition.dimension!==world) return;
   if (evidence.observation) {
     if (!matchesExplorationReceipt(goal, evidence.observation, world, op.step, op.evidenceId)) return;
   } else if (op.evidenceId !== evidence.depositId) return;
@@ -1272,20 +1273,23 @@ export function applyGoal(
     }
     // For concrete inventory comparisons record the measured result, not
     // inferred quantities from narration. Never use a bare kill as a pickup.
-    const request=step?.state==='pending' && !link && acquisitionRequest(step);
+    const request=step?.state==='pending' && acquisitionRequest(step);
     let acquisition;
-    if (request && ctx && world && ctx.dimension===world) {
+    // A verified server attempt or a reward does not identify the source
+    // of a crop. Only local action readbacks can satisfy that requirement.
+    if (request && (!link || request.via==='harvest' && !op.evidenceId) && ctx && world && ctx.dimension===world) {
       let since=Math.max(hit.at, hit.revisionStartedAt??0, hit.recoveredAt??0, hit.resumedAt??0);
       if (request.via==='minimum' && ctx.inventoryRegistry &&
           !resolveInventoryLabel(ctx.inventoryRegistry,stockLabels(ctx.inventoryRegistry),request.item)) {
         return '#'+op.slot+' 判断没登记。当前物品表无法唯一识别「'+request.item+
           '」。先核对准确 ID，再用 revise 修订本步的 inventory 验收条件，不要重采或重交原说明。';
       }
-      if (request.via==='drop') for (const prior of hit.plan.steps) {
+      if (request.via==='drop' || request.via==='harvest') for (const prior of hit.plan.steps) {
         const proof=prior.evidence && 'acquisition' in prior.evidence && prior.evidence.acquisition;
-        if (proof && proof.via==='drop') since=Math.max(since,proof.observedAt+1);
+        if (proof && proof.via===request.via && (proof.via==='drop' || request.via==='harvest' && request.item===proof.item))
+          since=Math.max(since,proof.observedAt+1);
       }
-      acquisition=readAcquisition(step,request,op.judgment,ctx,since,stamp.at,stockLabels);
+      acquisition=readAcquisition(step,request,op.judgment,ctx,since,stamp.at,stockLabels,hit.target);
       if (acquisition && acquisitionPending(step,op.judgment)) {
         return '#'+op.slot+' 判断没登记，原文仍待核对。'+acquisitionSummary(acquisition)+'，请按读数核对，不要重复行动。';
       }
