@@ -25,7 +25,7 @@ import {
 import { isSpawnAnchorBlock } from './policy.ts';
 import { roman, zhDimension, zhEnchant, zhEntity, zhName } from './names.ts';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feetOf, resolveAt } from './cell-facts.ts';
+import { AIR_NAMES, LIQUIDS, blockAtCell, cellKeyOf, cellText, dimensionOf, feetOf, resolveAt, unloadedApproachNote } from './cell-facts.ts';
 import { droppedStackOf, type ItemStack } from './terrain.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { CONTAINER_FIND, FURNACE_KINDS, matchItemName, matchMaterialName, qualifiedItemKey } from './chests.ts';
@@ -1560,7 +1560,12 @@ export async function skillTakeAt(
   const rescue = emergencyTakeGuard(call);
   if (rescue) {
     if (!rescue()) throw new SkillBlocked('补给条件已变化，未移动或打开容器');
-  } else await reachStorageCell(bot, cell, ctx);
+  } else {
+    checkAbort(ctx);
+    const issue = unloadedApproachNote(bot, cell);
+    if (issue) throw new SkillBlocked(issue, [], 'local', 'target-not-ready');
+    await reachStorageCell(bot, cell, ctx);
+  }
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);

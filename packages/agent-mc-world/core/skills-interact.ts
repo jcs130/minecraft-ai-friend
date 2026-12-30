@@ -26,7 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { BLOCK_FACES, cellOnFace, type BlockFace, type Cell } from './geometry.ts';
 import {
-  AIR_NAMES, FACE_ZH, LIQUIDS, blockAtCell, blockProp, cellText, dimensionOf, feetOf, resolveAt,
+  AIR_NAMES, FACE_ZH, LIQUIDS, blockAtCell, blockProp, cellText, dimensionOf, feetOf, resolveAt, unloadedApproachNote,
 } from './cell-facts.ts';
 import { zhDimension, zhEntity, zhName } from './names.ts';
 import { SIGN_RE, contentsText, signLinesText, zhThing } from './receipt.ts';
@@ -1344,6 +1344,8 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       return `朝 ${cellText(cell)} 扔了${label};包里还有 ${invCount(bot, (n) => n === held)} 个(扔前 ${before})`;
     }
     const beforeTravel = blockAtCell(bot, cell);
+    const approachIssue = unloadedApproachNote(bot, cell, beforeTravel);
+    if (approachIssue) throw new SkillBlocked(approachIssue, [], 'local', 'target-not-ready');
     const blockedBeforeTravel = beforeTravel
       ? farmingUseBlockedFact(bot, held, cell, beforeTravel.name, ctx, call.face, call.text !== undefined) : null;
     if (blockedBeforeTravel) {

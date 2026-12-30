@@ -167,7 +167,7 @@ import {
   AIR_NAMES, BUILD_CELL_CAP, EXCAVATE_CELL_CAP, FACE_TRY_ORDER, FACE_ZH, LIQUIDS, NEIGHBORS6,
   NO_PLACE_REFERENCE, PLACE_REACH, PROBE_CELLWISE_MAX, PROBE_CELL_CAP, PROBE_WHERE_CELL_CAP,
   SHAPE_ZH, blockAtCell, blockNamesOf, cellKeyOf, cellText, chebyshev, cropAgeOfCell, faceText,
-  feetOf, fnv32, nearLavaAt, readRegion, resolveAt, shapeCells, skyVisibleAt,
+  feetOf, fnv32, nearLavaAt, readRegion, resolveAt, shapeCells, skyVisibleAt, unloadedApproachNote,
   solidAt, type RegionReading,
 } from './cell-facts.ts';
 import {
@@ -3163,12 +3163,20 @@ export class Executor {
     // Only reject a definite error in the immediate first step. A queued
     // predecessor may cross dimensions. Resolve relative Y when the step runs.
     const firstMove = task.steps[0];
+    const immediate = this.opts.precheck?.() !== false
+      && (mode === 'now' || (!this.task && !this.frozen && !this.queue.length && !this.checkpointDrain));
+    // Do not reject a future click from an earlier location, or cancel a valid
+    // trip for a stale 'now' click. Items may be ranged (bow, thrown items).
+    const simpleClick = firstMove?.skill === 'take' && firstMove.from !== 'open'
+      || firstMove?.skill === 'use' && !firstMove.target && !firstMove.item && !firstMove.sleep;
+    const clickCell = immediate && simpleClick && botForInspection ? targetCellOf(botForInspection, firstMove) : null;
     const heightHold = firstMove?.skill === 'goto' && typeof firstMove.at[1] === 'number'
-      && botForInspection && this.opts.precheck?.() !== false
-      && (mode === 'now' || (!this.task && !this.frozen && !this.queue.length && !this.checkpointDrain))
+      && botForInspection && immediate
       && (!firstMove.dimension || normalizeDimension(firstMove.dimension) === worldDimensionOf(botForInspection))
       ? gotoHeightIssue(botForInspection, firstMove, firstMove.at[1]) : null;
     const refused = refusal(heightHold, 'goto.height', 'correction')
+      ?? refusal(clickCell && botForInspection ? unloadedApproachNote(botForInspection, clickCell) : null,
+        'interaction.unloaded-distance', 'correction')
       ?? refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')

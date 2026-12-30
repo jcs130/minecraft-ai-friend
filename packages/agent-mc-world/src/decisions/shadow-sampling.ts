@@ -1,4 +1,4 @@
-import type { CombatDecisionFrame } from '../../core/combat-decision-types.ts';
+import { nativeEngageIntent, type CombatDecisionFrame } from '../../core/combat-decision-types.ts';
 
 /** Thin *passive* telemetry, never reuse a decision. No live execution,
  * abstention feedback, tactic program, or emergency uses this sampler. */
@@ -22,8 +22,16 @@ export class ShadowSampling {
       frame.tacticRevision,frame.survival,frame.loadout,self.entityId,self.health.current,self.health.max,
       self.food,self.equipment,a.taskId,a.step,a.targetEntityId,a.followTarget,a.fighting,a.tracking,a.canStep,
       a.sinceHitMs!=null && a.sinceHitMs<1000,actors,f.omitted,
-      frame.candidates.map(c=>c.kind==='search'
-        ? [c.kind,c.clueKey,c.source,c.sidestep,c.destination.map(Math.floor)] : c),
+      frame.candidates.map(c => {
+        if (c.kind === 'search') return [c.kind,c.clueKey,c.source,c.sidestep,c.destination.map(Math.floor)];
+        // Only a native long-range description embeds the sampled distance.
+        // Keep the actual intent intact for the next request and for live play.
+        if (c.kind !== 'engage' || c.id !== 'engage_' + c.targetId) return c;
+        const actor = f.actors.find(e => e.entityId === c.targetId && e.uuid === c.uuid);
+        if (!actor || actor.relation !== 'hostile' || !actor.lineOfSight || actor.distance == null
+          || !Number.isFinite(actor.distance) || actor.distance <= 8 || c.intent !== nativeEngageIntent(actor)) return c;
+        return [c.kind, c.id, c.targetId, c.uuid, actor.health.current, Math.floor(actor.distance / 4)];
+      }),
       frame.skills.map(s=>[s.spell,s.available,s.manaCost,s.block,s.cooldownRemainingMs===null?null:s.cooldownRemainingMs>0])]);
     const old=this.last;
     const busy=a.fighting||a.tracking||a.targetEntityId!=null;

@@ -72,6 +72,21 @@ export function blockAtCell(bot: Bot, c: Cell): ReturnType<Bot['blockAt']> {
   return bot.blockAt(new Vec3(c.x, c.y, c.z));
 }
 
+// A block interaction may approach a nearby target. A remote coordinate in an
+// unloaded column (often an old storage record after travel) is not a route.
+// Use the same four-chunk horizon for both admission and actual dispatch.
+const LOCAL_APPROACH_RADIUS = 64;
+export function unloadedApproachNote(
+  bot: Bot, cell: Cell, sampled?: ReturnType<Bot['blockAt']>,
+): string | null {
+  const p = bot.entity.position;
+  const distance = Math.hypot(Math.floor(p.x) - cell.x, Math.floor(p.z) - cell.z);
+  if (!(distance > LOCAL_APPROACH_RADIUS)) return null;
+  if (sampled === undefined ? blockAtCell(bot, cell) : sampled) return null;
+  return cellText(cell) + ' 水平相距约 ' + Math.round(distance) + ' 格，目标未加载，不能确认方块或库存。'
+    + '交互不会自动远行；确需返回先用 goto 到附近安全落脚点，加载后再操作。也可改用附近的补给。';
+}
+
 export const cellKeyOf = (c: Cell): string => `${c.x},${c.y},${c.z}`;
 
 /** goto [x,z] 的地面落脚格；树冠与树干不作为地面，水面报告高度和水深，区块未加载受阻。 */

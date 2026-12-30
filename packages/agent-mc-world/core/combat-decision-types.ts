@@ -11,6 +11,11 @@ export type CombatCandidate = { id: string; intent: string } & (
   | { kind: 'idle'; action: 'wander'; destination: [number, number, number] }
   | ({ kind: 'method' } & CombatRoutine)
 );
+// Keep the sampling key and the displayed native action on the same definition.
+export function nativeEngageIntent(enemy: Pick<Battlefield['actors'][number], 'type' | 'distance'>): string {
+  return `Attack visible hostile ${enemy.type ?? 'entity'} at ${enemy.distance} blocks now using the equipped combat controller (melee or a ready ranged weapon), resuming paused work afterwards. This is not a melee-only approach; the controller chooses range and rechecks movement.`;
+}
+
 export interface CombatDecisionFrame {
   /** A desired heal is not a body lease or a promise that healing can execute. */
   survival?: { fleeAtOrBelow: number; healingDesired: boolean };

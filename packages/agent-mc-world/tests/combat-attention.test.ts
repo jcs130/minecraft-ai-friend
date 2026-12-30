@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { nativeEngageIntent } from '../core/combat-decision-types.ts';
+import { ShadowSampling } from '../src/decisions/shadow-sampling.ts';
 import { CombatDecisionLoop, type CombatDecisionFrame } from '../src/decisions/combat-decision.ts';
 import { CombatAbstention, combatAttentionText, combatAttentionEvent, type CombatDecisionAttention } from '../src/decisions/combat-attention.ts';
 import { hasExecutionFeedbackContext } from '../src/client/execution-context.ts';
@@ -157,4 +159,87 @@ it('samples duplicates only in passive shadow and reacts to new danger, damage a
     mode='act';await tick(2);
     expect(request).toHaveBeenCalledTimes(8);
   } finally {driver.stop();}
+});
+
+function distantHostile() {
+  const f = frame(), actor = f.battlefield.actors[0]!;
+  const setRange = (distance: number) => {
+    actor.distance = distance;
+    actor.position = [distance, 64, 0];
+    f.candidates = [{kind: 'engage', id: 'engage_2', targetId: 2, uuid: actor.uuid, intent: nativeEngageIntent(actor)}];
+  };
+  setRange(30.9);
+  return {f, actor, setRange};
+}
+
+it('samples distant native threats by band without changing a candidate or delaying fresh danger', () => {
+  const {f, actor, setRange} = distantHostile();
+  const sampling = new ShadowSampling();
+  const tick = (ms: number) => sampling.sample(f, 'A', ms);
+  expect(tick(0)).toBe(0);
+  setRange(30);
+  const before = JSON.stringify(f);
+  expect(tick(800)).toBeNull();
+  expect(JSON.stringify(f)).toBe(before);
+  expect(tick(12000)).toBe(1);
+  setRange(27.9);
+  expect(tick(12800)).toBe(0);
+  actor.health.current = 7;
+  expect(tick(13600)).toBe(0);
+  actor.targetEntityId = null;
+  expect(tick(14400)).toBe(0);
+  actor.lineOfSight = false;
+  expect(tick(15200)).toBe(0);
+  actor.lineOfSight = true;
+  expect(tick(16000)).toBe(0);
+  f.battlefield.self.health.current = 19;
+  expect(tick(16800)).toBe(0);
+  f.battlefield.connectionGeneration++;
+  expect(tick(17600)).toBe(0);
+});
+
+it('retains exact close range, custom instructions and mismatched identities in passive checks', () => {
+  const {f, actor, setRange} = distantHostile();
+  const sampling = new ShadowSampling();
+  const sample = (ms: number) => sampling.sample(f, 'A', ms);
+  setRange(7.5);
+  expect(sample(0)).toBe(0);
+  setRange(7.1);
+  expect(sample(800)).toBe(0);
+  setRange(30);
+  expect(sample(1600)).toBe(0);
+  f.candidates[0]!.intent += ' Additional condition.';
+  expect(sample(2400)).toBe(0);
+  actor.uuid = 'other-actor';
+  const update = (distance: number) => {
+    actor.distance = distance;
+    f.candidates[0]!.intent = nativeEngageIntent(actor);
+  };
+  update(30);
+  expect(sample(3200)).toBe(0);
+  update(29.8);
+  expect(sample(4000)).toBe(0);
+  actor.uuid = 'enemy';
+  f.battlefield.action.emergency = true;
+  expect(sample(4800)).toBe(0);
+  expect(sample(5600)).toBe(0);
+});
+
+it('always sends the exact updated native distance when the controller acts', async () => {
+  vi.useFakeTimers();
+  const {f, setRange} = distantHostile();
+  const request = vi.fn(async () => ({answers:{tactic:{type:'choice',choice:'keep',confidence:1,
+    probabilities:{option_0:0,keep:1}}}}));
+  const driver = new CombatDecisionLoop({config:()=>({...COMBAT_DECISION_DEFAULTS, enabled:true,
+    mode:'act' as const, connection:'host' as const, minIntervalMs:750}),sample:()=>f,request,report:vi.fn(),apply:vi.fn()});
+  try {
+    for (const d of [30.9, 30.1]) {
+      setRange(d);
+      f.battlefield.sampledAtMs = Date.now();
+      driver.tick();
+      await vi.advanceTimersByTimeAsync(800);
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(request.mock.calls[1])).toContain('30.1');
+  } finally { driver.stop(); }
 });
