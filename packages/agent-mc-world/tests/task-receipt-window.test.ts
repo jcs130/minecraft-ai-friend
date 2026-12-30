@@ -51,6 +51,42 @@ describe('orders decided before the body receipt arrived',()=>{
     w.settle(8,'done','x',2000);
     expect(w.read(key,frame,2100)).toBeUndefined();
   });
+  it('returns A when A and B both settled after the next decision started',()=>{
+    const {w,key}=setup();
+    const other=w.key(scope,frame,'append',[{skill:'use',entityId:17,target:'player'}] as SkillCall[]);
+    w.admittedTask(6,other);
+    w.settle(5,'done','first',2093);
+    w.settle(6,'blocked','second',2260);
+    expect(w.read(key,frame,3822)?.data).toMatchObject({original:{id:5,phase:'completed'}});
+    expect(w.read(other,frame,3822)?.data).toMatchObject({original:{id:6,phase:'blocked'}});
+    expect(w.read(key,{...frame,through:2093},3822)).toBeUndefined();
+    expect(w.read(other,{...frame,through:2093},3822)?.text).toContain('second');
+    w.admittedTask(7);
+    expect(w.read(other,frame,3822)).toBeUndefined();
+  });
+  it('forgets superseded admissions even when the older terminal arrives last',()=>{
+    const {w,key}=setup();
+    w.admittedTask(6,key);
+    w.settle(6,'done','current',1200);
+    w.settle(5,'blocked','obsolete',1250);
+    expect(w.read(key,frame,1350)?.data).toMatchObject({original:{id:6,phase:'completed'}});
+    w.admittedTask(7,key);
+    w.admittedTask(8);
+    w.settle(7,'done','before takeover',1400);
+    expect(w.read(key,frame,1500)).toBeUndefined();
+  });
+  it('evicts the oldest receipt when a burst contains more than sixteen orders',()=>{
+    const {w,key}=setup();
+    w.settle(5,'done','oldest',1100);
+    for (let n=1;n<=16;n++) {
+      const id=5+n;
+      w.admittedTask(id,'order'+n);
+      w.settle(id,'done','task',1100+n);
+    }
+    expect(w.read(key,frame,1200)).toBeUndefined();
+    expect(w.read('order1',frame,1200)).toBeDefined();
+    expect(w.read('order16',frame,1200)).toBeDefined();
+  });
   it('never gates emergency, continuous control, communication or dry runs',()=>{
     const {w}=setup();
     for (const skill of ['eat','attack','control','flee','ride','swim','chat','stop']) {
