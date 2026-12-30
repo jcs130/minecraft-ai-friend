@@ -53,7 +53,7 @@ export function trackBoatPassengers(bot: Bot): void {
       if (book.parked?.entityId === p.entityId) book.parked = null;
     }
   };
-  const hurt = (entity: Boat) => { if (entity === bot.entity) book.hurtUntil = Date.now() + 8_000; };
+  const hurt = (entity: Boat | undefined) => { if (entity && entity === bot.entity) book.hurtUntil = Date.now() + 8_000; };
   const gone = (entity: Boat) => { book.placed.delete(entity); };
   const reset = () => { book.placed = new WeakMap(); book.parked = null; };
   bot._client.on('set_passengers', passengers);

@@ -515,7 +515,7 @@ export class CombatSession {
     this.tick();
   };
   private readonly onDead = (e: { id?: number; name?: string; position?: Vec3 }): void => this.noteDead(e);
-  private readonly onFoeHurt = (e: { id?: number }, source?: { id?: number }): void => this.noteFoeHurt(e, source);
+  private readonly onFoeHurt = (e: { id?: number } | undefined, source?: { id?: number }): void => this.noteFoeHurt(e, source);
   private readonly onSelfDeath = (): void => {
     this.provokedPlayers.clear();
     if (this.state !== 'idle') this.end('death');
@@ -1299,9 +1299,9 @@ export class CombatSession {
   }
 
   /** 刚挥的那一刀落没落在目标身上:掉血在挥刀后一个往返内到,超窗的算别人打的 */
-  private noteFoeHurt(e: { id?: number }, source?: { id?: number }): void {
-    if (this.state === 'idle' || typeof e.id !== 'number') return;
-    if (typeof source?.id === 'number' && source.id !== this.bot?.entity.id) return;
+  private noteFoeHurt(e: { id?: number } | undefined, source?: { id?: number }): void {
+    if (this.state === 'idle' || typeof e?.id !== 'number') return;
+    if (typeof source?.id === 'number' && source.id !== this.bot?.entity?.id) return;
     if (e.id === this.lastRangedHitTargetId && Date.now() - this.lastRangedHitAt <= LANDED_WINDOW_MS) {
       this.lastRangedHitTargetId = -1;
       return;

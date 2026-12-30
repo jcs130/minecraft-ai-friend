@@ -15330,6 +15330,12 @@ export class MinecraftWorld implements World {
       directId: number | null;
       at: number;
     }>();
+    // A numeric id is local to one tracked lifetime. A late damage packet
+    // must never establish ownership of the next mob which gets that id.
+    bot.on('entityGone', (entity?: { id?: number }) => {
+      if (typeof entity?.id === 'number') recentEntityDamage.delete(entity.id);
+    });
+    bot.on('respawn', () => recentEntityDamage.clear());
     const nativeOwnFatalReceipt = (entity: { id?: number; uuid?: string; name?: string }): MobDeathReceipt | null => {
       if (typeof entity.id !== 'number') return null;
       const dmg = recentEntityDamage.get(entity.id);
@@ -15383,9 +15389,13 @@ export class MinecraftWorld implements World {
       if (typeof targetId === 'number') {
         const causeId = typeof packet.sourceCauseId === 'number' && packet.sourceCauseId > 0 ? packet.sourceCauseId - 1 : null;
         const directId = typeof packet.sourceDirectId === 'number' && packet.sourceDirectId > 0 ? packet.sourceDirectId - 1 : null;
-        const uuid = bot.entities[targetId]?.uuid?.toLowerCase() ?? null;
-        recentEntityDamage.set(targetId, { uuid, causeId, directId, at: Date.now() });
-        if (recentEntityDamage.size > 256) recentEntityDamage.delete(recentEntityDamage.keys().next().value!);
+        const victim = bot.entities[targetId];
+        if (!victim || victim.isValid === false) {
+          recentEntityDamage.delete(targetId);
+        } else {
+          recentEntityDamage.set(targetId, { uuid: victim.uuid?.toLowerCase() ?? null, causeId, directId, at: Date.now() });
+          if (recentEntityDamage.size > 256) recentEntityDamage.delete(recentEntityDamage.keys().next().value!);
+        }
       }
       if (this.rangedBot !== bot || typeof ownId !== 'number' || typeof targetId !== 'number'
         || packet.sourceCauseId !== ownId + 1 || typeof packet.sourceDirectId !== 'number') return;
@@ -15412,11 +15422,13 @@ export class MinecraftWorld implements World {
     };
     bot._client.prependListener('damage_event', onNativeDamage);
     bot.once('end', () => bot._client.off('damage_event', onNativeDamage));
-    bot.on('entityHurt', (entity: { id?: number }, source?: { id?: number }) => {
-      if (typeof entity.id === 'number' && entity.id === bot.entity?.id) this.interruptIdle('damage');
+    bot.on('entityHurt', (entity: { id?: number } | undefined, source?: { id?: number }) => {
+      // Mineflayer's damage_event projects bot.entities[id] even after an
+      // unload. Missing targets are not self damage or an observed hit.
+      if (typeof entity?.id !== 'number') return;
+      if (entity.id === bot.entity?.id) this.interruptIdle('damage');
       if (
         this.rangedBot !== bot ||
-        typeof entity.id !== 'number' ||
         nativeOwnDamage?.targetId === entity.id ||
         typeof source?.id !== 'number' || source.id !== bot.entity?.id
       ) return;

@@ -1845,6 +1845,22 @@ describe('战斗:抢占方与出手记账', () => {
     return false;
   }
 
+  it('ignores a missing entity while a real melee swing is pending and preserves the valid hit', async () => {
+    const diag = new MinecraftLog();
+    const { bot, attacks } = combatRigBot([foe(7, 'zombie', 2.5)]);
+    const em = bot as unknown as EventEmitter;
+    const { session } = rig(bot, {}, diag);
+    try {
+      session.onHurtBy(7, 'zombie');
+      expect(await untilSwing(em, attacks, () => {
+        em.emit('entityHurt', undefined, bot.entity);
+        em.emit('entityHurt', null, undefined);
+        em.emit('entityHurt', { id: 7 });
+      })).toBe(true);
+    } finally { session.stop(); }
+    expect(diag.after(0).find(e => e.event === 'end')!.data!.landed).toBe(1);
+  }, 15_000);
+
   it('收工日志分账挥刀次数与命中次数:够不着的空挥不再与命中同形', async () => {
     const diag = new MinecraftLog();
     const { bot, attacks } = combatRigBot([foe(7, 'zombie', 2.5)]);
