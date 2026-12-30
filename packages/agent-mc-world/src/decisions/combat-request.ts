@@ -16,7 +16,7 @@ export function combatChoiceBindings(frame:CombatDecisionFrame,compatible=false)
   }
   return bindings;
 }
-export function combatRequest(frame: CombatDecisionFrame, config: { compatible?: boolean; priorAbstention?: {
+export function combatRequest(frame: CombatDecisionFrame, config: { compatible?: boolean; passiveShadow?: boolean; priorAbstention?: {
   reason: string; count: number; elapsedMs: number; dispatched: boolean; bodyIdle: boolean; ownerReviewRequested: boolean;
 } | null } = {}) {
   const b = frame.battlefield;
@@ -55,6 +55,15 @@ export function combatRequest(frame: CombatDecisionFrame, config: { compatible?:
     criteria[key]=`Combine ${refs.join(' and ')} while continuing the current attack.`;
     options[key]={kind:'combination',actions:refs};
   }
+  // Evaluation-only requests do not need unconfigured spells that cannot be
+  // selected. Preserve authored contexts, every candidate and all unknowns.
+  let skills = frame.skills;
+  if (config.passiveShadow && !frame.program && !frame.programDeferred && !frame.policy &&
+      !frame.candidates.some(c => c.kind === 'method')) {
+    const offered = new Set(frame.candidates.flatMap(c => c.kind === 'cast' ? [c.spell] : []));
+    skills = frame.skills.filter(s => s.configured !== false || offered.has(s.spell));
+  }
+  const omitted = frame.skills.length - skills.length;
   return { state: {
     ...(config.priorAbstention ? { priorAbstention: config.priorAbstention } : {}),
     ...(frame.survival ? {survival: frame.survival} : {}),
@@ -77,7 +86,8 @@ export function combatRequest(frame: CombatDecisionFrame, config: { compatible?:
         lineOfSight: actor.lineOfSight, targetEntityId: actor.targetEntityId })),
       omitted: b.omitted,
     },
-    mana: approximate(frame.mana), skills: frame.skills.map(({ block, ...skill }) => ({ ...skill, blocked: block !== null })),
+    mana: approximate(frame.mana), skills: skills.map(({ block, ...skill }) => ({ ...skill, blocked: block !== null })),
     options, omittedCandidates: frame.omittedCandidates,
+    ...(omitted ? { skillsOmitted: omitted + (frame.skillsOmitted ?? 0) } : {}),
   }, questions };
 }

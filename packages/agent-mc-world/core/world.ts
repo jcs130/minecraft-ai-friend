@@ -7057,12 +7057,17 @@ export class MinecraftWorld implements World {
             const withPlan = JSON.stringify({ scan, ...(textData ?? data) });
             if (withPlan.length <= SPATIAL_TOOL_TEXT_CAP) text = withPlan;
           }
+          // The fourth sample may confirm an earlier read. Preserve its exact
+          // status and metadata, including first (informational) throttles.
+          const repeatScan = rotateSummary && data.changed===false &&
+            (data.status==='unchanged' || data.status==='reused' || data.status==='throttled');
+          const yieldCombat = (data.summaryPoll==='active_combat' || repeatScan) && plainSummary &&
+            ctx?.role==='main' && !failed && !data.next_safe_read && !data.next_cursor &&
+            this.combat?.active && !this.reflexes?.environmentOwnerKind;
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
-            // A fourth safe scan in autonomous combat needn't start a fifth
-            // model call. Preserve new readings and allow urgent actions.
-            ...(data.summaryPoll==='active_combat' && plainSummary && ctx?.role==='main' &&
-                this.combat?.active && !this.reflexes?.environmentOwnerKind
-              ? {feedback:{outcomeKind:'ok' as const,code:'combat_scan_delivered',terminalNoRetry:true as const}} : {}),
+            ...(yieldCombat ? {feedback:{outcomeKind:repeatScan ? 'ok_reused' as const : 'ok' as const,
+              ...(data.status==='throttled'?{throttled:true as const}:{}),
+              code:'combat_scan_delivered',terminalNoRetry:true as const}} : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
           const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
           const problem = Array.isArray(data.errors) ? data.errors[0] : null;
@@ -7259,12 +7264,17 @@ export class MinecraftWorld implements World {
             && completeTerrainFan(data) ? hazardTouch(bot) : null;
           const safeFan = fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged;
           const standardScan = plainSummary && parsed.mode === 'summary' && historyEntry;
+          const fighting = this.combat?.active && (standardScan || safeFan);
+          const reaction = fighting ? this.combat?.reactionState?.() : undefined;
+          // A worker cannot spend the foreground allowance. A different
+          // target, a new close actor or a retreat starts a fresh assessment.
+          const combatScene = fighting ? JSON.stringify([ctx?.role, reaction?.targetId, historyEntry?.entitiesKey ?? '[]']) : undefined;
           rotateSummary = this.combatSummaryCadence.record(nowMs, bot.health, Boolean(
-            (standardScan || safeFan)
-            && this.combat?.active && !this.reflexes?.environmentOwnerKind
+            fighting && !reaction?.retreating && bot.health > this.resolveFleeHealth()
+            && !this.reflexes?.environmentOwnerKind
             && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
-          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined, fan);
+          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined, fan, combatScene);
           progressing = this.travelSummaryCadence.record(nowMs,bot.health,
             (standardScan || safeFan) && currentTask?.skill === 'goto' && currentTask.travel
             && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold

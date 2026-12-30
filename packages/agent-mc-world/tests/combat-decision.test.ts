@@ -2,6 +2,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CombatDecisionLoop, assessCombatDecisionScene, type CombatDecisionFrame, type CombatCandidate, type CombatDecisionConfig } from '../src/decisions/combat-decision.ts';
+import { combatRequest } from '../src/decisions/combat-request.ts';
 import { COMBAT_DECISION_DEFAULTS } from '../src/decisions/defaults.ts';
 import { combatReactions } from '../core/combat-reactions.ts';
 import { combatSearchControl } from '../core/combat-search.ts';
@@ -33,12 +34,12 @@ function response(choice = 'option_0', p = 0.9) {
     confidence: p, probabilities: { keep: choice === 'keep' ? p : 1 - p, option_0: choice === 'keep' ? 1 - p : p } } },
     latency_ms: 20, usage: { input_tokens: 440 } }), { status: 200 });
 }
-function rig() {
+function rig(attentionInShadow=false) {
   let f: CombatDecisionFrame | null = frame();
   const cfg = config(), reports: Array<{ event: string; data: Record<string, unknown> }> = [];
   const sent: CombatCandidate[] = [], requests: Record<string, unknown>[] = [];
   let resolve!: (r: Response) => void, signal: AbortSignal | undefined, fallbacks = 0, samples = 0;
-  const loop = new CombatDecisionLoop({ config: () => cfg,
+  const loop = new CombatDecisionLoop({ config: () => cfg, attentionInShadow,
     sample: () => { samples++; return f ? structuredClone(f) : null; },
     apply: candidate => { sent.push(candidate); return true; },
     fallback: () => { fallbacks++; }, report: (event, data) => reports.push({ event, data }),
@@ -55,6 +56,40 @@ function rig() {
 afterEach(() => vi.useRealTimers());
 
 describe('independent asynchronous combat choices', () => {
+  it('omits only explicitly unconfigured, unoffered skills from passive evaluation',()=>{
+    const f=frame(), sample=f.skills[0];
+    sample.configured=false; // an offered cast always keeps its evidence
+    f.skillsOmitted=3;
+    f.skills.push({...sample,spell:'unknown',configured:undefined},{...sample,spell:'equipped',configured:true},
+      {...sample,spell:'unused'});
+    const full=combatRequest(f), slim=combatRequest(f,{passiveShadow:true});
+    expect(slim).toEqual({...full,state:{...full.state,skills:full.state.skills.slice(0,-1),skillsOmitted:4}});
+    expect(f.skills).toHaveLength(4);
+    for(const frame of [
+      {...f,policy:{name:'tactic',sourceHash:'a',instructions:'choose a spell'}},
+      {...f,programDeferred:{reason:'scene-changed' as const,sourceHash:'b'}},
+      {...f,candidates:[{kind:'method',id:'routine',intent:'cast'} as CombatCandidate]},
+    ]) expect(combatRequest(frame,{passiveShadow:true})).toEqual(combatRequest(frame));
+  });
+
+  it('retains full diagnostic frames and never prunes active or attention decisions', async()=>{
+    vi.useFakeTimers();
+    for(const mode of ['act','shadow','attention'] as const){
+      const r=rig(mode==='attention');
+      r.cfg.mode=mode==='act'?'act':'shadow';
+      r.f!.skills.push({...r.f!.skills[0],spell:'unused',configured:false});
+      r.loop.tick();
+      const request=r.requests[0] as any;
+      expect(request.state.skills).toHaveLength(mode==='shadow'?1:2);
+      expect(request.state.skillsOmitted).toBe(mode==='shadow'?1:undefined);
+      expect((r.reports.find(e=>e.event==='requested')!.data.frame as CombatDecisionFrame).skills).toHaveLength(2);
+      r.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.sent.length).toBe(mode==='act'?1:0);
+      r.loop.stop();
+    }
+  });
+
   it('holds a one-off equivalent retarget but accepts confirmation and a closer threat immediately', async () => {
     vi.useFakeTimers();
     const r = rig(), field = r.f!.battlefield, current = field.actors[0];

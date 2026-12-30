@@ -51,6 +51,56 @@ it('keeps changed summaries and explicit reads available when combat shifts the 
   for(let i=9;i<14;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
 });
 
+it('yields an informational fourth combat repeat without dropping the read or reporting a failure',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  r.bot.health=20;
+  (world as any).combat={active:true};
+  const sample=async()=>await tool.handler({mode:'summary'},{role:'main',log:r.host.log}) as any;
+  for(let i=0;i<3;i++){
+    r.bot.entity.position=new Vec3(i*3,64,0);
+    expect((await sample()).feedback?.terminalNoRetry).toBeUndefined();
+  }
+  const repeat=await sample();
+  expect(repeat.failed).toBeFalsy();
+  expect(repeat.feedback).toMatchObject({outcomeKind:'ok_reused',code:'combat_scan_delivered',terminalNoRetry:true});
+  expect(repeat.data.changed).toBe(false);
+  expect(repeat.data.readout.scanComplete).toBe(true);
+  expect(repeat.data.readout).toEqual(repeat.meta.observation);
+  expect(repeat.data.status).toBe('unchanged');
+});
+
+it('separates callers and targets and keeps retreat or low-health scans actionable',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  const reaction={targetId:3,retreating:false};
+  (world as any).combat={active:true,reactionState:()=>reaction};
+  (world as any).resolveFleeHealth=()=>14;
+  r.bot.health=20;
+  let x=0;
+  const sample=async(role='main')=>{
+    r.bot.entity.position=new Vec3(++x*3,64,0);
+    return await tool.handler({mode:'summary'},{role,log:r.host.log}) as any;
+  };
+  const free=async(count:number,role='main')=>{
+    for(let i=0;i<count;i++){
+      const x=await sample(role);
+      expect(x.failed).toBeFalsy();
+      expect(x.feedback?.terminalNoRetry).toBeUndefined();
+    }
+  };
+  await free(3,'worker');
+  await free(3);
+  reaction.targetId=9;
+  await free(3);
+  reaction.retreating=true;
+  await free(5);
+  reaction.retreating=false;
+  r.bot.health=14;
+  await free(5);
+  r.bot.health=20;
+  await free(3);
+  expect((await sample()).feedback?.code).toBe('combat_scan_delivered');
+});
+
 it('paces interleaved broad terrain scans only after bringing back each real reading',async()=>{
   const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
   (world as any).combat={active:true};

@@ -39,10 +39,11 @@ export class CombatSummaryCadence {
   private samples: number[] = [];
   private health = 0;
   private suspended?: number;
+  private scene?: string;
   private fan?: { key: string; at: number };
-  reset() { this.samples = []; this.health = 0; this.suspended=undefined; this.fan=undefined; }
-  record(now: number, health: number, eligible: boolean, suspended?:number, fan?:string): boolean {
-    if(this.suspended!==suspended)this.reset();
+  reset() { this.samples = []; this.health = 0; this.suspended=undefined; this.scene=undefined; this.fan=undefined; }
+  record(now: number, health: number, eligible: boolean, suspended?:number, fan?:string, scene?:string): boolean {
+    if(this.suspended!==suspended || this.scene!==scene)this.reset();
     if (!eligible || !Number.isFinite(health) || health <= 10 || health < this.health) {
       this.reset();
       return false;
@@ -51,6 +52,7 @@ export class CombatSummaryCadence {
     // When the same task remains suspended behind autonomous combat, a
     // normal model turn may take 4–5s. Still require four fresh, safe reads.
     this.suspended=suspended;
+    this.scene=scene;
     const limit=suspended!==undefined && Number.isSafeInteger(suspended) && suspended>0 ? 16_000 : 6500;
     // Allow a first explicit scan even after three summaries. A previous
     // window, clock reset or different bearing cannot spend this allowance.
