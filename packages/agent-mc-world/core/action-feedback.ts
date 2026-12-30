@@ -300,6 +300,30 @@ export function actionStateText(
   activePlan?: {stepCount:number},
   menu?: { observationPaused?: boolean; continuingChoice?: string },
 ): string | null {
+  return renderActionState(sample, readiness, now, prefix, activePlan, menu);
+}
+
+/** Use with an immutable tool catalog and a fresh, ephemeral request suffix.
+ * This is a presentation choice only. Existing validation, subscriptions, rate
+ * limits and terminal receipts remain authoritative. An invitation or reply
+ * is independent of a temporary pause in unsolicited outreach. */
+export function stableActionStateText(
+  sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined,
+  options: {
+    now?: number; prefix?: 'mc' | 'mymc'; activePlan?: {stepCount:number};
+    observationPaused?: boolean; continuingChoice?: string; outreachQuietUntil?: number;
+  } = {},
+): string | null {
+  return renderActionState(sample, readiness, options.now ?? Date.now(), options.prefix ?? 'mc',
+    options.activePlan, options, true);
+}
+
+function renderActionState(
+  sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now: number, prefix: string,
+  activePlan?: {stepCount:number},
+  menu?: { observationPaused?: boolean; continuingChoice?: string; outreachQuietUntil?: number },
+  stable = false,
+): string | null {
   const live = (at: number) => now >= at && now - at < 10_000;
   const q = sample && live(sample.observedAt) ? sample : undefined;
   const ready = readiness && live(readiness.at) ? readiness : undefined;
@@ -382,7 +406,11 @@ export function actionStateText(
     if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
     const left = (gate.until ?? 0) - now;
     if (!gate.busy && left <= 0) continue;
-    const label = prefix + '_' + gate.tool + '(' + (gate.occupied ? '已占用' : gate.busy ? 'busy' : seconds(left)) + ')';
+    // Only a recent voice sample can describe playback. Do not carry a
+    // busy label from a previous utterance into the next one.
+    const playing = stable && gate.tool === 'voice' && gate.busy;
+    if (playing && !unavailableVoiceChoices(ready, now)) continue;
+    const label = prefix + '_' + gate.tool + '(' + (playing ? '播音中' : gate.occupied ? '已占用' : gate.busy ? 'busy' : seconds(left)) + ')';
     const next = [...gates,label].join(',');
     if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+reserve)) gates.push(label);
     if (gates.length === 3) break;
@@ -433,8 +461,11 @@ export function actionStateText(
   // A real read may have returned a new position during autonomous work.
   // Surface the current menu BEFORE the hold/escape returns. Do not announce
   // an unchanged scene or suppress a fresh emergency, gate or page cursor.
+  const outreach = menu?.outreachQuietUntil;
+  const quiet = stable && typeof outreach === 'number' && Number.isSafeInteger(outreach)
+    && outreach > now && outreach - now <= 600_000;
   if (menu?.observationPaused) {
-    const paused='本轮暂收起 '+prefix+'_observe';
+    const paused = (stable ? '勿重复查 ' : '本轮暂收起 ') + prefix + '_observe';
     if ((escaping || q?.hold || running) && !urgent) {
       if (!hint(paused+'，无新情况 end_turn')) hint(paused) || hint('暂不连查');
     } else hint(paused);
@@ -516,6 +547,9 @@ export function actionStateText(
     hint(groupShown || ready?.pausedGoalsOnly ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
     hint('暂停主动公聊，勿补发或换频道。');
+  }
+  if (quiet && !urgent && !gates.some(g => g.startsWith(prefix + '_chat('))) {
+    hint('暂缓主动搭话，仍可回应。');
   }
   // Reuse the queue sample, not an inference from a translated task label.
   // Never turn a forecast into admission, a timer, or an exclusion of fresh replies.

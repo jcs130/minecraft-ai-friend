@@ -28,6 +28,12 @@ The engine considers active complex goals, repeated local obstacles and failed a
 
 The event `minecraft.analysis` carries read-only advice, marked unexecuted and unverified. The host decides whether to adopt it. The engine discards superseded advice and never queues a step, updates a goal, or grants permission based on a suggestion. Failures leave local play available.
 
+## Keeping a stable tool prefix
+
+For hosts that support per-request state, import `stableActionStateText` from `agent-mc-world/client`. Keep the catalog stable for the current scene. Append the returned text only to the current decision after the shared prefix. Recompute it from fresh facts and discard it before the next request. A null result means that no live sample is available.
+
+Pass `observationPaused: !disclosure.available()` and the optional `outreachQuietUntil` deadline for this connection. Clear the deadline on incoming chat and scope changes. The hint covers unsolicited messages only. Keep the observation window, pending-event subscriptions, validation and execution checks enabled. The older `actionStateText` remains available for hosts that rotate tools. Permission, account, server and scene changes still require their own catalog selection.
+
 ## Text projection
 
 `ObservationDisclosure.decisionText` can reduce the foreground readout after the actual read. Keep the original data and journal. An unchanged single-skill manual is shortened for 60 seconds. Use `mc_help({skills:[name]})` for a complete reread. Only recognized inventory and matched query formats can be compacted. Keep the scope prefix supplied by the host. Unknown formats, failures and paginated replies pass through.
