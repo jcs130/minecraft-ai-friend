@@ -192,6 +192,14 @@ describe('combat duplicate-attack deduplication & proximity exit wording', () =>
       expect(standDownSpy).not.toHaveBeenCalled();
       expect(session.fighting).toBe(true);
 
+      // The registered type and the explicit live id must agree for a qualified strike.
+      const same = { skill: 'attack', target: 'minecraft:zombie', entityId: 77 } as const;
+      expect(exec.submitDetailed([same], 'now').rejection?.rule).toBe('combat.already-engaging');
+      expect(session.activeAttackDuplicate({ ...same, entityId: 78 })).toBeNull();
+      expect(session.activeAttackDuplicate({ ...same, target: 'minecraft:skeleton' })).toBeNull();
+      expect(session.activeAttackDuplicate({ ...same, target: 'custom:zombie' })).toBeNull();
+      expect(standDownSpy).not.toHaveBeenCalled();
+
       // Repeating the current mode is not a change of plan.
       for (const mode of ['melee', 'auto'] as const) {
         const again = exec.submitDetailed([{ skill: 'attack', target: 'zombie', mode, noRetreat: false }], 'now');

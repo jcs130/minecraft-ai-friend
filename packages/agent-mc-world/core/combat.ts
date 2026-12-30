@@ -43,6 +43,7 @@ import {
 } from './combat-context.ts';
 import { HOSTILE, bestWeapon, dropOwnedGoal, meleeCooldownMs, releaseBody, setOwnedGoal } from './executor.ts';
 import { deferredPlayerContact, inPlayerRound } from './sparring.ts';
+import { attackIdentity } from './registry-target.ts';
 import { bestHotbarWeapon, weaponScore } from './melee.ts';
 import { createDefensiveWeaponSelector } from './defensive-weapon.ts';
 import { combatLoadout } from './combat-loadout.ts';
@@ -580,10 +581,13 @@ export class CombatSession {
     if (step.skill !== 'attack') return null;
     if (step.weapon || step.times !== undefined || step.noRetreat === true) return null;
     if (step.mode && step.mode !== 'auto' && step.mode !== this.hybridWeapon) return null;
-    const want = step.target.replace(/^minecraft:/u, '').toLowerCase();
+    const kind = attackIdentity(this.bot, step.target);
+    if (!kind) return null;
+    const want = kind.name.toLowerCase();
     const matchesEntity = (id: number, name: string | undefined): boolean => {
       if (step.entityId !== undefined && step.entityId !== id) return false;
       const curName = (name ?? '').replace(/^minecraft:/u, '').toLowerCase();
+      if (kind.entityOnly) return curName === want && this.bot?.entities?.[id]?.type !== 'player';
       return step.entityId === id || curName === want || want === 'hostile' || want === 'mob';
     };
     const cur = this.targetId >= 0 ? this.bot.entities?.[this.targetId] : null;

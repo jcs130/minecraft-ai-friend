@@ -19,6 +19,7 @@ import pathfinderPkg from 'mineflayer-pathfinder';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, type SkillContext } from './skill-context.ts';
 import { equipHandConfirmed, unequipSlotConfirmed } from './equipment.ts';
 import { beginPlayerRound, isPlayerMeleeWeapon } from './sparring.ts';
+import { attackIdentity } from './registry-target.ts';
 import { isKnownTarget } from './entity-facts.ts';
 import { dropGoal, findEntity, gotoGoal, levelTravelGoal, walkOnlyPath } from './travel.ts';
 import { zhEntity } from './names.ts';
@@ -302,7 +303,18 @@ export const HOSTILE = new Set([
  */
 const FAR_TARGETS: Record<string, number> = { end_crystal: 128, ender_dragon: 128 };
 
-export function attackTargetRadius(target: string): number { return FAR_TARGETS[target.toLowerCase()] ?? 32; }
+export function attackTargetRadius(target: string): number { return FAR_TARGETS[target.replace(/^minecraft:/u, '').toLowerCase()] ?? 32; }
+
+/** Preemption and execution must see the same live entity, not just the same label. */
+export function visibleAttackTarget(
+  bot: Bot, target: string, entityId?: number, radius = attackTargetRadius(target),
+): NonNullable<Bot['entities'][string]> | null {
+  const kind = attackIdentity(bot, target);
+  if (!kind) return null;
+  return findEntity(bot, kind.name, radius, candidate =>
+    candidate.isValid !== false && (!kind.entityOnly || candidate.type !== 'player')
+    && (entityId === undefined || candidate.id === entityId) && canSeeEntity(bot, candidate));
+}
 
 /**
  * 末影水晶不是活物,打掉时只有移除包,没有死亡状态;服务端紧接着在它的坐标上炸一次,
@@ -340,7 +352,8 @@ export async function skillAttack(
   const forcedRanged = mode === 'ranged' || mode === 'kite';
   if (times !== undefined && (!Number.isSafeInteger(times) || times < 1 || times > 64)) throw new SkillBlocked('attack.times 要 1–64 的整数');
   if (forcedRanged && weaponName === 'unarmed') throw new SkillBlocked('空手不能发射远程武器，请选择 melee');
-  if (!isKnownTarget(bot, target)) {
+  const identity = attackIdentity(bot, target);
+  if (!identity || !isKnownTarget(bot, identity.name)) {
     // A displayed translation is not a player or entity identity. Give
     // the registry spelling only on an unambiguous round trip. Never retarget.
     const ids = /[\u4e00-\u9fff]/u.test(target) ? Object.keys(bot.registry.entitiesByName ?? {})
@@ -349,8 +362,8 @@ export async function skillAttack(
     throw new SkillBlocked(`不认识「${target}」这种目标；${hint}attack.target 要实体英文类型或玩家名，数字实体编号另填 entityId 并同时提供实际类型；未选择或攻击其他实体`);
   }
   const radius = attackTargetRadius(target);
-  const entity = findEntity(bot, target, radius, (candidate) => candidate.isValid !== false
-    && (entityId === undefined || candidate.id === entityId) && canSeeEntity(bot, candidate));
+  const entity = visibleAttackTarget(bot, target, entityId);
+  target = identity.name;
   if (!entity && entityId !== undefined) {
     throw new SkillBlocked(`当前连接 ${radius} 格内没有可见的 ${target} entityId=${entityId}；ID 失效、类型不符或被遮挡，未改打其他实体；重新观察`);
   }

@@ -50,7 +50,7 @@ import {
 } from './entity-facts.ts';
 import { roman, zhDimension, zhEnchant, zhEntity, zhName } from './names.ts';
 import {
-  CROP_MAX_AGE, DIRECTIONS, DIRECTION_ZH, bearing, biomeAt, canSeeBlockAt, canSeeEntity,
+  CROP_MAX_AGE, DIRECTIONS, DIRECTION_ZH, bearing, biomeAt, canSeeBlockAt,
   ESCAPE_SAFE_GAP, bodyInWater, cropAgeAt, droppedStackOf, findEscapeCell, hazardTouch, hazardsWithin, headInWater,
   isDark, isNight, narrateInventory, nearestHazard, pocketScan, sampleLight, villagerNote, WATER_BLOCKS, wetNote,
   type Direction, type HazardCell, type ItemStack,
@@ -249,7 +249,8 @@ import {
 import { registeredCraftItem } from './craft-product.ts';
 import { isKnownTarget, unknownUseTargetText } from './entity-facts.ts';
 import { inPlayerRound } from './sparring.ts';
-import { skillAttack } from './melee.ts';
+import { skillAttack, visibleAttackTarget } from './melee.ts';
+import { attackIdentity } from './registry-target.ts';
 import {
   LEAD_ITEM, USE_SETTLE_MS, aimThenUse, isBoat, skillAnvil, skillGrindstone, skillLead, skillRide, skillUse, vehicleOf,
 } from './skills-interact.ts';
@@ -3379,6 +3380,24 @@ export class Executor {
         if (waiting) return keep(waiting.id,`任务#${waiting.id} 已排入相同的实际行动步骤；未重复入队`,true);
       }
     }
+    // A stationary scan followed by an attack is already the requested strike.
+    // Only protect an untouched, sole pending order from a default replacement.
+    // Never strip a march, infer an enemy, or suppress an emergency or a new tactic.
+    if (mode === 'replace' && this.queue.length === 1 && steps.length === 1 && steps[0]?.skill === 'attack') {
+      const prior = this.queue[0]!;
+      const [scan, strike] = prior.steps;
+      if (!prior.program && !prior.scout && !prior.resumeFrom && !prior.checkpointRequest && prior.steps.length === 2
+        && scan?.skill === 'find' && !scan.direction && !scan.until && !scan.needs && !scan.expect
+        && strike?.skill === 'attack' && !strike.needs && !strike.expect
+        && exactTaskKey([strike]) === key) {
+        const bot = this.opts.getBot();
+        const kind = bot && attackIdentity(bot, strike.target);
+        if (kind && (scan.target === kind.name || scan.target === strike.target)
+          && Object.hasOwn(bot?.registry?.entitiesByName ?? {}, kind.name) && kind.name !== 'player') {
+          return keep(prior.id, `任务#${prior.id} 已排队原地找目标并按同一条件攻击，保留原单`, true);
+        }
+      }
+    }
     // Reordering generic mob types while a combat session owns the body
     // used to cancel the same waiting batch on every observation. Keep
     // deliberate changes of target, cardinality, tactics and immediate orders.
@@ -3659,7 +3678,7 @@ export class Executor {
     if (mode !== 'now' || first?.skill !== 'attack') return null;
     const bot = this.opts.getBot();
     if (!bot?.entity) return null;
-    const target = findEntity(bot, first.target, 32, candidate => canSeeEntity(bot, candidate));
+    const target = visibleAttackTarget(bot, first.target, first.entityId, 32);
     if (!target && /^(?:nearest[_-]?(?:hostile|enemy|mob)|@e|@p)$/i.test(first.target)) {
       return 'target 是可见实体的实际类型或玩家名，不解析选择器。用现场精确英文类型，可另传 entityId；未执行，保留当前任务。';
     }
