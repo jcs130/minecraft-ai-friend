@@ -38,4 +38,8 @@ Pass `observationPaused: !disclosure.available()` and the optional `outreachQuie
 
 ## Text projection
 
+For direct foreground observations, a host can pass `callerRole: 'main'` in SDK call options. Derive this role from the caller's session. Never accept it from tool arguments. Four rapid safe summary reads during autonomous combat can return `feedback.terminalNoRetry` with `code: 'combat_scan_delivered'`. Wait for a new event when this is the only work. Keep the current reading and any other actions. A change of target, caller, or nearby actors, a drop in health, and retreat or danger interrupt the sequence. Targeted reads and continuations remain available.
+
+For passive combat evaluation only, the decision request can leave out explicitly unconfigured spells that have no offered cast. `state.skillsOmitted` counts the omitted rows when filtering applies. The full diagnostic frame remains available. Action selection, attention, authored tactics and method candidates keep the full input.
+
 `ObservationDisclosure.decisionText` can reduce the foreground readout after the actual read. Keep the original data and journal. An unchanged single-skill manual is shortened for 60 seconds. Use `mc_help({skills:[name]})` for a complete reread. Only recognized inventory and matched query formats can be compacted. Keep the scope prefix supplied by the host. Unknown formats, failures and paginated replies pass through.

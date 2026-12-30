@@ -250,6 +250,7 @@ export class CombatDecisionLoop {
     if (!frame.candidates.length) { this.abstention.clear(); entry.outcome = 'program-idle'; return; }
     const bindings=combatChoiceBindings(frame,cfg.selectionMode==='compatible');
     const compact = combatRequest(frame, {compatible:cfg.selectionMode==='compatible',
+      passiveShadow: cfg.mode==='shadow' && !this.options.attentionInShadow,
       priorAbstention: this.abstention.context(frame, now())});
     const criteria = compact.questions.tactic.criteria;
     const { program: _program, actionPool: _pool, ...publicFrame } = frame;

@@ -15,7 +15,7 @@ export interface ExecutionReceipt {
   evidence?: Record<string, unknown>;
 }
 export interface CallOptions { requestId?: string; turnId?: string; signal?: AbortSignal; attribution?: import('../../core/operation-experience.ts').OperationAttribution;
-  /** Caller session role when distinct from main (for example `dream`). */
+  /** Trusted host session role, for example `main` or `dream`. Omission uses the SDK agent identity. */
   callerRole?: string;
   /** Latest world event in the caller decision, in epoch ms (0 for none). Not a model-supplied tool argument. */
   receiptFrame?: import('../../core/task-receipt-window.ts').ReceiptFrame;
