@@ -1628,6 +1628,9 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   }
   if (!acquisitionValid(step,trimmed,receipt?.acquisition)) {
     const required=acquisitionRequest(step);
+    if(required?.via==='harvest')return {ok:false,incomplete:true,error:'第 '+stepNumber+
+      ' 步未登记。需本次同世界收割 '+required.item+' 实收入包 ≥'+required.required+
+      '。取箱或领奖不能证明收割。已换来源就用 revise 按真实来源、成品和交付回执修订原目标，勿补做或重领'};
     const missing=required?.via==='minimum' ? '需同世界已同步的随身 '+required.item+' ≥'+required.required+'。先核对物品 ID、光标和实收数量，不要重复提交说明'
       : required?.via==='source' ? '需背包实有 '+required.item+' 或给出当前可见 '+required.block+' 的准确 [x,y,z]'
       : '需同世界本步的实测入包增量。等待同步，已有物资请直接核对库存，不要为补证重复攻击';

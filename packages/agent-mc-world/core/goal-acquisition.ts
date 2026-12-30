@@ -1,5 +1,7 @@
 import type { GoalPlan, GoalProbeContext } from './goal-plan.ts';
 import type { ProductionReport } from './goal-production.ts';
+import { harvestRequirement, harvestScope } from './goal-harvest.ts';
+import { measuredHarvest } from './goal-output.ts';
 import { zhName, zhLegacyItemId } from './names.ts';
 
 function inventoryAlias(label:string) {
@@ -100,8 +102,8 @@ function observeDrop(step:Step, names:readonly string[], labels:ReadonlyMap<stri
 }
 
 type Source = {via:'item'; item:string; count:number} | {via:'block';block:string;at:[number,number,number]};
-export type AcquisitionReceipt = DropReceipt | (Source & { dimension:string; observedAt:number });
-type Request = {via:'drop';names:string[]} | {via:'source';item:string;block:string}
+export type AcquisitionReceipt = DropReceipt | NonNullable<ReturnType<typeof measuredHarvest>> | (Source & { dimension:string; observedAt:number });
+type Request = NonNullable<ReturnType<typeof harvestRequirement>> | {via:'drop';names:string[]} | {via:'source';item:string;block:string}
   | {via:'minimum';item:string;required:number};
 
 /** One standalone personal floor, shared by the reservation, current
@@ -123,6 +125,8 @@ export function inventoryMinimum(judgment:string|null) {
  * with the other, and never infer a conversion, recipe or mining yield. */
 export function acquisitionRequest(step:Step):Request|undefined {
   if (!step.judgment || step.verify?.length) return;
+  const harvest=harvestRequirement(step);
+  if (harvest) return harvest;
   const floor=inventoryMinimum(step.judgment);
   if (floor?.personal) return {via:'minimum',item:floor.label,required:floor.required};
   const check=step.judgment.normalize('NFKC').trim().toLowerCase().replace(/[.。]$/u,'');
@@ -134,6 +138,7 @@ export function acquisitionRequest(step:Step):Request|undefined {
 }
 
 export function acquisitionSummary(r:AcquisitionReceipt):string {
+  if (r.via==='harvest') return '收割回执实测 '+r.item+' 入包净增 '+r.count;
   if (r.via==='item') return '实测随身 '+r.item+' ×'+r.count;
   if (r.via==='block') return '现场可见 '+r.block+' ['+r.at.join(',')+']';
   return '行动前后实测入包 '+r.items.map(s=>s.item+' '+s.before+'→'+s.after).join('、')+'（仅证明净增）';
@@ -145,7 +150,10 @@ export function acquisitionValid(step:Step,note:string,r?:AcquisitionReceipt):bo
   if (!r || !Number.isSafeInteger(r.observedAt) || r.observedAt<0 || typeof r.dimension!=='string' || !r.dimension) return false;
   const named=(id:string,name:string)=>typeof id==='string' && /^[a-z][a-z0-9_]{1,63}$/u.test(id)
     && (name===id || zhName(id)===name || inventoryAlias(name)===id);
-  if (req.via==='drop') {
+  if (req.via==='harvest') {
+    if (r.via!=='harvest' || r.item!==req.item || !Number.isSafeInteger(r.count) || r.count<req.required
+        || !Number.isSafeInteger(r.startedAt) || r.startedAt<0 || r.startedAt>r.observedAt)return false;
+  } else if (req.via==='drop') {
     if (r.via!=='drop' || !validDrop(step,r)) return false;
   } else if (r.via==='item') {
     if (!named(r.item,req.item) || !Number.isSafeInteger(r.count) || r.count < (req.via==='minimum' ? req.required : 1)) return false;
@@ -154,9 +162,15 @@ export function acquisitionValid(step:Step,note:string,r?:AcquisitionReceipt):bo
 }
 
 export function readAcquisition(step:Step,request:Request,note:string,ctx:GoalProbeContext,
-    since:number,now:number,labels:(registry:Readonly<Record<string,unknown>>)=>ReadonlyMap<string,string|null>):AcquisitionReceipt|undefined {
+    since:number,now:number,labels:(registry:Readonly<Record<string,unknown>>)=>ReadonlyMap<string,string|null>,
+    target?:string|null):AcquisitionReceipt|undefined {
   const {inventoryRegistry:items,blockRegistry:blocks,observedAt,dimension}=ctx;
   if (!dimension || !(observedAt>=since && observedAt<=now)) return;
+  if (request.via==='harvest') {
+    if(!ctx.productionReports)return;
+    const sample=measuredHarvest(harvestScope(target,step)??request,ctx.productionReports(),since,now,dimension);
+    return sample && sample.item===request.item && sample.count>=request.required ? sample : undefined;
+  }
   if (request.via==='drop') {
     if (!items) return;
     return observeDrop(step,request.names,labels(items),ctx,since,now);
@@ -182,6 +196,10 @@ export function acquisitionPending(step:Step,note:string):boolean {
   // Keep an unsupported/pending result out of progress even for less
   // structured stock milestones. A completed observation of absence is valid.
   if (!step.judgment || /是否|尝试|调查|可选|无变化也|\b(?:optional|whether|survey)\b/iu.test(step.judgment)) return false;
+  if (harvestRequirement(step)) {
+    const claim=note.normalize('NFKC');
+    return dropUnconfirmed(claim) || /(?:未|没)(?:有|能)?(?:收割|采收|成熟|收获)|\b(?:not harvested|unripe)\b/iu.test(claim);
+  }
   return /(?:背包|入包|库存|随身|inventory|stock)/iu.test(step.judgment)
     && /(?:数量变化|前后数量|增减|净增|变化|changes?|deltas?)/iu.test(step.judgment)
     && /获取|取得|拿到|收集|采集|拾取|获得|带回|\b(?:obtain|acquire|collect|get|gather|pick up)\b/iu.test(step.do)

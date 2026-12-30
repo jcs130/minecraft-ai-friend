@@ -47,6 +47,20 @@ export function harvestScope(target:string|null|undefined, step:Step):HarvestSco
   return result;
 }
 
+// A named minimum tied explicitly to harvest receipts is an action
+// requirement. An inventory floor, an optional trial or "harvest or take"
+// is a different contract. Do not infer a crop from the overall goal.
+export function harvestRequirement(step:Step) {
+  if(!step.judgment || step.verify?.length) return;
+  const text=step.judgment.normalize('NFKC').trim().toLowerCase();
+  const match=/^(?:收割|采收|收获)(?:回执|记录)(?:显示|确认|中)?\s*([\p{L}_]+?)\s*(?:入包|实收|净增)\s*(?:≥|>=|至少|不少于)\s*([1-9]\d{0,5})(?:个|份)?[。.]?$/u.exec(text)
+    ?? /^harvest receipt(?: shows)? ([a-z_]+) (?:net gain|received) (?:≥|>=|at least)\s*([1-9]\d{0,5})[.]?$/u.exec(text);
+  if(!match) return;
+  const crop=harvestScope(undefined,step);
+  if(!crop || !cropNames.some(([,item,name])=>item===crop.item && name.exec(match[1]!)?.[0]===match[1]))return;
+  return {via:'harvest' as const,item:crop.item,block:crop.block,required:Number(match[2])};
+}
+
 function outside(plot:Plot,at:readonly number[]) {
   return Math.hypot(at[0]!-plot.at[0]!,at[2]!-plot.at[2]!)>plot.radius;
 }
