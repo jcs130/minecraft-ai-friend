@@ -145,5 +145,5 @@ export { ActivityPlanner, type ActivityOption, type ActivityFrame, type Activity
 export type { BodyVisionMode, BodyVisionFrame, BodyVisionPort } from './body-vision.ts';
 
 export { ObservationDisclosure, createTurnPoll, type TurnPollScope, type TurnPollSignals, type RunningTaskRead } from './turn-poll.ts';
-export { actionFeedback, actionStateText, unavailableNoteChoices, unavailableVoiceChoices, type ActionOutcomeKind, type ActionFeedback, type ActionReadiness } from '../../core/action-feedback.ts';
+export { actionFeedback, actionStateText, stableActionStateText, unavailableNoteChoices, unavailableVoiceChoices, type ActionOutcomeKind, type ActionFeedback, type ActionReadiness } from '../../core/action-feedback.ts';
 export { exactServerRead } from '../../core/server-query.ts';
