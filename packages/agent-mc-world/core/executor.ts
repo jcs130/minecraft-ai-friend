@@ -189,6 +189,7 @@ import { HANDHELD_SUFFIXES, equipDestOf } from './tools.ts';
 import { dimensionOf } from './cell-facts.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { fmtDur, serverCommandView } from './receipt.ts';
+import { inspectionDetail } from './merchant-interaction.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
@@ -6866,7 +6867,8 @@ export class Executor {
       // "arrived in water". Keep the native qualification beside its outcome.
       // Spatial reads already have typed coverage; never copy their bulk payload.
       const detail = outcome === 'partial' && steps[i].skill === 'craft' && decision?.unit === 'items' && result
-        ? result : why ?? (observation && observation.kind !== 'build' ? undefined : result);
+        ? result : why ?? inspectionDetail(steps[i].skill, outcome, observation)
+          ?? (observation && observation.kind !== 'build' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
         reason: typeof observation.partial_reason === 'string' ? observation.partial_reason : null,
