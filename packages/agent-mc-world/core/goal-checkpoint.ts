@@ -1,3 +1,4 @@
+import { validBoatReturn } from './goal-boat-return.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,6 +122,12 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
+        const recovery=previous.evidence.boatReturn;
+        if (validBoatReturn(step,recovery,Math.max(goal.at,goal.revisionStartedAt??0),previous.evidence.judgedAt)
+            && previous.evidence.judgedAt<=saved.savedAt) {
+          const {dimension,entityId,boat,sailedAt,pickedAt,before,after}=recovery;
+          step.evidence.boatReturn={dimension,entityId,boat,sailedAt,pickedAt,before,after};
+        }
         const trip=previous.evidence.passage;
         const target=trip && passageContract(step);
         if (target && validPassage(target,trip) && trip.startedAt>=Math.max(goal.at,goal.revisionStartedAt??0)

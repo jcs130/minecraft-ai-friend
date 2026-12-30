@@ -1,3 +1,4 @@
+import { boatRequirement, validBoatReturn, type BoatReturn } from './goal-boat-return.ts';
 import { inventoryMinimum, acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { passageIssue, type PassageReceipt } from './goal-passage.ts';
@@ -58,6 +59,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  boatReturn?: BoatReturn;
   passage?: PassageReceipt;
   production?: ProductionChange;
   acquisition?: AcquisitionReceipt;
@@ -115,6 +117,7 @@ export interface GoalProbeContext {
   /** Read-only guidance. Not an input to verification. */
   boundTrailHint?(probe: PathProbe, blocked?: boolean): string | undefined;
   /** A step-bound observation of the body, never sourced from a tool argument. */
+  boatReturn?(): BoatReturn | undefined;
   passage?(step: GoalPlanStep): PassageReceipt | undefined;
   inventoryInFlight?: {taskId:number; step:number; skill:string};
   inventoryReady?(): boolean;
@@ -1604,7 +1607,7 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage' | 'boatReturn'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
@@ -1623,6 +1626,15 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 // the same rules. In particular a replay cannot turn a refusal into credit.
 function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
+  const boat = boatRequirement(step);
+  if (boat && !validBoatReturn(step, receipt?.boatReturn, 0, Number.MAX_SAFE_INTEGER)) {
+    return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步缺'+(boat === 'voyage' ? '同一艘船的航行和' : '')+
+      '实际收船入包回执。靠岸、下船或船消失不能证明入包。先保留泊位，条件不安全或归属不明用 block，不要追船或改写结论重试'};
+  }
+  if (boat && /(?:未(?:能|曾)?|没有|还没|尚未)(?:成功)?(?:回收|收船|入包)|尚未确认收进背包|净变化\s*\+?0(?!\d)|\b(?:not recovered|left moored)\b/iu.test(trimmed)
+      && !/(?:后来|之后|随后|最终|现已|再|又).{0,18}(?:收回|回收成功|入包)/u.test(trimmed)) {
+    return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步说明与收船回执不符。先核对原船和入包时间，保留待办，不要重复收船'};
+  }
   if (acquisitionPending(step,trimmed)) {
     return {ok:false,incomplete:true,error:'第 '+stepNumber+' 步入包结果仍未核实，先等掉落结算或查看背包。不要重做或把目击当成实收'};
   }
