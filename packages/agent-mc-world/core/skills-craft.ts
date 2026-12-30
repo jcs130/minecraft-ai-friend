@@ -814,14 +814,20 @@ async function clearMealTarget(bot: Bot, checkActive?: () => void): Promise<void
   const body = bot.entity;
   if (!body?.position?.offset || !bot.world?.raycast || typeof bot.look !== 'function'
     || !Number.isFinite(body.yaw) || !Number.isFinite(body.pitch)) return;
+  // A sign can accept a right-click even where its collision shape is empty.
+  // Treat just this cell as unsafe for eating, never as solid for walking.
+  const sign = (name: string) => name === 'sign' || name?.endsWith('_sign');
   const blocked = (pitch: number) => {
     const eye = body.position.offset(0, currentEyeHeight(bot), 0);
     const c = Math.cos(pitch);
-    const hit = bot.world.raycast(eye, new Vec3(-Math.sin(body.yaw) * c, Math.sin(pitch), -Math.cos(body.yaw) * c), 5);
+    const direction = new Vec3(-Math.sin(body.yaw) * c, Math.sin(pitch), -Math.cos(body.yaw) * c);
+    const hit = bot.world.raycast(eye, direction, 5,
+      (block, ray?: { intersect(shapes: typeof block.shapes, at: Vec3): unknown }) =>
+        sign(block.name) || (ray ? ray.intersect(block.shapes, block.position) != null : block.shapes.length > 0));
     if (!hit) return false;
     const name = 'name' in hit ? hit.name :
       'position' in hit ? bot.blockAt(hit.position as Vec3)?.name : undefined;
-    return typeof name === 'string' && isGroundedFacilityBlock(name);
+    return typeof name === 'string' && (sign(name) || isGroundedFacilityBlock(name));
   };
   if (!blocked(body.pitch)) return;
   const pitch = [0.18, 0.5, 0.95, -0.7].find(p => !blocked(p));

@@ -196,6 +196,58 @@ it('reports a real milk drink without treating it as a meal', async () => {
   expect(lastAteOf(r.bot)).toBeNull();
 });
 
+it.each([
+  ['1.21.1', 'oak_sign', 'direct'],
+  ['1.21.1', 'oak_wall_sign', 'above-table'],
+  ['1.21.11', 'spruce_hanging_sign', 'direct'],
+  ['1.21.11', 'spruce_wall_hanging_sign', 'above-table'],
+  ['1.21.1', 'oak_wall_sign', 'behind-stone'],
+  ['1.21.11', 'oak_sign', 'behind-stone'],
+])('checks the native %s meal ray against selectable %s (%s)', async (version, sign, layout) => {
+  vi.useFakeTimers();
+  const r = foodServer(version);
+  const Block = mf('prismarine-block')(r.bot.registry);
+  const WorldSync = mf('prismarine-world/src/worldsync.js');
+  const cell = (p: Vec3) => {
+    if (layout === 'behind-stone' && p.y === 71 && p.z === -2) return 'stone';
+    if (p.z !== -3) return 'air';
+    if (layout === 'above-table' && p.y === 71) return 'crafting_table';
+    return p.y === (layout === 'above-table' ? 72 : 71) ? sign : 'air';
+  };
+  const world = {
+    getBlock(pos: Vec3) {
+      const position = pos.floored();
+      const block = Block.fromStateId(r.bot.registry.blocksByName[cell(position)].defaultState);
+      block.position = position;
+      return block;
+    },
+    raycast: WorldSync.prototype.raycast,
+  };
+  const look = vi.fn(async (_yaw: number, pitch: number) => { r.bot.entity.pitch = pitch; });
+  Object.assign(r.bot.entity, { position: new Vec3(.5, 70, .5), yaw: 0, pitch: 0 });
+  Object.assign(r.bot, { world, look });
+  const pitch = layout === 'above-table' ? .18 : 0;
+  const hit = world.raycast(new Vec3(.5, 71.62, .5), new Vec3(0, Math.sin(pitch), -Math.cos(pitch)), 5);
+  expect(hit?.name).toBe(layout === 'behind-stone' ? 'stone' : undefined);
+  let usedPitch = -1;
+  r.use(() => {
+    usedPitch = r.bot.entity.pitch;
+    setTimeout(() => { r.lose(37, 1); r.health(7); r.finish(); }, 1600);
+  });
+  const result = skillEat(r.bot, 'cooked_cod');
+  await vi.runAllTimersAsync();
+  expect(await result).toContain('饥饿 2 → 7');
+  if (layout === 'behind-stone') {
+    expect(look).not.toHaveBeenCalled();
+    expect(usedPitch).toBe(0);
+  } else {
+    // The near face of the sign is 2.5 blocks ahead. Clear its entire cell
+    // before transmitting use, including when looking up from the workbench.
+    expect(71.62 + Math.tan(usedPitch) * 2.5).toBeGreaterThan(layout === 'direct' ? 72 : 73);
+  }
+  expect(r.packets.filter(p => p.name === 'use_item')).toHaveLength(1);
+});
+
 it.each(['chest','barrel','furnace','shulker_box','cartography_table','ender_chest'])('aims off %s before the only food use, without sending clicks to a container',async name=>{
   vi.useFakeTimers();
   const r=foodServer();
