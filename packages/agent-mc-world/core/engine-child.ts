@@ -235,6 +235,8 @@ async function handleRequest(req: EngineRequest, signal: AbortSignal): Promise<u
       ...chat,
       ...(capabilities?.sceneReview ? { reviewMinecraftScene: (review, cancel) =>
         hostRpc({ kind: 'scene-review', review }, 45_000, cancel) as Promise<string> } : {}),
+      ...(capabilities?.planning ? { planMinecraft: (request, cancel) =>
+        hostRpc({ kind:'planning', request }, 26_000, cancel) as Promise<import('../src/contracts/planning.ts').MinecraftPlanAdvice> } : {}),
       ...(capabilities?.blueprintDesign ? { designMinecraftBlueprint: (request, cancel) =>
         hostRpc({ kind: 'blueprint-design', request }, 360_000, cancel) as Promise<{ text: string } | { error: string }> } : {}),
       ...(capabilities?.chatDraft ? { draftMinecraftChat: (input, cancel) =>
@@ -277,7 +279,7 @@ async function handleRequest(req: EngineRequest, signal: AbortSignal): Promise<u
     const out = await selectedBlobs.run(blobs, () => withAnchors({ sess: req.role, ...(req.callId ? { call: req.callId } : {}), ...(req.round !== null ? { round: req.round } : {}) }, () => tool.handler(req.args, {
       role: req.role,
       log,
-      signal, turnId: req.turnId, attribution: req.attribution, queueExternalEvents: queued => events.push(...queued),
+      signal, turnId: req.turnId, attribution: req.attribution, ...(req.receiptFrame ? {receiptFrame:req.receiptFrame} : {}), queueExternalEvents: queued => events.push(...queued),
       ...(req.callId ? { callId: req.callId } : {}),
       ...(req.round !== null ? { round: req.round } : {}),
     })));

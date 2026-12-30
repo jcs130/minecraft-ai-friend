@@ -214,6 +214,7 @@ export class MinecraftWorldProxy implements World {
               round: roundTokenOf(ctx),
               turnId: ctx.turnId,
               attribution: ctx.attribution,
+              ...(ctx.receiptFrame ? {receiptFrame:ctx.receiptFrame} : {}),
               ...(selected.size ? {selectedBlobs: [...selected.values()]} : {}),
             },
             RPC_TIMEOUT_MS,
@@ -396,7 +397,8 @@ export class MinecraftWorldProxy implements World {
         init: {
           timezone: this.opts.timezone ?? SYSTEM_TIMEZONE,
           botName: this.opts.botName ?? 'bot',
-          hostCapabilities: { sceneReview: !!this.host?.reviewMinecraftScene, blueprintDesign: !!this.host?.designMinecraftBlueprint,
+          hostCapabilities: { sceneReview: !!this.host?.reviewMinecraftScene,
+            ...(this.host?.planMinecraft ? {planning:true} : {}), blueprintDesign: !!this.host?.designMinecraftBlueprint,
             chatDraft: !!this.host?.draftMinecraftChat, chatClassification: !!this.host?.decisions },
           dataDir: this.opts.dataDir ?? null,
           // Executable admission predicates stay in the parent tool table.
@@ -533,6 +535,9 @@ export class MinecraftWorldProxy implements World {
         try {
           if (req.kind === 'scene-review' && host.reviewMinecraftScene) {
             value = await host.reviewMinecraftScene(req.review, request.signal);
+          } else if (req.kind === 'planning' && host.planMinecraft) {
+            if (Buffer.byteLength(JSON.stringify(req.request)) > 9_216) throw Error('Planning input too large');
+            value = await host.planMinecraft(req.request, request.signal);
           } else if (req.kind === 'blueprint-design' && host.designMinecraftBlueprint) {
             value = await host.designMinecraftBlueprint(req.request, request.signal);
           } else if (req.kind === 'chat-classification' && host.decisions) {

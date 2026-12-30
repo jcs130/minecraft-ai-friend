@@ -64,6 +64,21 @@ function statusPhase(title: string, durations: boolean) {
   return { phase: clocks.length > 1 ? title : phase, seconds: clocks.length === 1 ? clocks[0] : null };
 }
 
+// Some compasses replace the arrow with a dot when the destination is
+// close. A stationary marker can alternate between the NPC's head and feet.
+// Match one explicit distance + world + XYZ, never a list bullet by itself.
+// Keep the exact title for the HUD and preserve horizontal destination changes.
+const arrivedMarker = /●\s*(\d+(?:\.\d+)?)\s*(?:blocks?|m|米|格)\s+([^\d,\s\-（(][^\s,，]*)\s+([（(]?-?\d+\s*,\s*)(-?\d+)(\s*,\s*-?\d+[)）]?)/iu;
+function arrivalJitter(a: string, b: string): boolean {
+  if (!a.includes('●') || !b.includes('●')) return false;
+  const left = arrivedMarker.exec(a), right = arrivedMarker.exec(b);
+  if (!left || !right || Number(left[1]) > 12 || Number(right[1]) > 12
+    || Math.abs(Number(left[4]) - Number(right[4])) > 2) return false;
+  return a.slice(0, left.index) === b.slice(0, right.index)
+    && left[2] === right[2] && left[3] === right[3] && left[5] === right[5]
+    && a.slice(left.index + left[0].length) === b.slice(right.index + right[0].length);
+}
+
 export type BossBarChange = 'appeared' | 'stage' | 'timer-restarted' | 'deadline' | 'progress';
 
 /** Compare observations of one server bar. The owner scopes that pair to a
@@ -76,7 +91,7 @@ export function bossBarChange(previous: BossBarReading | undefined, current: Bos
   if (previous.title !== current.title) {
     if (current.kind === 'boss') return 'stage';
     const before = statusPhase(previous.title, durations), after = statusPhase(current.title, durations);
-    if (before.phase !== after.phase) return 'stage';
+    if (before.phase !== after.phase && !arrivalJitter(before.phase, after.phase)) return 'stage';
     if (before.seconds !== null && after.seconds !== null) {
       if (after.seconds > before.seconds) return 'timer-restarted';
       if (after.seconds <= deadlineSeconds && before.seconds > deadlineSeconds) return 'deadline';

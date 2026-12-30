@@ -28,6 +28,8 @@ import { SvcViewerAudio } from './svc-viewer-audio.ts';
 import { releaseStalledSvcSpeechFloor } from './svc-speech-floor.ts';
 import { TaskProgressReading } from './task-progress-reading.ts';
 import { TaskRecoveryBook } from './task-recovery.ts';
+import { TaskReceiptWindow } from './task-receipt-window.ts';
+import { MinecraftPlanningSupport, type PlanningEvidence } from './planning-support.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -782,7 +784,13 @@ export class MinecraftWorld implements World {
   protected bodyDisplay: { key: string; since: number; published: number } | null = null;
   protected visualWarmKey: string | null = null;
   protected visualInFlight: VisualObservationJob | null = null;
+  private readonly planningSupport = new MinecraftPlanningSupport();
   private readonly analysisJobs = new MinecraftAnalysisJobs(receipt => {
+    if (receipt.kind === 'planning') {
+      this.diag?.write({lane:'tool', event:'planning-'+receipt.status, msg:receipt.subject, data:{jobId:receipt.jobId}});
+      // Don't wake the local model on cloud failure, quota limits or cancellation.
+      if (receipt.status !== 'completed') return;
+    }
     const host = this.host;
     if (!host || this.shuttingDown) return;
     void host.pushEvent({ ts: nowIso(this.timezone), source: this.id, origin: 'external',
@@ -2254,6 +2262,7 @@ export class MinecraftWorld implements World {
     portal?: {scope:string;from:string;to:string;at:number[]};
   };
   protected readonly executionEpoch = randomUUID();
+  private readonly receiptWindow = new TaskReceiptWindow();
   // MethodRunner and the task queue both start at 1. External consumers bind
   // the admission to the terminal by (source, id), even across event kinds.
   // Keep the UUID:number wire format and the local number used by mc_script.
@@ -4645,6 +4654,8 @@ export class MinecraftWorld implements World {
     this.methods.stop('Minecraft World 已停止');
     this.methodTerminals.clear();
     this.taskReadouts.clear();
+    this.receiptWindow?.reset();
+    this.planningSupport?.reset();
     this.goalReviews = undefined;
     this.projectExecutions=undefined;
     this.routeLegs?.clear();
@@ -6669,6 +6680,12 @@ export class MinecraftWorld implements World {
         const pos = this.bridge?.bot?.entity?.position;
         if (pos) key = 'arrival:' + [pos.x, pos.y, pos.z].map(Math.floor).join(',');
       }
+      if (name==='mc_do' && this.host?.planMinecraft && ctx?.attribution?.controller==='system2'
+          && result.failed && result.data?.executed===false && result.data?.status!=='invalid_arguments') {
+        const first=Array.isArray(args.steps) ? args.steps[0] : null;
+        if (typeof first?.skill==='string' && !first.dryRun) this.offerPlan({refused:{
+          skill:first.skill,reason:result.text,code:String(result.data.code??result.data.reason??'')}});
+      }
       const feedback = window.note(scope, key, result);
       if (denial) return { ...result, feedback:denial,
         text:result.text+'\n连续两次未生效。此轮到此为止，先查缺少的前提，勿换写法重试。' };
@@ -7747,7 +7764,7 @@ export class MinecraftWorld implements World {
           if (reserved) reserved.pending--;
         }
       },
-      mc_goal: async (args) => {
+      mc_goal: async (args, ctx) => {
         const op = this.parseGoalRequest(args, this.goalTable());
         if ('error' in op && op.code==='stock_claim_mismatch') return {
           text:this.toolLog('mc_goal',args,op.error), failed:true,
@@ -7845,6 +7862,12 @@ export class MinecraftWorld implements World {
             pending?.verify?.some(p=>p.source==='block') ? this.goalInventoryContext() : undefined;
           const point=g && placement ? pendingPlacementReading(g,placement) : undefined;
           const corrections=g && placement ? pendingBlockCorrections([g],placement) : [];
+          if (this.host?.planMinecraft && ctx?.attribution?.controller==='system2' && g && pending &&
+              (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task' &&
+              (!g.status || g.status==='active') && !g.recheckHold) {
+            this.offerPlan({refused:{skill:'verify_goal',goalSlot:g.slot,
+              reason:result.text+shortage,code:'goal.'+op.kind}});
+          }
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
@@ -8472,6 +8495,33 @@ export class MinecraftWorld implements World {
       ? '。确认有权改造才用 built:"remove"，箱子先 take 转存再用单格 storage:"remove"。'
       : '';
     return '[附近记录] ' + fields.join('；') + help;
+  }
+
+  private offerPlan(event: PlanningEvidence): void {
+    const port = this.host?.planMinecraft;
+    if (!port || this.shuttingDown) return;
+    try {
+      const job = this.planningSupport.consider(event, this.analysisJobs, port, () => {
+        const bot=this.bridge?.bot;
+        if (!bot?.entity || this.shuttingDown || !this.connectionReadiness().ready
+          || this.bodyInhibitReason || this.restrictedWorld() || this.reflexes?.envActive || this.combat?.active
+          || !(bot.health>0) || this.host?.planMinecraft!==port) return;
+        const scope=this.explorationScope(bot);
+        if (!scope) return;
+        const focus=this.sceneGoals(null, Date.now()).first;
+        const goal=focus && (!focus.status || focus.status==='active') && !focus.recheckHold ? focus : undefined;
+        const pos=bot.entity.position;
+        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],stock:()=>{
+          if (!inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
+          const items=new Map<string,number>();
+          for(const item of bot.inventory.items())if(/^[a-z0-9_:]{1,64}$/.test(item.name))items.set(item.name,(items.get(item.name)??0)+item.count);
+          return [...items];
+        }};
+      });
+      if (job) this.diag?.write({lane:'tool',event:'planning-start',msg:job.trigger,data:job});
+    } catch {
+      this.diag?.write({lane:'tool',event:'planning-unavailable',msg:'未能取得规划现场，原任务与回执保留。'});
+    }
   }
 
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
@@ -10344,6 +10394,8 @@ export class MinecraftWorld implements World {
       const activeMutating = q?.running && !passiveRunningSkills.has(q.running.skill ?? '') ? q.running : null;
       const waitingTasks = q?.waiting ?? [];
       if (closing && (activeMutating || waitingTasks.length > 0)) {
+        const task=activeMutating ?? waitingTasks[0];
+        if (task) onPending?.(task.id);
         const pending = [
           ...(activeMutating ? [`正在执行任务#${activeMutating.id}「${activeMutating.label}」`] : []),
           ...waitingTasks.slice(0, 2).map((w) => `排队任务#${w.id}「${w.label}」`),
@@ -10426,6 +10478,10 @@ export class MinecraftWorld implements World {
       else if (goal && this.rejectedGoalBlocks.has(goal) && writeBefore !== writeState()) this.rejectedGoalBlocks.delete(goal);
     }
     const revised = op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{');
+    if (applied && (op.kind==='add' || op.kind==='revise' || op.kind==='resume')) {
+      const selected=op.kind==='add' ? table.list.find(g=>g.plan===op.plan) : table.list.find(g=>g.slot===op.slot);
+      if(selected)this.offerPlan({goal:selected});
+    }
     // A legacy verify string is valid, but is a host judgment. Do not turn
     // prose into a guessed predicate or imply that dispatch verified a goal.
     if (revised || (op.kind==='add' && table.list.some(goal=>goal.plan===op.plan))) {
@@ -13135,7 +13191,7 @@ export class MinecraftWorld implements World {
     methodAdmission?: (decision: TaskAdmissionDecision) => void,
     role?: string,
     controller?: 'system1' | 'system2' | 'human' | 'unknown',
-    callContext?: Pick<ToolCallContext, 'callId' | 'turnId'>,
+    callContext?: Pick<ToolCallContext, 'callId' | 'turnId' | 'receiptFrame'>,
   ): string | ToolOutcome {
     const restricted = this.restrictedWorld();
     if (restricted) return {
@@ -13291,6 +13347,14 @@ export class MinecraftWorld implements World {
           meta:{ admission:{ accepted:false, dispatched:false, kind:'blocked', rule:'body.respawning' } } };
       }
     }
+    // Queue deduplication stops at the terminal. An inference may still be
+    // in flight with a view from before that terminal. Compare the exact
+    // parsed order before any replacement, menu preflight or cost checks.
+    const frame = name === 'mc_do' && !methodAdmission && controller !== 'human'
+      && controller !== 'system1' && this.bridge?.connected ? callContext?.receiptFrame : undefined;
+    const receiptKey = frame && this.receiptWindow?.key(this.actionScope(), frame, mode.mode, parsed.steps);
+    const settled = receiptKey && this.receiptWindow.read(receiptKey, frame, Date.now());
+    if (settled) return { ...settled, text:this.toolLog(name, args, settled.text) };
     // A stopped login cannot execute a new body task. Reject before queue=replace
     // can cancel existing work or create a misleading accepted task receipt.
     if (!this.bridge?.bot && (this.bridge?.connectionState?.phase === 'stopped'
@@ -13500,6 +13564,7 @@ export class MinecraftWorld implements World {
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
+      if (value && taskId !== undefined && !completed) this.receiptWindow?.admittedTask(taskId, receiptKey);
       if (value && !completed && taskId!==undefined && bearing && directLeg && !isScoutOrDryRunTask)
         this.routeLegs?.start(taskId,bearing);
       // A queued leg can start somewhere else. Record only immutable feet at
@@ -13605,7 +13670,7 @@ export class MinecraftWorld implements World {
       && !parsed.steps.some(s=>s.skill==='control')) {
       const existing = rejection.existingTask;
       return {text: this.toolLog(name,args,`沿用任务#${existing.id}（${existing.phase==='running'?'执行中':'排队中'}），动作未重发；观察参数如有变化可另查。终态由事件流送达，勿为查进度叫停或重交。`),
-        feedback:{outcomeKind:'ok_reused' as const,code:'queue.pending'},
+        feedback:{outcomeKind:'ok_reused' as const,code:'queue.pending',...(frame ? {terminalNoRetry:true as const} : {})},
         data:{status:existing.phase,existingTask:existing,taskId:existing.id,reason:'queue.pending',reused:true,
           dispatched:false,goal_completed:false,retryable:false,next_safe_read:null},
         meta:{admission:{accepted:false,dispatched:false,existingTask:existing,existingTaskId:existing.id}}};
@@ -14221,6 +14286,8 @@ export class MinecraftWorld implements World {
     this.unresolvedFailure = undefined;
     this.proofReader = undefined;
     this.taskReadouts?.clear();
+    this.receiptWindow?.reset();
+    this.planningSupport?.reset();
     this.goalReviews = undefined;
     this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
@@ -15844,7 +15911,7 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     if (!bot?.entity || (bot as (Bot & { vehicle?: unknown }) | null)?.vehicle) return false;
     // 后台分析/算图进行中，或活跃目标刚结束动作的 12 秒衔接窗口内，抑制无意义原地来回踱步（保留轻微转头/点头）。
-    if (this.analysisJobs.hasAnyActive() || this.designInFlight !== null) return false;
+    if (this.analysisJobs.hasAnyActive('planning') || this.designInFlight !== null) return false;
     if (this.lastFinishedTask && Date.now() - this.lastFinishedTask.at < 12_000
       && this.goalTable().list.some((g) => g.status !== 'paused' && g.status !== 'blocked')) {
       return false;
@@ -17563,6 +17630,7 @@ export class MinecraftWorld implements World {
     }
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
+    if (firstTerminal && r.taskId !== undefined) this.receiptWindow?.settle(r.taskId, r.kind, r.text, Date.now());
     if(firstTerminal && r.steps?.some(s=>s.observedEffect?.changed?.target===true ||
         ['build','place','dig','excavate','tunnel','cleanup','harvest'].includes(s.skill??''))) this.pathSupply?.clearEstimate();
     const visitor = this.bridge?.bot;
@@ -17727,6 +17795,7 @@ export class MinecraftWorld implements World {
         phase:taskPhase,
         terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(goalMilestone?{goalMilestone}:{}),...(r.progress?{progress:r.progress}:{})}},
         meta: taskMeta });
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && !arrival) this.offerPlan({report:r});
     if (!workSubtask && !['suspended', 'resumed', 'reflex'].includes(r.kind)
       && this.bridge?.connected && Date.now() - this.lastCommentarySnapshotAt >= 20_000) {
       queueMicrotask(() => {

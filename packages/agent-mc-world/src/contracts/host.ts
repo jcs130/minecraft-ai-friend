@@ -43,6 +43,7 @@ export interface ToolCallContext {
   role: string; log: Logger; callId?: string; turnId?: string; round?: number; signal?: AbortSignal;
   /** Actual host-selected decision provenance, independent of the agent name/role. */
   attribution?: import('../../core/operation-experience.ts').OperationAttribution;
+  receiptFrame?: import('../../core/task-receipt-window.ts').ReceiptFrame;
   queueExternalEvents?: (events: EventEnvelope[]) => void;
 }
 export interface ToolOutcome {
@@ -142,6 +143,8 @@ export interface WorldHost {
   /** Optional host-owned inference. The game provides current, bounded observation evidence. */
   reviewMinecraftScene?(review: MinecraftSceneReview, signal: AbortSignal): Promise<string>;
   /** Optional host-owned model loop with a restricted design submission toolset. */
+  /** Optional advisory lane. Presence opts in to bounded automatic planning; no body ownership. */
+  planMinecraft?: import('./planning.ts').MinecraftPlanningPort;
   designMinecraftBlueprint?(request: BlueprintDesignRequest, signal: AbortSignal): Promise<{ text: string } | { error: string }>;
   draftMinecraftChat?(input: MinecraftChatDraftInput, signal: AbortSignal): Promise<string>;
   recallGameLessons?(query:string): {reference:string;summary:string;content:string;truncated:boolean;trust:string;currentWorldVerified:boolean}[];

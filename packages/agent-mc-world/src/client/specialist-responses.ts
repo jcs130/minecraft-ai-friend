@@ -9,8 +9,10 @@ interface Request extends SpecialistRoute {
   timeoutMs: number;
   maxOutputTokens: number;
   json?: boolean;
+  /** Reject an unexpected upstream route; usage still belongs to the observed model. */
+  verifyModel?: boolean;
   label: string;
-  onUsage?(usage: LLMUsage): void;
+  onUsage?(usage: LLMUsage, observedModel?: string): void;
 }
 
 export function validateSpecialistRoute({ model, reasoningEffort }: SpecialistRoute) {
@@ -33,6 +35,14 @@ function measuredUsage(raw: {
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }) };
 }
 
+export class SpecialistHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, label: string) {
+    super(label+'请求失败，HTTP '+status+'。');
+    this.status=status;
+  }
+}
+
 export function createSpecialistResponses(endpoint: string, apiKey?: string) {
   const url = new URL(endpoint);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -52,16 +62,20 @@ export function createSpecialistResponses(endpoint: string, apiKey?: string) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(`${label}请求失败，HTTP ${response.status}。`);
+      throw new SpecialistHttpError(response.status,label);
     }
     const result = await response.json() as {
-      status?: string; incomplete_details?: { reason?: string };
+      model?: string; status?: string; incomplete_details?: { reason?: string };
       output?: Array<{ type: string; role?: string; content?: Array<{ type: string; text?: string }> }>;
       usage?: Parameters<typeof measuredUsage>[0];
     };
     requestSignal.throwIfAborted();
     const usage = result?.usage && measuredUsage(result.usage);
-    if (usage) onUsage?.(usage);
+    if (usage) {
+      if (request.verifyModel && result?.model && /^[a-zA-Z0-9_./:@-]{1,128}$/.test(result.model)) onUsage?.(usage, result.model);
+      else onUsage?.(usage);
+    }
+    if (request.verifyModel && result?.model !== model) throw Error('Unexpected specialist model');
     if (result?.status !== 'completed' || !Array.isArray(result.output)) {
       const reason = result?.incomplete_details?.reason;
       throw new Error(`${label}未完成。` + (reason === 'max_output_tokens' ? '已达到输出 token 上限。'

@@ -20,6 +20,12 @@ export function createGoalClosureHandler(options: {
     const response = markPackRejection ? options.invoke(args,markPackRejection) : options.invoke(args);
     const receipt = typeof response === 'string' ? response : response.text;
     const after = options.state(args);
+    // A pending action is neither failed verification nor a reminder to
+    // rewrite the claim. Do not poison the repeated-rejection fingerprint.
+    if (typeof response !== 'string' && !response.accepted && response.waitingTaskId!==undefined) {
+      return {text:options.log(args,receipt),failed:true,
+        data:{status:'waiting_for_task',waitingTaskId:response.waitingTaskId,executed:false,changed:false}};
+    }
     if (!before || !after || before.identity !== after.identity) {
       if (before) rejected.delete(before.slot);
       // Only legacy, string-only adapters need a text fallback. The board
@@ -27,9 +33,7 @@ export function createGoalClosureHandler(options: {
       const refused = typeof response !== 'string' ? !response.accepted
         : /^\[mc_goal 失败\]|^判断未登记|^#\d+ 第 \d+ 步(?:判断自相矛盾|暂不能登记完成判断)|^#\d+ (?:没有重开|未修订|未标记阻塞|判断没登记|验收未通过|尚在等待验收|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt);
       if (refused) {
-        const task = typeof response === 'string' ? undefined : response.waitingTaskId;
-        return {text: options.log(args, receipt), failed: true,
-          ...(task!==undefined ? { data:{status:'waiting_for_task',waitingTaskId:task,executed:false,changed:false} } : {})};
+        return {text: options.log(args, receipt), failed: true};
       }
       return options.log(args, receipt);
     }

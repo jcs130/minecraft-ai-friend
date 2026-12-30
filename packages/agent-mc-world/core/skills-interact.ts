@@ -1285,8 +1285,9 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       bot.closeWindow(win);
     } else if (win && win !== beforeWindow && String(win.type) === 'minecraft:merchant') {
       const title = minecraftTextComponent(win.title).slice(0, 160) || '交易界面';
-      boxNote = `。打开了交易界面「${title}」；窗口已关，请通过服务端或对应交易入口核对报价后再交易`;
+      boxNote = `。打开了交易界面「${title}」；窗口已关，请通过服务端或对应交易入口核对报价后再交易。本次只查看，没有提交交易，勿把报价号当菜单槽位。`;
       bot.closeWindow(win);
+      ctx.recordObservation?.({kind:'merchant-window',entityId:entity.id,action:'inspect',tradeSubmitted:false});
     }
     const note = useInvNote(beforeInv, bot);
     const facts = useNoteOn(bot, held, call.target, entity) + leaveVehicle(bot, call.target) + boxNote;

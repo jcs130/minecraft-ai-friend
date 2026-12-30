@@ -8,6 +8,7 @@
  * observation, subscription and distance primitives. The caller
  * supplies a SHA-256 function so the rules have no host runtime dependencies.
  */
+import { DecisionReadoutWindow } from './decision-readout.ts';
 import {remainingTravelDistance} from '../contracts/travel-distance.ts';
 
 export interface TurnPollSignals {
@@ -389,6 +390,16 @@ function travelRays(run:string,args:Dict,d:Dict,facts:unknown,now:number){
 // This governs the next model request only. The SDK still serves every read,
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
+  private readonly readouts = new DecisionReadoutWindow();
+
+  /** Optional final foreground projection. May never replace structured evidence. */
+  decisionText(epoch:number, scope:string|undefined, name:string, args:Dict,
+    reply:{text?:string;data?:unknown;failed?:boolean;execution?:unknown},
+    digest:(text:string)=>string, now=Date.now()) {
+    if (epoch!==this.epoch || !scope) return;
+    return this.readouts.text(scope,name,args,reply,digest,now);
+  }
+
   private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
   private completion?: {revision:string;round:number;hits:number};
   private travelReads?:{key:string;progress:number;start:number;at:number;round:number;hits:number;hp:number};
@@ -578,6 +589,7 @@ export class ObservationDisclosure {
 
   reset() {
     this.epoch++;
+    this.readouts.reset();
     this.finishEvidence();
     this.resetMenu();
   }

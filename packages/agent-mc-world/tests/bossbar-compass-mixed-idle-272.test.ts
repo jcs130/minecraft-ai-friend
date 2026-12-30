@@ -17,6 +17,49 @@ describe('272 Fix 4: compass/tracker BossBar jitter suppression', () => {
     progress,
   });
 
+  it('ignores only near arrival jitter, never stages, new anchors, progress or deadlines', () => {
+    const title = '客商 ● 1格 地表(world) -52, 64, 111 · 查看商品';
+    const head = '客商 ● 3格 地表(world) -52, 66, 111 · 查看商品';
+    for (const [from, to] of [[title, head], [head, title]] as const) {
+      expect(bossBarChange(bar(from), bar(to))).toBeNull();
+      expect(bossBarChange(bar(from), bar(to), 10, false)).toBeNull();
+    }
+    for (const changed of [head.replace('客商', '铁匠'), head.replace('world', 'other'),
+      head.replace('-52', '-53'), head.replace('111', '110'), head.replace('66', '70'),
+      head.replace('3格', '13格'), head.replace('查看', '卖出')]) {
+      expect(bossBarChange(bar(title), bar(changed))).toBe('stage');
+    }
+    expect(bossBarChange(bar(title), bar(head,'new-id'))).toBe('stage');
+    expect(bossBarChange(bar(title), bar(head,'tracker-1',0.45))).toBe('progress');
+    expect(bossBarChange(bar(title + ' 12s left'), bar(head + ' 9s left'))).toBe('deadline');
+    expect(bossBarChange(bar('● 1格 要求'), bar('● 3格 要求'))).toBe('stage');
+    expect(bossBarChange(bar('● 1格 12, 64, -30'), bar('● 2格 12, 64, -30'))).toBe('stage');
+    expect(bossBarChange(bar('Scout ● 3m overworld (12, 64, -30)'),
+      bar('Scout ● 4m overworld (12, 65, -30)'))).toBeNull();
+  });
+
+  it('keeps the latest near marker available without waking for a stationary head/feet cycle', () => {
+    const r = methodHarness('1.21.1');
+    try {
+      const emit = vi.spyOn(r.world as never as { emit(...args: unknown[]): unknown }, 'emit').mockImplementation(() => undefined);
+      (r.world as never as { hookBotEvents(bot: unknown): void }).hookBotEvents(r.bot);
+      const raw = { entityUUID:'tracker', title:{text:'Scout ● 1 block overworld (5, 65, -8)'}, health:1 };
+      Object.assign(r.bot, {bossBars:{tracker:raw}});
+      r.bot.emit('bossBarCreated',raw);
+      expect(emit).toHaveBeenCalledTimes(1);
+      emit.mockClear();
+      for (let i=0;i<31;i++) {
+        raw.title={text:i%2 ? 'Scout ● 1 block overworld (5, 65, -8)' : 'Scout ● 3 blocks overworld (5, 67, -8)'};
+        r.bot.emit('bossBarUpdated',raw);
+      }
+      expect(emit).not.toHaveBeenCalled();
+      expect(r.world.requestFacts()!.parts?.find(p=>p.key==='hud')?.text).toContain('5, 67, -8');
+      raw.title={text:raw.title.text.replace('Scout','Guide')};
+      r.bot.emit('bossBarUpdated',raw);
+      expect(emit).toHaveBeenCalledTimes(1);
+    } finally { r.close(); }
+  });
+
   it('suppresses per-second direction arrow, distance and moving-target coordinate jitter while preserving target/world/proximity transitions', () => {
     const a = bar('农民·46ba ↓ 343格 主世界(world) -341, 69, -324');
     const b = bar('农民·46ba ↘ 342格 主世界(world) -342, 70, -323');
