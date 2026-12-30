@@ -424,7 +424,30 @@ export function nextLongTravelLeg(
 export class TravelLoopWatch {
   private readonly samples: Array<Cell & {at:number; best:number}> = [];
   private best = Infinity;
-  reset() { this.samples.length = 0; this.best = Infinity; }
+  private readonly stuck: number[] = [];
+  reset() { this.samples.length = 0; this.best = Infinity; this.clearStuck(); }
+  clearStuck() { this.stuck.length = 0; }
+  noteStuck(now:number) {
+    const last = this.stuck.at(-1);
+    if (last !== undefined && now-last < 2_000) return;
+    this.stuck.push(now);
+    if (this.stuck.length > 8) this.stuck.shift();
+  }
+  // A pathfinder reset alone says nothing about progress. Only a sustained
+  // flat walk *away* from an unconfirmed, replaceable waypoint justifies a
+  // side probe. Never shorten the deadline of a working climb or final leg.
+  diverging(goal:Pick<Cell,'x'|'z'>,now:number) {
+    const last = this.stuck.at(-1);
+    if (last === undefined || now-last > 1_500 || this.stuck.length < 4 ||
+        now-this.stuck.at(-4)! > 30_000) return false;
+    const path = this.samples.filter(s => now-s.at <= 30_000);
+    const from = path[0], here = path.at(-1);
+    if (!from || !here || here.at-from.at < 16_000 || Math.hypot(here.x-from.x,here.z-from.z)<20) return false;
+    const gap = (s:Cell) => Math.hypot(s.x-goal.x,s.z-goal.z);
+    const initial = gap(from);
+    return initial >= 18 && gap(here) >= initial+8 &&
+      path.every(s => Math.abs(s.y-from.y)<=2 && gap(s)>initial-4);
+  }
   sample(p: Cell, distance: number, now: number): boolean {
     const last = this.samples.at(-1);
     if (last && (now < last.at || now - last.at > 3_000)) this.reset();
@@ -451,8 +474,9 @@ export class TravelLoopWatch {
 }
 
 export class TravelLoopBlocked extends SkillBlocked {
-  constructor(at:Cell) {
-    super('同段两度绕回 '+cellText(at)+' 附近，未继续接近目标。保留终点，改从其他入口或可见通路分段走。',[], 'local','route-obstructed');
+  constructor(at:Cell,drift=false) {
+    super((drift?'反复重算仍在偏离中途航点，已到 '+cellText(at):'同段两度绕回 '+cellText(at)+' 附近，未继续接近目标')+
+      '。保留终点，改从其他入口或可见通路分段走。',[], 'local','route-obstructed');
   }
 }
 
@@ -1760,7 +1784,7 @@ export async function gotoGoal(
   goal: InstanceType<typeof goals.Goal>,
   ctx: SkillContext,
   timeBudgetMs?: number,
-  stagedDeparture = false,
+  stagedDeparture: boolean | 'unconfirmed-waypoint' = false,
 ): Promise<void> {
   if (flightState(bot).flying) {
     if (goal.isEnd(bot.entity.position.floored() as unknown as Parameters<typeof goal.isEnd>[0])) return;
@@ -1975,7 +1999,7 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
 }
 
 export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
-  timeBudgetMs?: number, watchTravel = false): Promise<void> {
+  timeBudgetMs?: number, watchTravel: boolean | 'unconfirmed-waypoint' = false): Promise<void> {
   {
     const g = goal as unknown as { x?: number; y?: number; z?: number };
     assertMovementAllowed(bot, Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x as number, y: g.y ?? 0, z: g.z as number } : null);
@@ -1992,6 +2016,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let stalled: Stall | null = null;
   let looped: TravelLoopBlocked | undefined;
   const loop = watchTravel ? new TravelLoopWatch() : undefined;
+  const waypoint = watchTravel==='unconfirmed-waypoint' && goal instanceof goals.GoalNearXZ ? goal : undefined;
   let clearedEscape = false;
   let noPath = false;
   let noPathEmpty = false;
@@ -2003,6 +2028,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   const onPath = (result: { status?: string; path?: unknown[] }) => {
     if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') {
       lastPathStatus = typeof result.status === 'string' ? result.status : null;
+      if (waypoint && lastPathStatus==='success') loop?.clearStuck();
       livePath = lastPathStatus==='success'&&Array.isArray(result.path)?result.path:undefined;
       noPath = result.status === 'noPath';
       const empty = !Array.isArray(result.path) || result.path.length === 0;
@@ -2010,7 +2036,13 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       emptyPartial = result.status === 'partial' && empty;
     }
   };
+  const onReset = (reason:string) => {
+    if (reason==='goal_updated') loop?.reset();
+    if (reason==='stuck' && bot.pathfinder.goal===goal && goalOwnerOf(bot)?.goal===goal &&
+        goalOwnerKind(bot)==='task' && lastPathStatus!=='success') loop?.noteStuck(Date.now());
+  };
   bot.on?.('path_update', onPath);
+  if (waypoint) bot.on?.('path_reset', onReset);
   /** 钉住的那一档抛 `Wedged` 交给外层解卡;绕远路那一档照实受阻 */
   const stallError = (s: Stall): Error => (s.wedged ? new Wedged(s) : stallBlocked(bot, s));
   const deadlineMs = timeBudgetMs ?? GOTO_DEADLINE_MS;
@@ -2080,10 +2112,15 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         if (resting > 0 || working || ctx.escape?.active || bot.pathfinder.goal !== goal
             || goalOwnerKind(bot) !== 'task' || bodyInWater(bot) || (bot as Bot & {vehicle?:unknown}).vehicle
             || bot.entity.vehicle || boundaryBlocked()) loop.reset();
-        else if (loop.sample(here,dist,now) && !travelGoalReached(bot,goal)) {
-          looped = new TravelLoopBlocked(feetOf(bot));
-          dropGoal(bot,'task','同段反复回到原地，换路',ctx.diag);
-          return;
+        else {
+          const returned = loop.sample(here,dist,now);
+          const drift = !!waypoint && lastPathStatus!=='success' && bot.entity.onGround &&
+            goalOwnerOf(bot)?.goal===goal && !flightState(bot).flying && loop.diverging(waypoint,now);
+          if ((returned || drift) && !travelGoalReached(bot,goal)) {
+            looped = new TravelLoopBlocked(feetOf(bot),drift);
+            dropGoal(bot,'task',drift?'重算后仍偏离中途航点，核对侧路':'同段反复回到原地，换路',ctx.diag);
+            return;
+          }
         }
       }
       // 还在挪窝就不算卡住:绕远路时直线距离可以一直不降,人却一路在走
@@ -2191,6 +2228,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   } finally {
     done = true;
     bot.off?.('path_update', onPath);
+    if (waypoint) bot.off?.('path_reset', onReset);
   }
   if (boundaryBlocked()) throw boundaryBlocked()!;
   checkAbort(ctx);
