@@ -6,6 +6,7 @@ import { itemCustomName } from './item-display.ts';
 import { CHEST_BLOCKS } from './chests.ts';
 import { onConnectionEnd } from './connection-end.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { refusedHotbarDestination } from './inventory-click-sync.ts';
 
 const MECHANISM = /(^|_)(?:door|trapdoor|fence_gate|button)$/;
 const BED = /(^|_)bed$/;
@@ -34,6 +35,54 @@ export function needsBareHandToInteract(name: string, heldItemName?: string | nu
   // Beds also accept ordinary tools. A full bag must not turn the optional
   // empty-hand preparation into a blanket refusal to attempt sleep.
   return UTILITY.has(name) || BED.test(name);
+}
+
+// These vanilla ingredients have no use action on a gate, door or trading
+// villager. Not a general entity-use whitelist (a bone can tame a wolf).
+const PASSIVE_INGREDIENTS = new Set([
+  'stick','bone','coal','charcoal','flint','feather','paper','leather','brick',
+  'iron_ingot','gold_ingot','copper_ingot','iron_nugget','gold_nugget','diamond','emerald','quartz',
+]);
+
+/** A menu item can intercept an interaction even when the crosshair is on a
+ * villager. Only change the selection, never rearrange stacks or retry a swap.
+ * Explicit empty-hand, item use, animal and vehicle interactions bypass this. */
+export function selectNeutralInteractionHand(bot: Bot): boolean {
+  const held = bot.heldItem;
+  if (!held) return false;
+  const bag = bot.inventory, start = bag?.hotbarStart, current = bot.quickBarSlot;
+  const denied = bag && current != null && Number.isInteger(start) &&
+    refusedHotbarDestination(bag, start + current);
+  if (!denied && held.name !== 'player_head') return false;
+  const blocked = (): never => {
+    throw new SkillBlocked('主手物品可能拦截右键，未交互。先核对背包和光标，切到空快捷栏或普通材料；未移动物品。',
+      [], 'local', 'interaction-hand-unavailable');
+  };
+  if (bot.currentWindow || !inventoryReadConfirmed(bot) || !bag || bag.selectedItem ||
+      !Number.isInteger(start) || start < 0 || current == null || current < 0 || current > 8 ||
+      typeof bot.setQuickBarSlot !== 'function' || bag.slots[start + current] !== held) return blocked();
+  const neutral = (stack: NonNullable<Bot['heldItem']> & Parameters<typeof itemCustomName>[0]) =>
+    PASSIVE_INGREDIENTS.has(stack.name) && stack.count > 0 && !itemCustomName(stack) &&
+    !stack.nbt && !stack.components?.length && !stack.componentMap?.size;
+  let fallback = -1, target = -1;
+  for (let index = start; index < start + 9; index++) {
+    if (index === start + current || refusedHotbarDestination(bag, index)) continue;
+    const stack = bag.slots[index];
+    if (stack === null) { target = index; break; }
+    if (stack && fallback < 0 && neutral(stack)) fallback = index;
+  }
+  if (target < 0) target = fallback;
+  if (target < 0) {
+    // A plain vanilla head with no denied exchange can still be stowed normally.
+    if (!denied && !itemCustomName(held)) return false;
+    return blocked();
+  }
+  const candidate = bag.slots[target];
+  bot.setQuickBarSlot(target - start);
+  if (bot.inventory !== bag || bot.currentWindow || bag.selectedItem || !inventoryReadConfirmed(bot) ||
+      bot.quickBarSlot !== target - start || bag.slots[target] !== candidate ||
+      (candidate ? bot.heldItem !== candidate || !neutral(candidate) : !!bot.heldItem)) return blocked();
+  return true;
 }
 
 /** 已知有空背包格才 unequip；不能让 Mineflayer 在满包时把主手物品扔掉。 */
@@ -179,7 +228,7 @@ export function installNavigationBareHand(bot: Bot): void {
       if (expectedOpen !== undefined) {
         let current = readMechanism();
         if (blockOpen(current) !== expectedOpen) {
-          if (needsBareHandToInteract(block.name, bot.heldItem?.name)) await clearHandForBlockInteraction(bot);
+          if (!selectNeutralInteractionHand(bot) && needsBareHandToInteract(block.name, bot.heldItem?.name)) await clearHandForBlockInteraction(bot);
           if (!stillOwnsPath()) throw new Aborted('原寻路已结束，未继续右键');
           current = readMechanism();
           if (blockOpen(current) !== expectedOpen) await original(current, direction, cursorPos);
@@ -195,7 +244,7 @@ export function installNavigationBareHand(bot: Bot): void {
         }
         throw new Aborted('原寻路已结束，未继续走门');
       }
-      if (needsBareHandToInteract(block.name, bot.heldItem?.name)) await clearHandForBlockInteraction(bot);
+      if (!selectNeutralInteractionHand(bot) && needsBareHandToInteract(block.name, bot.heldItem?.name)) await clearHandForBlockInteraction(bot);
       if (goal && !stillOwnsPath()) throw new Aborted('原寻路已结束，未继续右键');
       return await original(block, direction, cursorPos);
     } catch (error) {

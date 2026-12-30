@@ -28,6 +28,7 @@ import { zhDimension, zhEntity, zhName } from './names.ts';
 import { heldInventoryCursor, invItemNamed, missingTossItem, noSuchItem, storageSelectorHint } from './inventory.ts';
 import { itemCustomName } from './item-display.ts';
 import { hasRangedLos, hasReadyRangedWeapon, selectRangedWeapon, type RangedTarget } from './ranged.ts';
+import { attackIdentity } from './registry-target.ts';
 import { attackTargetRadius, bestWeapon } from './melee.ts';
 import { planTaggedCraft } from './tagged-crafting.ts';
 import { personalCraftReturn } from './craft-grid-observation.ts';
@@ -806,7 +807,9 @@ function precheckTarget(bot: Bot, target: string, radius: number, rule: string, 
 }
 
 function attackEntity(bot: Bot, target: string, entityId?: number): RangedTarget | null {
-  const want = target.toLowerCase();
+  const kind = attackIdentity(bot, target);
+  if (!kind) return null;
+  const want = kind.name.toLowerCase();
   const p = bot.entity?.position;
   if (!p) return null;
   let best: { target: RangedTarget; distance: number } | null = null;
@@ -816,7 +819,7 @@ function attackEntity(bot: Bot, target: string, entityId?: number): RangedTarget
       position?: { x: number; y: number; z: number }; height?: number; width?: number;
     };
     const label = e.type === 'player' ? e.username : e.name;
-    if (entity === bot.entity || e.isValid === false || typeof e.id !== 'number' || !e.position
+    if (entity === bot.entity || e.isValid === false || (kind.entityOnly && e.type === 'player') || typeof e.id !== 'number' || !e.position
         || label?.toLowerCase() !== want || (entityId !== undefined && e.id !== entityId)) continue;
     const distance = Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z);
     if (distance > attackTargetRadius(target) || (best && best.distance <= distance)) continue;

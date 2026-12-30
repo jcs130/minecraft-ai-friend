@@ -55,6 +55,34 @@ describe('attack target identity shared by declarations, precheck and execution'
     expect(f.bot.attack).toHaveBeenCalledWith(f.selected);
     expect(f.ctx.attack.release).toHaveBeenCalledWith(f.stats);
   });
+  it.each(['zombie', 'blaze'])('recognises minecraft:%s without targeting a player sharing that name', async name => {
+    const f = fixture();
+    Object.assign(f.bot.registry.entitiesByName, { [name]: { name } });
+    Object.assign(f.nearby, { type: 'player', name: 'player', username: name });
+    f.selected.name = name;
+    const target = 'minecraft:' + name;
+    const preflight = (entityId: number) => precheckSteps(f.bot as never, [{ skill: 'attack', target, entityId }],
+      { resolve: () => null, cellsOf: () => null, blockAt: () => null });
+    expect(preflight(7).some(x => x.note.rule === 'attack.noTarget')).toBe(false);
+    expect(preflight(2).some(x => x.note.rule === 'attack.noTarget')).toBe(true);
+    await expect(skillAttack(f.bot as never, target, 'melee', f.ctx as never, 2)).rejects.toThrow('未改打其他实体');
+    const result = skillAttack(f.bot as never, target, 'melee', f.ctx as never);
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+    expect(f.bot.attack).toHaveBeenCalledTimes(1);
+    expect(f.bot.attack).toHaveBeenCalledWith(f.selected);
+    expect(f.ctx.attack.acquire).toHaveBeenCalledWith(7);
+  });
+  it.each(['other:zombie', 'minecraft:player', 'minecraft:stone', 'minecraft:constructor', 'minecraft:unknown'])(
+    'does not bind %s to an unrelated player or registry', async target => {
+      const f = fixture();
+      Object.assign(f.bot.registry, { blocksByName: { stone: { name: 'stone' } } });
+      Object.assign(f.bot.registry.entitiesByName, { player: { name: 'player' } });
+      Object.assign(f.nearby, { type: 'player', name: 'player', username: target.split(':')[1] });
+      await expect(skillAttack(f.bot as never, target, 'melee', f.ctx as never)).rejects.toThrow('不认识');
+      expect(f.ctx.attack.acquire).not.toHaveBeenCalled();
+      expect(f.bot.attack).not.toHaveBeenCalled();
+    });
   it('retains legacy nearest-type selection when identity is omitted', async () => {
     const f = fixture();
     const result = skillAttack(f.bot as never, 'zombie', 'melee', f.ctx as never);

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearHandForBlockInteraction } from '../core/hand-interaction.ts';
+import { clearHandForBlockInteraction, installNavigationBareHand } from '../core/hand-interaction.ts';
 import { installConfirmedHandMoves } from '../core/equipment.ts';
 import { confirmedCursorDestination, installInventoryClickSync, inventoryClickState,
   INVENTORY_CLICK_CONFIRM_MS } from '../core/inventory-click-sync.ts';
@@ -39,6 +39,75 @@ function inventory(version: string, owned = true) {
   const clicks = () => write.mock.calls.filter(([kind]) => kind === 'window_click').map(([, packet]) => packet);
   return { bot, raw, full, bag, clicks, client };
 }
+
+it.each(['1.21.1', '1.21.11'])('routes past a menu shortcut on a packed hotbar without trying to move it, %s', async version => {
+  vi.useFakeTimers();
+  const h = inventory(version);
+  const layout = { ...h.bag(), 36: h.raw('player_head'), 37: h.raw('written_book'), 41: h.raw('bone') };
+  h.full(0, 46, layout);
+  const pressed: string[] = [];
+  Object.assign(h.bot, { activateBlock: async () => pressed.push(h.bot.heldItem?.name ?? 'none') });
+  installNavigationBareHand(h.bot);
+  const move = h.bot.activateBlock({ name: 'oak_fence_gate' } as never);
+  const result = move.then(() => true, () => false);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(h.clicks()).toHaveLength(0);
+  expect(await result).toBe(true);
+  expect(pressed).toEqual(['bone']);
+  expect(h.bot.inventory.slots[36]?.name).toBe('player_head');
+  expect(h.bot.inventory.selectedItem).toBeNull();
+  expect(h.bot.quickBarSlot).toBe(5);
+  expect(inventoryClickState(h.bot).phase).toBe('ready');
+});
+
+it('selects an empty slot before a material, without touching the window', async () => {
+  const h = inventory('1.21.1');
+  h.full(0, 46, { 36: h.raw('player_head'), 37: h.raw('bone') });
+  const use = vi.fn(async () => {});
+  Object.assign(h.bot, { activateBlock: use });
+  installNavigationBareHand(h.bot);
+  await h.bot.activateBlock({ name: 'spruce_door' } as never);
+  expect(h.bot.quickBarSlot).toBe(2);
+  expect(h.bot.heldItem).toBeFalsy();
+  expect(use).toHaveBeenCalledOnce();
+  expect(h.clicks()).toHaveLength(0);
+});
+
+it('does not substitute a material when an interaction explicitly requires an empty hand', async () => {
+  const h = inventory('1.21.11');
+  const filled = Object.fromEntries(Array.from({length: 27}, (_,i) => [9 + i, h.raw('stone')]));
+  h.full(0, 46, { ...h.bag(), ...filled, 36: h.raw('player_head'), 41: h.raw('bone') });
+  await expect(clearHandForBlockInteraction(h.bot, true)).rejects.toMatchObject({code: 'interaction-hand-unavailable'});
+  expect(h.bot.quickBarSlot).toBe(0);
+  expect(h.clicks()).toHaveLength(0);
+});
+
+it('applies a confirmed number-key refusal to subsequent hand clears for this exact hotbar stack', async () => {
+  vi.useFakeTimers();
+  const r = inventory('1.21.1');
+  const bag = { ...r.bag(), 36: r.raw('player_head') };
+  r.full(0, 46, bag);
+  const attempt = () => r.bot.unequip('hand').then(() => 'unexpected success', e => e.code);
+  const first = attempt();
+  await vi.advanceTimersByTimeAsync(50);
+  r.full(0, 46, bag);
+  await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+  expect(await first).toBe('inventory-click-sync');
+  expect(r.clicks()).toHaveLength(1);
+  const second = attempt();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(r.clicks()).toHaveLength(1);
+  expect(await second).toBe('inventory-click-sync');
+  r.full(0, 46, r.bag());
+  const allowed = r.bot.unequip('hand');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(r.clicks()).toHaveLength(2);
+  r.full(0, 46, { ...r.bag(), 9: r.raw('shield'), 36: null });
+  await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+  await allowed;
+  expect(r.bot.heldItem).toBeFalsy();
+  expect(r.bot.inventory.slots[9]?.name).toBe('shield');
+});
 
 it.each(['1.21.1', '1.21.11'])('stows a shield atomically before equipping the boat, %s', async version => {
   vi.useFakeTimers();

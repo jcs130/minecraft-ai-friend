@@ -1,6 +1,7 @@
 import { currentEyeHeight, interactionBlockVisible, observationTransparent, observationView, observedBlock } from './perception-sight.ts';
 import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { CHEST_BLOCKS } from './chests.ts';
+import { selectNeutralInteractionHand } from './hand-interaction.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
 /**
@@ -2127,6 +2128,13 @@ export async function skillTrade(
     throw new SkillBlocked(`${zhEntity(call.target)} entityId=${entity.id} 当前被遮挡；重新观察后再交易`);
   }
 
+  if (selectNeutralInteractionHand(bot)) {
+    checkAbort(ctx);
+    const live = bot.entities[entity.id];
+    if (!live || live.isValid === false || live !== entity ||
+        live.position.distanceTo(bot.entity.position) > 4.5 || !canSeeEntity(bot, live))
+      throw new SkillBlocked('切换主手后商人已变化或不可见，未发送交互');
+  }
   const before = invSnapshot(bot);
   const registry = bot.registry as unknown as { entitiesByName?: Record<string, { id: number } | undefined> };
   const villagerId = registry.entitiesByName?.villager?.id;
