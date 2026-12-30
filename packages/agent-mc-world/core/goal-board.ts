@@ -1,3 +1,4 @@
+import { boatRequirement, validBoatReturn } from './goal-boat-return.ts';
 import { legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
@@ -1301,8 +1302,19 @@ export function applyGoal(
     const passage=trip && target && trip.dimension===world && validPassage(target,trip)
       && trip.startedAt>=Math.max(hit.at,hit.revisionStartedAt??0,hit.recoveredAt??0,hit.resumedAt??0)
       && trip.arrivedAt<=stamp.at ? trip : undefined;
+    const linkProof = passage ? {...proof,passage} : proof;
+    let boatReturn;
+    if (step?.state === 'pending' && boatRequirement(step) && world && ctx?.dimension === world) {
+      const sample = ctx.boatReturn?.();
+      let since = Math.max(hit.at, hit.revisionStartedAt??0, hit.recoveredAt??0, hit.resumedAt??0);
+      for (const prior of hit.plan.steps) {
+        const r = prior.evidence && 'boatReturn' in prior.evidence && prior.evidence.boatReturn;
+        if (r) since = Math.max(since, r.pickedAt+1);
+      }
+      if (sample?.dimension === world && validBoatReturn(step,sample,since,stamp.at)) boatReturn = sample;
+    }
     const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, judgment, stamp.at,
-      passage ? {...proof,passage} : proof);
+      boatReturn ? {...linkProof,boatReturn} : linkProof);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const support = footingCorrection(hit,world,ctx);
@@ -1358,6 +1370,8 @@ export function applyGoal(
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
       if (step.evidence.acquisition && step.evidence.acquisition.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的物资回执来自其他世界。';
+      if (step.evidence.boatReturn && step.evidence.boatReturn.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的收船回执不属于当前世界。';
       if (step.evidence.passage && step.evidence.passage.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的实走回执不属于当前世界。';
       if (step.evidence.production && step.evidence.production.dimension!==world)

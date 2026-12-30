@@ -1,3 +1,4 @@
+import { lastBoatReturn } from './goal-boat-return.ts';
 import { installHealthSources, healthSources } from './health-sources.ts';
 import { installEntityNativeState } from './entity-native-state.ts';
 import { configureNpcThreatPolicy, suppressSpeciesThreat, botMaxHealth, effectiveFleeHealth } from './entity-threat.ts';
@@ -10924,6 +10925,7 @@ export class MinecraftWorld implements World {
       world: this.checkWorld(bot),
       inventoryInFlight: this.executor?.inventoryInFlight?.(),
       visibleCell: (x,y,z) => observedBlock(bot, {x,y,z}),
+      boatReturn: () => lastBoatReturn(bot),
       productionReports: () => this.taskReadouts.values(),
       mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
         && !this.combat?.active && !this.reflexes?.environmentOwnerKind,

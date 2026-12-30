@@ -4,6 +4,7 @@
  *
  * 右键的结果一律回读世界或背包再报,不按客户端预测说话。
  */
+import { beginBoatLeg, supersedeBoatReturn } from './goal-boat-return.ts';
 import { Vec3 } from 'vec3';
 import { bedsWorkHere, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { trackBoatDeltaBase } from './boat-delta.ts';
@@ -2015,6 +2016,7 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   }
   if (!samePlayerWorld()) throw new SkillBlocked('放船期间角色或世界已改变，无法确认原落点。先核对，不要重复投放。');
   const after = invCount(bot, (n) => n === held);
+  if (after < before) supersedeBoatReturn(bot);
   if (after >= before) {
     if (automaticCell || selectedView) noteBoatMiss(bot, (automaticCell ?? selectedView)!);
     const pos = bot.entity?.position;
@@ -2363,6 +2365,7 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
       }
       // Record the live hull once. Recovery retires the berth upon removal,
       // independently of whether the corresponding item ever enters inventory.
+      supersedeBoatReturn(bot, v);
       recordParkedBoat(bot, v);
     }
     if (isPlainBoatEntityName(v.name)) {
@@ -3163,6 +3166,7 @@ export async function rideDrive(
   const pos = vehicle.position.clone();
   const observed = vehicle.position.clone();
   const start = { x: pos.x, z: pos.z };
+  const finishLeg = isBoatVehicle ? beginBoatLeg(bot, vehicle) : undefined;
   const initialSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
   // A normal waypoint has a generous pass radius. For the specific water
   // approach next to a low bank the same radius can stop *before* docking.
@@ -3325,7 +3329,9 @@ export async function rideDrive(
             : '';
           if (low && feet && boatId !== undefined && isPlainBoatEntityName(vname)) {
             noteBoatDock(bot, vehicle, feet);
-            dockLead = `原船 #${boatId} 靠岸，候选 ${cellText(feet)}。离船用 {"skill":"ride","off":true}，本人放置且站稳会顺手回收。`;
+            dockLead = `原船 #${boatId} 靠岸，候选 ${cellText(feet)}。离船用 {"skill":"ride","off":true}。`;
+            dockLead += verifiedBoatDock(bot, vehicle)
+              ? '本人放置，站稳后会尝试收船，以入包为准。' : '未核实自动收船条件，下船先留泊位，不计回收。';
             if (bot.registry.itemsByName?.[vname]) {
               const params = { dimension: worldDimensionOf(bot), item: vname, entityId: boatId,
                 waypoints: [], shore: [feet.x, feet.y, feet.z], recoverAtEnd: true };
@@ -3378,7 +3384,9 @@ export async function rideDrive(
     if (requireNativeArrival) bot.removeListener('entityMoved', onMove);
   }
   const confirmedPos = requireNativeArrival ? observed : pos;
-  const ridden = Math.round(Math.hypot(confirmedPos.x - start.x, confirmedPos.z - start.z));
+  const travelled = Math.hypot(confirmedPos.x - start.x, confirmedPos.z - start.z);
+  finishLeg?.(travelled, vehicleOf(bot));
+  const ridden = Math.round(travelled);
   const secs = Math.round((Date.now() - startedAt) / 1000);
   const where = cellText(cellOfVec(confirmedPos));
   const remaining = Math.hypot(to.x + 0.5 - confirmedPos.x, to.z + 0.5 - confirmedPos.z);

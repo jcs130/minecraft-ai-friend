@@ -1,3 +1,5 @@
+import { observeBoatReturn } from './goal-boat-return.ts';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { dryLanding, goals, gotoGoalOnce, walkOnlyPath, Wedged } from './travel.ts';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
@@ -301,6 +303,7 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
     throw new SkillBlocked('准备工具时已失去原船，未确认回收；重新观察，不替换目标。');
   }
   const before = counts();
+  const wasReady = inventoryReadConfirmed(bot);
   const dryBank = bot.entity.position.clone();
   const newDrops = new Map<Boat, Vec3>();
   let lastBoatPos = boat.position.clone();
@@ -398,7 +401,9 @@ export async function recoverBoat(bot: Bot, entityId: number, ctx: SkillContext,
       checkBody();
     }
     checkBody();
-    const gained = counts() - before;
+    const after = counts();
+    const gained = after - before;
+    observeBoatReturn(bot, boat, before, wasReady && inventoryReadConfirmed(bot) ? after : before);
     const dropHint = drop?.isValid && bot.entities[drop.id] === drop
       ? `对应物品最后见于 (${drop.position.floored().toArray().join(', ')})。`
       : '';

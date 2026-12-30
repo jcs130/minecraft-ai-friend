@@ -4,6 +4,7 @@ import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, recordPa
 import { boatRecoveryHold } from '../core/boat-recovery.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { skillRide } from '../core/skills-interact.ts';
+import { lastBoatReturn } from '../core/goal-boat-return.ts';
 import { methodHarness } from './method-harness.ts';
 
 afterEach(() => vi.useRealTimers());
@@ -53,6 +54,8 @@ it.each(['gone', 'invalid', 'replaced', 'credited', 'kept', 'unsafe'] as const)(
       { aborted: () => false } as never);
     await vi.advanceTimersByTimeAsync(5_000);
     const receipt = await result;
+    expect(lastBoatReturn(b)).toEqual(mode === 'credited'
+      ? expect.objectContaining({entityId:9,boat:'birch_boat',before:0,after:1}) : undefined);
     const intact = mode === 'kept' || mode === 'unsafe';
     expect(b.attack).toHaveBeenCalledTimes(intact ? 0 : 1);
     if (intact) {
