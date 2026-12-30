@@ -3,7 +3,7 @@ import type { ToolDef, ToolOutcome } from './support/host-contract.ts';
 import { GODVIEW_COMPACT_SCHEMA, godViewArgumentError, normalizeGodViewInput, type GodViewOptions } from './visual-godview.ts';
 
 
-export type AnalysisKind = 'view' | 'blueprint' | 'battle' | 'diagnose' | 'script';
+export type AnalysisKind = 'planning' | 'view' | 'blueprint' | 'battle' | 'diagnose' | 'script';
 
 export const SCENE_REVIEW_PNG_LIMIT = 1024 * 1024;
 export const GODVIEW_REVIEW_PNG_LIMIT = 3 * 1024 * 1024;
@@ -125,8 +125,8 @@ export class MinecraftAnalysisJobs {
     return [...this.active.values()].some(item => item.work.kind === kind);
   }
 
-  hasAnyActive(): boolean {
-    return this.active.size > 0;
+  hasAnyActive(except?: AnalysisKind): boolean {
+    return [...this.active.values()].some(item => item.work.kind !== except);
   }
 
   submit(work: MinecraftAnalysisWork): { receipt: MinecraftAnalysisReceipt; reused: boolean } | { error: string; code: 'execution-context-changed' | 'analysis-busy' } {

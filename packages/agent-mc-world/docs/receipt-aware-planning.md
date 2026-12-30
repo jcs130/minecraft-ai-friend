@@ -1,0 +1,33 @@
+# Receipt-aware decisions
+
+The acting model stays in the host. A host can opt into the following independent capabilities through `agent-mc-world/client`. They share the current connection and never open another game session.
+
+## Orders and delivery
+
+Pass a trusted `receiptFrame: { session, through }` in the SDK call options of a foreground `mc_do`. Use a stable host session and the Unix millisecond timestamp of the newest event for this world visible **in this decision input**. Use zero for a known empty input and omit the option if the host cannot provide a watermark. Never take it from model arguments, the time of dispatch, or the live event tail.
+
+The executor owns active/queued duplicates. Once an order ends, a second decision made before that result can reach dispatch after the queue has drained. The engine compares ordered, parsed steps, queue mode and connection, realm, account, world and session. It returns `queue.terminal-in-transit` with the original id and phase for up to 12 seconds. This has no dispatch or new terminal. It does not prove goal completion. Freshly delivered outcomes, different orders, emergencies, direct human control and dry runs are outside this window. Keep `requestId` unique even on repeated calls.
+
+## Bounded asynchronous review
+
+```ts
+import { createMinecraftPlanner } from 'agent-mc-world/client';
+
+const planning = createMinecraftPlanner({
+  url: responsesEndpoint, apiKey: hostCredential,
+  model: planningModel, reasoningEffort: 'low',
+  maxPerHour: 8, maxPerDay: 48,
+  onUsage: (usage, { model }) => meter(model, usage),
+});
+// Set client option planning on the existing client before connecting.
+```
+
+Alternatively supply your own `MinecraftPlanningPort`. It receives a recent local position, a bounded active goal summary, up to three blocked observations, up to 16 confirmed item counts and an abort signal. Stock can be incomplete. A data-sharing policy must allow these fields, including free-form goal and failure text, before enabling remote review. With no port the engine does not initiate this analysis.
+
+The engine considers active complex goals, repeated local obstacles and failed attempts to verify the active goal. Pending verification waits on the original task. Opening a merchant window for inspection does not resolve a blocked trade, and repeated inspections alone do not start planning. It allows at most one planning job, spaces requests by at least a minute, and deduplicates the same issue for five minutes. The Responses helper counts actual attempts, including rejected requests, in rolling one-hour and 24-hour windows per planner instance. Share the instance to share budgets. An explicitly configured alternate on the same endpoint is eligible only after HTTP 429, 502, 503 or 504. No replay on cancellation, credentials errors, ambiguous delivery or invalid output. A quota error cools down the model for one hour.
+
+The event `minecraft.analysis` carries read-only advice, marked unexecuted and unverified. The host decides whether to adopt it. The engine discards superseded advice and never queues a step, updates a goal, or grants permission based on a suggestion. Failures leave local play available.
+
+## Text projection
+
+`ObservationDisclosure.decisionText` can reduce the foreground readout after the actual read. Keep the original data and journal. An unchanged single-skill manual is shortened for 60 seconds. Use `mc_help({skills:[name]})` for a complete reread. Only recognized inventory and matched query formats can be compacted. Keep the scope prefix supplied by the host. Unknown formats, failures and paginated replies pass through.

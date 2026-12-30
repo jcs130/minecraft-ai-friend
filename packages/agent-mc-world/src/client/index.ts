@@ -16,6 +16,11 @@ export { MinecraftTaskWorker, MINECRAFT_TASK_AGENT_TOOL, createMinecraftTaskAgen
   type MinecraftTaskActiveSummary, type MinecraftTaskTicketSummary, type MinecraftTaskSnapshot, type MinecraftTaskEvent } from './task-worker.ts';
 export { createMinecraftTaskVerifier } from './task-verifier.ts';
 export { createResponsesTaskDecider, type MinecraftTaskResponsesOptions } from './task-model.ts';
+export type { MinecraftPlanningRequest, MinecraftPlanAdvice, MinecraftPlanningPort } from '../contracts/planning.ts';
+export { MinecraftPlanningSupport, complexMinecraftGoal, renderPlanAdvice, type PlanningEvidence } from '../../core/planning-support.ts';
+export { TaskReceiptWindow, type ReceiptFrame } from '../../core/task-receipt-window.ts';
+export { DecisionReadoutWindow } from './decision-readout.ts';
+export { createMinecraftPlanner, type MinecraftPlannerOptions } from './planning-model.ts';
 export { createMinecraftSceneModel, type MinecraftSceneModelOptions } from './scene-model.ts';
 export { MINECRAFT_CHOICE_DECL } from './choice.ts';
 export { createMinecraftChatModel, type MinecraftChatModelOptions } from './game-chat-model.ts';

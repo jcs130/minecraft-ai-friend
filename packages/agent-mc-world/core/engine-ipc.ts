@@ -15,7 +15,7 @@ export interface EngineInit {
   detachedStorageOpeners?: import('./world.ts').MinecraftWorldOptions['detachedStorageOpeners'];
   timezone: string;
   botName: string;
-  hostCapabilities?: { sceneReview: boolean; blueprintDesign: boolean; chatDraft: boolean; chatClassification?: boolean };
+  hostCapabilities?: { sceneReview: boolean; planning?: boolean; blueprintDesign: boolean; chatDraft: boolean; chatClassification?: boolean };
   /** 账本目录 data/;null = 只在内存 */
   dataDir: string | null;
   extension?: Omit<NonNullable<import('./world.ts').MinecraftWorldOptions['extension']>, 'tools'> & {
@@ -32,6 +32,7 @@ export type EngineRequest =
       kind: 'tool'; name: string; args: Record<string, unknown>; role: string;
       callId: string | null; round: number | null; turnId?: string;
       attribution?: import('./operation-experience.ts').OperationAttribution;
+      receiptFrame?: import('./task-receipt-window.ts').ReceiptFrame;
       /** Parent resolves only the explicitly selected procedure graph. */
       selectedBlobs?: Array<{ handle: string; b64: string; mime: string }>;
     }
@@ -112,6 +113,7 @@ export type HostRequest =
     }
   | { kind: 'drain' }
   | { kind: 'scene-review'; review: import('../src/contracts/host.ts').MinecraftSceneReview }
+  | { kind: 'planning'; request: import('../src/contracts/planning.ts').MinecraftPlanningRequest }
   | { kind: 'blueprint-design'; request: import('../src/contracts/host.ts').BlueprintDesignRequest }
   | { kind: 'chat-classification'; input: import('./chat-classifier.ts').ChatClassifierInput }
   | { kind: 'chat-draft'; input: import('../src/contracts/host.ts').MinecraftChatDraftInput }

@@ -77,6 +77,9 @@ recipient acknowledgment or completion of an action described in the message.
 
 Published npm preview at preparation time: **0.5.7-rc.99** on **next**. The rc.115 candidate is not an npm publication; verify final release receipts before changing a production pin. Java **1.21.1** remains primary; supported protocols remain selectable and the host owns its model, personality, decisions and personal memory.
 
+Hosts can supply a [receipt watermark and optional planning port](docs/receipt-aware-planning.md)
+to reuse in-flight results and request bounded advice after real obstacles.
+
 Development candidate **0.5.7-rc.99** includes independent, explicitly declared
 [read-only server queries](docs/server-query-lifecycle.md) that do not wait behind
 navigation. Queued command reply tracking begins at the actual transport call,

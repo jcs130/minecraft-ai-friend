@@ -64,6 +64,8 @@ export interface MinecraftClientOptions {
   modelFacts?: ModelFacts;
   reviewScene?: WorldHost['reviewMinecraftScene'];
   cognition?: WorldHost['designMinecraftBlueprint'];
+  /** Explicit host-provided advisory port. No model calls by default. */
+  planning?: WorldHost['planMinecraft'];
   draftChat?: WorldHost['draftMinecraftChat'];
   decisions?: WorldHost['decisions'];
   /** Opt out when the configured decision endpoint must not receive recalled text. */
@@ -220,6 +222,7 @@ export class MinecraftAgentClient {
       modelFacts: options.modelFacts ?? { model: () => '', accepts: () => false, contextWindow: () => undefined },
       reviewMinecraftScene: options.reviewScene,
       designMinecraftBlueprint: options.cognition,
+      planMinecraft: options.planning,
       draftMinecraftChat: options.draftChat,
       decisions: options.decisions,
       recallGameLessons: options.decisionHistoricalContext === false ? undefined : query => this.learning.recall(query),
@@ -410,7 +413,7 @@ export class MinecraftAgentClient {
     const exposed=gate ? all.filter(tool => gate.expose(tool.name)) : all;
     if (!this.handoff) return exposed;
     return exposed.map(tool=>({...tool,handler:(args:Record<string,unknown>,ctx:import('./contracts.ts').ToolCallContext)=>
-      this.call(tool.name,args,{requestId:ctx.callId,signal:ctx.signal,turnId:ctx.turnId,attribution:ctx.attribution})}));
+      this.call(tool.name,args,{requestId:ctx.callId,signal:ctx.signal,turnId:ctx.turnId,attribution:ctx.attribution,receiptFrame:ctx.receiptFrame})}));
   }
 
   private allTools(): ToolDef[] {
@@ -818,7 +821,7 @@ export class MinecraftAgentClient {
   async call(name: string, args: Record<string, unknown>, options: string | CallOptions = {}, legacySignal?: AbortSignal): Promise<ToolOutcome> {
     const mapped=resolveMineflayerCall(name,args,this.toolPrefix);
     if(mapped){name=mapped.name;args=mapped.args;}
-    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner, callerRole, workerCall } = typeof options === 'string' ? { requestId: options } : options;
+    const { requestId: callId = randomUUID(), turnId, signal = legacySignal, attribution, taskOwner, callerRole, workerCall, receiptFrame } = typeof options === 'string' ? { requestId: options } : options;
     const ownedTaskCall = taskOwner !== undefined && taskOwner === this.taskBodyOwner;
     const isTaskManaged = ownedTaskCall || workerCall === true;
     const environmentalPolicy = name === `${this.toolPrefix}_policy` && Object.keys(args).every(isEnvironmentReflexPolicy);
@@ -924,7 +927,7 @@ export class MinecraftAgentClient {
               return { text: JSON.stringify(textData), ...(textData !== value ? { meta: { knowledge: value } } : {}) };
             })
           : offlineMemory && this.options.cfg.provider !== 'java-client' ? this.callOfflineMemory(args, combined) : tool.handler(args, {
-          role: callerRole ?? this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution,
+          role: callerRole ?? this.options.agentName ?? 'agent', log: this.options.log, callId, signal: combined, attribution, ...(receiptFrame ? {receiptFrame} : {}),
           ...(turn ? { turnId: turn.id, round: turn.round } : {}), queueExternalEvents: events => queued.push(...events) }), combined);
       } finally {
         if (isTaskManaged) this.activeWorkerDispatchCount = Math.max(0, this.activeWorkerDispatchCount - 1);
