@@ -111,7 +111,7 @@ export function installDamageEvidence(bot: Bot): void {
   });
   // This listener runs before the native plugin emits entityHurt for the same packet.
   const onDamageEvent = (packet: DamagePacket) => {
-    if (packet.entityId !== bot.entity?.id) return;
+    if (typeof packet.entityId !== 'number' || packet.entityId !== bot.entity?.id) return;
     const nativeId = (id: number) => Number.isSafeInteger(id) && id >= 0 ? id : null;
     const causeId = packet.nativeDecodedIds ? nativeId(packet.sourceCauseId) : decodedId(packet.sourceCauseId);
     const directId = packet.nativeDecodedIds ? nativeId(packet.sourceDirectId) : decodedId(packet.sourceDirectId);
@@ -150,7 +150,7 @@ export function installDamageEvidence(bot: Bot): void {
   if (typeof bot._client?.prependListener === 'function') bot._client.prependListener('damage_event', onDamageEvent);
   else bot._client?.on?.('damage_event', onDamageEvent);
   bot.on('entityHurt', ((entity: { id: number } | undefined, source?: HurtSource) => {
-    if (entity?.id !== bot.entity?.id || Date.now() - state.lastRawAt <= LEGACY_PAIR_MS) return;
+    if (typeof entity?.id !== 'number' || entity.id !== bot.entity?.id || Date.now() - state.lastRawAt <= LEGACY_PAIR_MS) return;
     state.legacy.push({ source });
     if (state.legacyTimer) return;
     const life = state.life;
