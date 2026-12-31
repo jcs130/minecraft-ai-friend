@@ -811,6 +811,43 @@ export function footprintScene(bot: Bot, center: Cell, material: string, fp: Foo
   ];
 }
 
+/** Bounded, read-only alternatives to a standing light. Points are
+ * destination cells, not their support. A visible face is not a permit. */
+export function standingLightCandidates(
+  bot: Bot, target: Cell, material: string,
+  allow?: (cell: Cell, material: string) => boolean,
+): Cell[] {
+  const item = material.replace(/^minecraft:/u, '');
+  const at = bot.entity?.position;
+  if (!at || ![at.x,at.y,at.z].every(Number.isFinite) || ![target.x,target.y,target.z].every(Number.isSafeInteger)
+    || !['torch','soul_torch','copper_torch'].includes(item)
+    || Math.hypot(at.x-target.x-.5, at.y-target.y, at.z-target.z-.5)>7) return [];
+  const nearby: {cell: Cell; distance: number}[] = [];
+  // Start with same-height neighbours. Limit narrow-phase ray tests
+  // even in an obstructed room or across a column boundary.
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+    const x = target.x+dx, z = target.z+dz;
+    for (const y of [target.y, target.y+1, target.y-1]) {
+      if (!dx && !dz && y===target.y) continue; // A ground anchor can be one below the actual air cell.
+      const cell = {x,y,z}, distance = Math.hypot(x+.5-at.x, y-at.y, z+.5-at.z);
+      if (distance>PLACE_REACH || hitboxBlocks(bot,cell)) continue;
+      const slot = blockAtCell(bot,cell);
+      if (!slot || !AIR_NAMES.has(slot.name)) continue;
+      const support = usableReferenceForMaterial(bot,cell,'up',item);
+      if (!support || isGroundedFacilityBlock(support.name) || support.name.endsWith('_fence')
+          || support.name.endsWith('_wall') || support.name.endsWith('_gate') || support.name.endsWith('_door')) continue;
+      nearby.push({cell,distance:distance+Math.abs(y-target.y)});
+    }
+  }
+  const result:Cell[] = [];
+  for (const {cell} of nearby.sort((a,b)=>a.distance-b.distance).slice(0,12)) {
+    if (!usableVisibleReference(bot,cell,'up',PLACE_REACH,item) || allow && !allow(cell,item)) continue;
+    result.push(cell);
+    if (result.length===2) break;
+  }
+  return result;
+}
+
 /**
  * 指定单格已被占时，报告附近实测为空、脚下有支撑的候选格。
  * 这是几何读数，不声称服务端保护许可或放置动作一定成功。

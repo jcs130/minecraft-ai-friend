@@ -282,3 +282,19 @@ it.each(['blocked','cancelled','changed','clear'])('meal preflight respects %s s
   expect(look).toHaveBeenCalledTimes(['cancelled','changed'].includes(scenario)?1:0);
   expect(r.packets.filter(p=>p.name==='use_item')).toHaveLength(scenario==='clear'?1:0);
 });
+
+it('can turn away from a wall of chests to eat once without moving or clicking the container',async()=>{
+  vi.useFakeTimers();
+  const r=foodServer(),position=new Vec3(0,70,0);
+  Object.assign(r.bot.entity,{position,yaw:0,pitch:0});
+  const look=vi.fn(async(yaw:number,pitch:number)=>{Object.assign(r.bot.entity,{pitch,yaw});});
+  Object.assign(r.bot,{look,world:{raycast:(_:Vec3,dir:Vec3)=>Math.abs(dir.x)<0.5?{name:'chest'}:null}});
+  r.use(()=>setTimeout(()=>{r.lose(37,1);r.health(7);r.finish();},1600));
+  const result=skillEat(r.bot,'cooked_cod',()=>{}).catch(e=>e);
+  await vi.runAllTimersAsync();
+  expect(String(await result)).toContain('饥饿 2 → 7');
+  expect(r.bot.entity.position).toEqual(position);
+  expect(look).toHaveBeenCalledTimes(1);
+  expect(look.mock.calls[0][0]).not.toBe(0);
+  expect(r.packets.filter(p=>p.name==='use_item')).toHaveLength(1);
+});

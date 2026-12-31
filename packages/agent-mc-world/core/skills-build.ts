@@ -23,7 +23,7 @@ import {
   Upkeep, buildSpots, ensureHolding, footprintOf, footprintScene, gotoPlaceable, hitboxBlocks,
   isGroundedFacilityBlock, isGroundedStationSupport, jumpPlaceBelow, matchPlacedMaterialName,
   materialCollides, occupantOf, occupantText, occupiedByMe, permitPlacement, placeIntoCell,
-  placeReferenceFace, scaffoldNames, siteAtCellAnywhere, stationNotes, singlePlaceScene,
+  placeReferenceFace, scaffoldNames, siteAtCellAnywhere, stationNotes, singlePlaceScene, standingLightCandidates,
   placementReadback, stepOffCell, usableReference, usableReferenceForMaterial, usableVisibleReference, type BuildSpot,
 } from './placement.ts';
 import { blocksPlannedEntry } from './blueprint-entry.ts';
@@ -407,6 +407,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   // Decide per expanded cell before clearance, scaffold promotion or pathfinding.
   const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
   const guard = call.temporary ? undefined : context?.guard;
+  // Extra notes do not reach every host. Put a short, actionable alternative
+  // in the primary receipt, without retargeting the admitted action or a plan.
+  const lightHint = () => {
+    if (!one || options || faceGiven || call.state || call.temporary || guard || call.dryRun || !stillInScope()) return '';
+    try {
+      const candidates = standingLightCandidates(bot, cells[0], call.material, ctx.allowPlacementHint);
+      return candidates.length ? '。另有可见落灯空格 '+candidates.map(cellText).join('、')+'，权限另核' : '';
+    } catch { return ''; } // An unavailable hint must never change the receipt.
+  };
   // Finished projects no longer have an active material guard. Their
   // scoped openings still need clearance when adding unrelated masonry.
   const desk = !options && !call.temporary && !/_(?:door|fence_gate)$/.test(call.material)
@@ -543,7 +552,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       report('already_matched', 0);
       if (first.prior) return `${label}复查${progressNote(0)}${projectNote()}`;
       if (skipped.size) return `符合设计的 ${first.already} 格已有${label}，本次新增 0 格${projectNote()}`;
-      return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}`;
+      return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}${lightHint()}`;
     }
     const bits = [`${first.already} 格已经是${label}`, `${first.occupied} 格被别的方块占着`];
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
@@ -558,8 +567,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     // 标出回读时刻，便于区分稍后核验得到的新读数。
     report('blocked', 0);
     throw new SkillBlocked(
-      `${first.prior ? `本段未放置${progressNote(0)}` : '一块都没放上'}:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}`,
-      one && first.occupied > 0
+      `${first.prior ? `本段未放置${progressNote(0)}` : '一块都没放上'}:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}${lightHint()}`,
+      one && first.occupied > 0 && !/^(?:minecraft:)?(?:torch|soul_torch|copper_torch)$/u.test(call.material)
         ? [...blockers, ...singlePlaceScene(bot, cells[0], call.material)] : blockers,
     );
   }

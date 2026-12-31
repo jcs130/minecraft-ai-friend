@@ -1,3 +1,4 @@
+import { standingLightCandidates } from '../core/placement.ts';
 import { EventEmitter } from 'node:events';
 import { blueprintCheckText } from '../core/check.ts';
 import { createRequire } from 'node:module';
@@ -381,4 +382,70 @@ it('distinguishes a partial view from a full site measurement without inferring 
   const full = blueprintCheckText(site,site.key,{...world,cell:()=>({state:'cobblestone',solid:true})});
   expect(full.verdict).toBe('ok');
   expect(full.text).toContain('117/117');
+});
+
+function lampSite(){
+  const r=rig();
+  const {bot}=r;
+  const map=new Map<string,string>();
+  bot.entity.position=new Vec3(0.5,65,0.5);
+  const set=(x:number,y:number,z:number,name:string)=>map.set([x,y,z].join(','),name);
+  set(1,65,0,'white_bed');
+  set(1,64,1,'dirt');
+  set(1,64,-1,'farmland');
+  set(0,64,0,'stone');
+  set(2,64,0,'chest');
+  set(1,64,2,'crafting_table');
+  set(0,64,2,'stone');
+  set(0,65,2,'torch');
+  const read=vi.fn((position:Vec3)=>{
+    const name=map.get([position.x,position.y,position.z].join(','))??'air';
+    const solid=name!=='air'&&name!=='torch';
+    return {name,position,boundingBox:solid?'block':'empty',shapes:solid?[[0,0,0,1,1,1]]:[],getProperties:()=>({})};
+  });
+  Object.assign(bot,{blockAt:read});
+  return {...r,set,read};
+}
+it('names an empty visible standing torch site in the short blocker without placing or changing the design',async()=>{
+  const {bot,ctx,record,read}=lampSite();
+  const task={skill:'build' as const,material:'torch',anchors:[[1,65,0] as PositionXYZ]};
+  const error=await skillBuild(bot,task,ctx).catch(e=>e);
+  expect(error.message).toContain('(1, 65, 1)');
+  expect(error.message).toContain('权限');
+  expect(error.message).not.toContain('(0, 65, 0)');
+  expect(error.message).not.toContain('(1, 65, -1)');
+  expect(error.message).not.toContain('(2, 65, 0)');
+  expect(error.message).not.toContain('(1, 65, 2)');
+  expect(error.message).not.toContain('(0, 65, 2)');
+  expect(read.mock.calls.length).toBeLessThan(400);
+  expect(task.anchors).toEqual([[1,65,0]]);
+  expect(bot.placeBlock).not.toHaveBeenCalled();
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({effect:'blocked',placedCells:0}));
+});
+it('omits screened, denied, unloaded and out-of-range alternatives for a light',()=>{
+  const {bot,set}=lampSite();
+  const at={x:1,y:65,z:0};
+  expect(standingLightCandidates(bot,at,'torch')).toEqual([{x:1,y:65,z:1}]);
+  expect(standingLightCandidates(bot,at,'torch',()=>false)).toEqual([]);
+  expect(standingLightCandidates(bot,at,'redstone_torch')).toEqual([]);
+  expect(standingLightCandidates(bot,at,'chest')).toEqual([]);
+  bot.entity.position=new Vec3(1.5,65,5.5);
+  set(1,65,3,'stone');set(1,66,3,'stone');set(1,67,3,'stone');
+  expect(standingLightCandidates(bot,at,'torch')).not.toContainEqual({x:1,y:65,z:1});
+  bot.entity.position=new Vec3(1.5,65,8);
+  expect(standingLightCandidates(bot,at,'torch')).toEqual([]);
+  Object.assign(bot,{blockAt:()=>null});
+  bot.entity.position=new Vec3(0.5,65,0.5);
+  expect(standingLightCandidates(bot,at,'torch')).toEqual([]);
+});
+it('keeps no-op counts factual and never redirects a fixed design or a gated spot',async()=>{
+  const {bot,ctx,set}=lampSite();
+  set(1,65,0,'torch');
+  const task={skill:'build' as const,material:'torch',anchors:[[1,65,0] as PositionXYZ]};
+  const msg=await skillBuild(bot,task,ctx);
+  expect(msg).toContain('新增 0 格');
+  expect(msg).toContain('(1, 65, 1)');
+  expect(await skillBuild(bot,task,{...ctx,allowPlacementHint:()=>false})).not.toContain('(1, 65, 1)');
+  expect(await skillBuild(bot,task,ctx,undefined,{inBlueprint:true})).not.toContain('(1, 65, 1)');
+  expect(bot.placeBlock).not.toHaveBeenCalled();
 });

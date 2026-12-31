@@ -4288,6 +4288,7 @@ export class MinecraftWorld implements World {
           [{ skill: 'goto', at: [target.x, target.y, target.z] }], shore)?.message ?? null;
       },
       protectedRegion: (cell) => this.protectedRegionAt(cell),
+      allowPlacementHint: (cell,item) => this.extensionPlacementHintAllowed(cell,item),
       probeTarget: (target, options) => this.bridge?.probeTarget(target, options) ?? null,
       digBackoffSince: (ts) => this.bridge?.digBackoffSince(ts) ?? [],
       // 战斗会话在场时队列闸住:受理照收,腾出手(resume)再跑
@@ -16839,6 +16840,9 @@ export class MinecraftWorld implements World {
     if (this.bridge?.bot && this.protectedRegions.note(text, this.currentDimension()))
       this.diag?.write({ lane: 'event', event: 'protected-region-noted', msg: '记下服务端声明的方块保护区', data: { regions: this.protectedRegions.size } });
   }
+
+  /** Read-only narrowing of visible suggestions, never an authorization to build. */
+  protected extensionPlacementHintAllowed(_cell:{x:number;y:number;z:number},_material:string): boolean { return true; }
 
   private protectedRegionAt(cell: { x: number; y: number; z: number }, dimension = this.currentDimension()): string | null {
     const region = this.protectedRegions.covers(dimension, cell);

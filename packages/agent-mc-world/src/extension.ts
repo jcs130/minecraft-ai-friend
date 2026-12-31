@@ -109,6 +109,7 @@ export type { PlayerObservation } from '../core/player-observation.ts';
 export type { Bot as MinecraftBot } from 'mineflayer';
 export type { DetectionEvidence } from '../core/perception-tools.ts';
 export { observedEntity } from '../core/perception-sight.ts';
+export { standingLightCandidates } from '../core/placement.ts';
 export { signTextSnapshot, observedSignText, type SignTextSnapshot } from '../core/sign-read.ts';
 export { OPTIONS_TOOL, minecraftOptionsFromSnapshot, extendMinecraftOptions, relevantMinecraftOptionIntents,
   renderMinecraftOptionIndex, renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
