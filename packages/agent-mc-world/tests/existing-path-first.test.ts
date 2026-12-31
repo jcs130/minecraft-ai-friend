@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { SkillCall } from '../core/skills.ts';
+import { parseSteps, SKILL_STEP_SCHEMA, type SkillCall } from '../core/skills.ts';
 import { SkillBlocked, type RouteProbe } from '../core/skill-context.ts';
 import type { TaskReport } from '../core/executor.ts';
 import { goals, gotoGoal, preferExistingRoute, walkOnlyPath } from '../core/travel.ts';
@@ -307,4 +307,67 @@ it.each(['strict', 'no-permission', 'partial', 'timeout'] as const)('preserves t
     expect(r.reports[0].kind).toBe('blocked');
     expect(r.calls).toHaveLength(0);
   } finally { r.close(); }
+});
+
+it('keeps arrival radii opt-in, three-dimensional and distinct from exact positioning', () => {
+  const at = [8,64,1], step = { skill:'goto', at, within:5, walkOnly:true };
+  expect(parseSteps([step])).toMatchObject({steps:[step]});
+  expect(parseSteps([{ ...step, within:1 }])).toEqual(parseSteps([{ skill:'goto', at, walkOnly:true }]));
+  expect((SKILL_STEP_SCHEMA.properties as any).within).toMatchObject({minimum:.6,maximum:16});
+  for (const extra of [{exact:true},{at:[8,1]}, ...[null,0,-1,5.5,17,'4',true].map(within=>({within}))]) {
+    expect(parseSteps([{...step,...extra}])).toHaveProperty('error');
+  }
+});
+
+it('uses the same radius for planning, movement and receipt without claiming an interaction',async()=>{
+  const r=rig();
+  // A wall prevents standing on the centre or one of its neighbours.
+  r.run(async () => { r.bot.entity.position.set(4.5,64,0.5); });
+  const action:SkillCall={skill:'goto',at:[8,64,1],walkOnly:true,within:5};
+  r.exec.submitDetailed([action]);await finish(r);
+  expect(r.sample.mock.calls[0][1]).toMatchObject({rangeSq:25});
+  expect(r.calls).toHaveLength(1);
+  expect(r.calls[0]).toMatchObject({dig:false,scaffold:[],goal:{rangeSq:25}});
+  expect(r.reports[0]).toMatchObject({kind:'done',text:expect.stringContaining('5 格范围')});
+  expect(r.reports[0].text).toContain('交互和交付另看回执');
+});
+
+it('reuses physical reach without scheduling movement and keeps vertical distance and exact cells distinct',async()=>{
+  const r=rig();
+  r.bot.entity.position.set(-3.51,64,-.54);
+  const near:SkillCall={skill:'goto',at:[-8,64,0],within:5};
+  const noMove=r.exec.submitDetailed([near]);
+  expect(noMove.receipt).toContain('5 格范围');
+  expect(r.reports).toHaveLength(0);expect(r.calls).toHaveLength(0);
+  expect(r.exec.submitDetailed([{...near,at:[-8,70,0]}]).accepted).toBe(true);
+  await finish(r);expect(r.calls).toHaveLength(1);
+  const exact=rig();
+  exact.bot.entity.position.set(-3.51,64,-.54);
+  expect(exact.exec.submitDetailed([{skill:'goto',at:[-8,64,0],exact:true}]).accepted).toBe(true);
+  await finish(exact);
+  expect(exact.calls[0].goal).toBeInstanceOf(goals.GoalBlock);
+});
+
+it('a radius dry run uses the area probe even if the centre is occupied',async()=>{
+  const r=rig(), centre=vi.fn(()=>({kind:'noStand'}));
+  (r.exec as any).opts.probeTarget=centre;
+  r.exec.submitDetailed([{skill:'goto',at:[8,64,1],within:4,dryRun:true}]);await finish(r);
+  expect(r.sample.mock.calls[0][1]).toMatchObject({rangeSq:16});
+  expect(centre).not.toHaveBeenCalled();
+  expect(r.calls).toHaveLength(0);
+});
+
+it('never credits a resolved pathfinder promise outside the requested area',async()=>{
+  const r=rig();
+  r.run(async () => { r.bot.entity.position.set(3.5,64,.5); }); // sqrt(26) > 5
+  r.exec.submitDetailed([{skill:'goto',at:[8,64,1],within:5,walkOnly:true}]);await finish(r);
+  expect(r.reports[0].kind).toBe('blocked');
+  expect(r.reports[0].text).not.toContain('已到目标');
+});
+
+it('does not count proximity in a different world',async()=>{
+  const r=rig();
+  r.exec.submitDetailed([{skill:'goto',at:[2,64,0],within:5,dimension:'minecraft:the_nether'}]);await finish(r);
+  expect(r.reports[0].kind).toBe('blocked');
+  expect(r.calls).toHaveLength(0);
 });

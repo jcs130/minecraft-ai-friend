@@ -121,7 +121,7 @@ export type AttackMode = 'auto' | 'melee' | 'ranged' | 'kite';
 
 /** 一步技能:动作参数,外加边界声明(StepBounds)。 */
 export type SkillCall = StepBounds & (
-  | { skill: 'goto'; at: Anchor; dimension?: string; groundY?: true; exact?: boolean; walkOnly?: boolean; posture?: MovementPosture; dryRun?: boolean }
+  | { skill: 'goto'; at: Anchor; dimension?: string; groundY?: true; exact?: boolean; within?: number; walkOnly?: boolean; posture?: MovementPosture; dryRun?: boolean }
   | { skill: 'look'; at: Anchor }
   | ({skill:'follow_route'} & (WalkRoute | PavedWalk))
   | ({skill:'cross_fire'} & FireCrossing)
@@ -541,6 +541,10 @@ function parseGoto(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     }
     posture = p as MovementPosture;
   }
+  if (c.within !== undefined && (flat || c.exact === true || typeof c.within !== 'number'
+    || !Number.isSafeInteger(c.within) || c.within < 1 || c.within > 16)) {
+    return { error: `${at} goto.within 只用于三维坐标或路标，取 1–16 格整数；不能与 exact:true 或 [x,z] 合用` };
+  }
   if (flat && c.exact === true) return { error: `${at} goto 的 exact 需要完整 [x,y,z] 落脚格` };
   const to = anchorOf(flat ? [(c.at as unknown[])[0], 0, (c.at as unknown[])[1]] : c.at, marks);
   if (!to) {
@@ -555,6 +559,7 @@ function parseGoto(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
       ...(str(c.dimension) ? { dimension: normalizeDimension(str(c.dimension)) } : {}),
       ...(flat ? { groundY: true as const } : {}),
       ...(c.exact === true ? { exact: true } : {}),
+      ...(typeof c.within === 'number' && c.within !== 1 ? { within: c.within } : {}),
       ...(c.walkOnly === true ? { walkOnly: true } : {}),
       ...(posture ? { posture } : {}),
       ...(c.dryRun === true ? { dryRun: true } : {}),
@@ -1592,7 +1597,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  **只写 [x,z] = 按水平距离到那儿附近**，高度不进到达判据，也不保证站上陆地；长途按近处航段推进，不必猜未加载终点的高度。途中受阻会报告实际位置。
                                                  要指定楼层或高度,请给完整 [x,y,z]。
                                                  陆路不主动下潜。水里起步时，附近水中目标可走三维水路，陆地目标可先找附近能站稳的岸，站稳再算陆路；此时 dryRun 只试算水段。长途水面航行另有船程与进食检查点，单独规划潜水用 swim。
-                                                 完整坐标的到达判定允许离目标格 1 格，回执给出实际落脚格；到门旁不代表已经进屋。
+                                                 三维坐标默认容许 1 格。只需靠近时用 {"skill":"goto","at":[12,64,7],"within":4,"walkOnly":true}。within 为脚格到目标格的三维半径（1–16 整数），与 exact:true、[x,z] 互斥。靠近不证明进屋、可见或交互成功。
                                                  exact:true 要完整 [x,y,z]，脚下必须到该格；用于穿过门洞或精确站位，不会把门外邻格当作进屋。
                                                  后续螺旋楼梯需要起点 X/Z 对齐时，使用精确站位并核对实际脚格；普通邻域到达不能证明对齐。
                                                  dryRun 只计算路线，不移动身体。穿过门洞要选择门另一侧的可站立空气格，并核对实际位置。
@@ -1620,6 +1625,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       },
       { key: 'dimension', kind: 'string', doc: '可选的当前维度前置条件(overworld/the_nether/the_end)' },
       { key: 'exact', kind: 'flag', doc: '完整 [x,y,z] 的精确落脚格；缺省允许邻格到达' },
+      { key: 'within', kind: 'int', lo: 1, hi: 16, def: 1, doc: '靠近三维目标格的半径；不可与 exact:true 或 [x,z] 合用，不证明交互成功' },
       { key: 'walkOnly', kind: 'flag', doc: '只沿现有通路走，不挖掘或垫脚；dryRun 也只试算这条走法' },
       {
         key: 'posture', kind: 'enum', values: ['auto', 'walk', 'sneak', 'sprint'],

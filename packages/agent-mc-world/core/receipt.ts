@@ -97,7 +97,8 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
     case 'goto': {
       const where = c.groundY ? `水平坐标 (${c.at[0]},${c.at[2]}) 附近` : `${c.exact ? '精确落脚' : '坐标'} ${anchorsText([c.at])}`;
       const dimension = c.dimension ? `[${zhDimension(c.dimension)}] ` : '';
-      return c.dryRun ? `探路到 ${dimension}${where}` : `去${dimension}${where}`;
+      const range = c.within ? ` 的 ${c.within} 格内` : '';
+      return (c.dryRun ? `探路到 ${dimension}${where}` : `去${dimension}${where}`) + range;
     }
     case 'transit': return `穿过 ${anchorsText([c.at])} 的传送门`;
     case 'goto_player': return `去 ${c.name} 身边`;

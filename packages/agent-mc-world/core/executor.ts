@@ -774,12 +774,15 @@ function gotoArrivalGoal(call: Extract<SkillCall, { skill: 'goto' }>, target: Ce
   return call.groundY
     ? levelTravelGoal(target.x, target.z)
     : call.exact ? new goals.GoalBlock(target.x, target.y, target.z)
-      : new goals.GoalNear(target.x, target.y, target.z, 1);
+      : new goals.GoalNear(target.x, target.y, target.z, call.within ?? 1);
 }
 
 function gotoArrivalNote(call: Extract<SkillCall, { skill: 'goto' }>, target: Cell, actual: Cell): string {
   if (call.groundY) return ';本次只满足水平接近条件，高度未作为到达条件';
   if (call.exact) return ';已满足精确落脚格到达条件';
+  if (call.within && call.within > 1) {
+    return `;已到目标 ${cellText(target)} 的 ${call.within} 格范围；仅确认距离，交互和交付另看回执`;
+  }
   return actual.x !== target.x || actual.y !== target.y || actual.z !== target.z
     ? `;本次满足目标 ${cellText(target)} 的 1 格邻域条件，未精确站上目标格；精确站位用 exact:true` : '';
 }
@@ -836,6 +839,13 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       // the step reason (also delivered by compact clients), never auto-cross.
       if (portalNote && call.exact && !call.dryRun) throw new SkillBlocked(portalNote, [], 'local', 'target-not-ready');
       const finalGoal = gotoArrivalGoal(call, target);
+      const diagnoseCentre = !call.groundY && !call.exact && !call.within;
+      // An area goal never requires occupying the centre. In a multi-action
+      // batch a previous step may already have reached it before this dispatch.
+      if (call.within && !call.dryRun && travelGoalReached(bot, finalGoal)) {
+        const here = feetOf(bot);
+        return `当前位置 ${cellText(here)}${gotoArrivalNote(call, target, here)}；本步未移动`;
+      }
       const waterLegFor = (at: Cell, goal: InstanceType<typeof goals.Goal>) => {
         if (!bodyInWater(bot) || bot.physicsEnabled !== true || flightState(bot).flying) return null;
         const movement = movementReadout(bot);
@@ -921,7 +931,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           : Math.hypot(me.x - target.x, me.y - target.y, me.z - target.z);
         const waterNote = underwaterRouteNote(bot, target, finalGoal);
         return [portalNote, waterNote, renderRouteMenu(probes, target, {
-          startDist, diag: call.groundY || waterNote ? null : ctx.probeTarget?.(target, call.exact ? {exact:true} : undefined) ?? null,
+          startDist, diag: call.groundY || call.within || waterNote ? null : ctx.probeTarget?.(target, call.exact ? {exact:true} : undefined) ?? null,
         })].filter(Boolean).join('\n');
       }
       if (!call.dryRun && !call.walkOnly && !flightState(bot).flying) {
@@ -1239,7 +1249,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         await runDirectionalLegs(48, 96);
         sceneTarget = target;
         try {
-          await runLeg(target, finalGoal, !call.groundY && !call.exact);
+          await runLeg(target, finalGoal, diagnoseCentre);
         } catch (err) {
           const from = { x: bot.entity.position.x, z: bot.entity.position.z };
           const rem = Math.hypot(target.x - from.x, target.z - from.z);
@@ -1250,7 +1260,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           checkAbort(ctx);
           await runDirectionalLegs(24, 28);
           sceneTarget = target;
-          await runLeg(target, finalGoal, !call.groundY && !call.exact);
+          await runLeg(target, finalGoal, diagnoseCentre);
         }
       } catch (err) {
         if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed'
@@ -1269,7 +1279,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               "本次受阻发生在途中，尚未核实最终目标的落脚条件",
             ] : [])],
           sceneTarget !== target ? levelTravelGoal(sceneTarget.x, sceneTarget.z)
-            : call.groundY || call.exact ? finalGoal : undefined,
+            : diagnoseCentre ? undefined : finalGoal,
           call,
           // Account for stationary terminal failures, never intermediate probes.
           !!nearbyStart && sceneTarget===target && bot.entity.position.distanceTo(nearbyStart)<.35
@@ -7466,7 +7476,7 @@ export class Executor {
           absorb: (n, receipt, ok = true, decision) => { (task.absorbed ??= new Map()).set(n, { receipt, ok, decision }); },
         };
         ctx.spiralApproach = call.skill === 'tunnel' && call.spiral && !call.dryRun
-          && previous?.skill === 'goto' && !previous.exact && !previous.dryRun && !previous.groundY
+          && previous?.skill === 'goto' && !previous.exact && !previous.dryRun && !previous.groundY && !previous.within
           && outcomes[i - 1] === 'ok' ? lastAbsoluteGoto([previous]) : null;
         windowStep = i + 1;
         /** 这一步登记的缺口(build 放不满);null = 没登记过 */
