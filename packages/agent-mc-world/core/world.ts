@@ -53,7 +53,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { routeBearing, RouteLegs, type RouteReference } from './route-reference.ts';
+import { opaqueRouteIssue, routeBearing, RouteLegs, type RouteReference } from './route-reference.ts';
 import { LocalRouteLoop } from './local-route-loop.ts';
 import { GoalJourney, relatedSiteReview, type RouteContext } from './goal-journey.ts';
 import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict, gameMemoryScopeKey } from './game-memory.ts';
@@ -314,10 +314,10 @@ import { CHEST_BLOCKS, ChestBook, deduplicateDoubleChests, findNearbyFoodChests,
 import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
-import { containerStacks } from './containers.ts';
+import { availableStorageRecord, containerStacks, readOnlyObserved } from './containers.ts';
 import { idlePreparation, leisureItem } from './idle-preparation.ts';
 import { invItemNamed, itemsInReach } from './inventory.ts';
-import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
+import { consumesOpenWindow, selectionMenuTitle, viewOnlyWindow } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout, type WindowReadout } from './window-readout.ts';
 import { serverWindows } from './orphan-windows.ts';
 import { DetachedStorageWindow, detachedStorageMatcher, type DetachedStorageOpener } from './detached-storage-window.ts';
@@ -2124,6 +2124,19 @@ export class MinecraftWorld implements World {
     if(!at || at.scope!==leg.scope || r.steps?.some(s=>s.skill!=='goto'))return '';
     return this.localRoute.record(at.scope,leg.from,at.from,Date.now());
   }
+  /** Current, authenticated, same-world non-coordinate references only. */
+  protected extensionRouteIdentifiers?(): readonly string[];
+  private routeIdentifierIssue(steps:readonly SkillCall[]) {
+    const bot=this.bridge?.bot;
+    if (!this.extensionRouteIdentifiers || !this.bridge?.connected || !bot?.entity?.position ||
+        !steps.some(step=>step.skill==='goto' && !step.groundY)) return null;
+    const world=readWorldIdentity(bot).key;
+    if (!world) return null;
+    return opaqueRouteIssue(steps,world,bot.entity.position,()=>this.extensionRouteIdentifiers!(),()=>{
+      const ref=this.extensionRouteReference?.();
+      return ref?.world===world ? ref.at : undefined;
+    });
+  }
   protected extensionRouteReference?(): RouteReference | undefined;
   /** Re-check an earlier crossing on this account and map. No reverse inference. */
   protected portalLead(to:string) {
@@ -2899,7 +2912,7 @@ export class MinecraftWorld implements World {
         const bot = this.bridge?.bot;
         if (!bot || !this.chests || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()) return [];
         const scope = this.goalStorageScope(bot,this.goalLoadedRealm);
-        return scope.lastDeposit ? personalTransferHints(items,this.chestBook().chestsIn(scope.dimension),scope) : [];
+        return scope.lastDeposit ? personalTransferHints(items,this.chestBook().chestsIn(scope.dimension).filter(c => availableStorageRecord(bot,c)),scope) : [];
       },
     }), item);
   }
@@ -4212,7 +4225,7 @@ export class MinecraftWorld implements World {
       getBot: () => this.bridge?.bot ?? null,
       chatDispatch: (text, send, context) => this.dispatchServerChat(text, send, context),
       inventoryCommand: (bot, command, send, signal) => this.dispatchInventoryCommand(bot,command,send,signal),
-      admissionCheck: steps => this.restrictedWorld() ?? this.extensionAdmission(steps),
+      admissionCheck: steps => this.restrictedWorld() ?? this.routeIdentifierIssue(steps) ?? this.extensionAdmission(steps),
       report: (r) => this.onTaskReport(r),
       log,
       nextId: () => ++this.taskSeq,
@@ -6438,7 +6451,7 @@ export class MinecraftWorld implements World {
     }
     if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
     const scope=this.goalStorageScope(bot,this.goalLoadedRealm);
-    return goalChestLeads(rows,this.chestBook().chestsIn(scope.dimension),scope);
+    return goalChestLeads(rows,this.chestBook().chestsIn(scope.dimension).filter(c => availableStorageRecord(bot,c)),scope);
   }
 
   private goalStorageScope(bot:Bot,realm:string) {
@@ -6458,7 +6471,7 @@ export class MinecraftWorld implements World {
     if (!empty.length) return [];
     const scope=this.goalStorageScope(bot,this.goalLoadedRealm);
     if (!scope.lastDeposit) return [];
-    return personalDepositHints(empty,this.chestBook().chestsIn(scope.dimension),scope);
+    return personalDepositHints(empty,this.chestBook().chestsIn(scope.dimension).filter(c => availableStorageRecord(bot,c)),scope);
   }
 
   /** A worker can already be building while the goal board still holds only
@@ -6479,8 +6492,10 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     if (!bot?.game || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
       || !readWorldIdentity(bot).key) return [];
-    return goalStockSamples(this.chestBook().uniqueChestsIn(String(bot.game.dimension)),
-      this.extensionMaterialStock(),Date.now());
+    const chests = this.chestBook().uniqueChestsIn(String(bot.game.dimension))
+      .filter(c => availableStorageRecord(bot, c));
+    return goalStockSamples(chests, this.extensionMaterialStock().filter(s => !s.at
+      || !readOnlyObserved(bot, { x:s.at[0], y:s.at[1], z:s.at[2] })), Date.now());
   }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
@@ -8521,7 +8536,14 @@ export class MinecraftWorld implements World {
         const focus=this.sceneGoals(null, Date.now()).first;
         const goal=focus && (!focus.status || focus.status==='active') && !focus.recheckHold ? focus : undefined;
         const pos=bot.entity.position;
-        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],
+        // A task can still be in the executor during its own terminal callback.
+        // Do not suppress planning for an unrelated walk or passive read.
+        const q=this.executor?.status?.();
+        const finished='report' in event ? event.report.taskId : undefined;
+        const pendingWork=[q?.running,...(q?.waiting??[])].find(task=>
+          task && task.id!==finished && [task.skill,task.nextSkill].some(skill=>skill &&
+            /^(?:build|place|dig|excavate|tunnel|harvest|collect|craft|smelt|take|stow|toss|trade|use|menu_click|organize)$/.test(skill)))?.id;
+        return {scope,goal,pendingWork,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],
           inventoryRegistry:bot.registry?.itemsByName, stock:()=>{
           if (this.bridge?.invSynced===false || bot.currentWindow || bot.inventory?.selectedItem ||
               this.executor?.inventoryInFlight?.() || !inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
@@ -9669,8 +9691,9 @@ export class MinecraftWorld implements World {
           try {
             const id = this.campItem(item);
             const known = this.campStock.read(scope,undefined,id,0,4);
-            const records = known.records.filter(s => !s.items || !this.chests
-              || (this.chestBook().latestContents?.(snap.dimension,s)?.observedAt ?? 0) <= (s.openedAt ?? 0));
+            const body = this.bridge?.bot;
+            const records = known.records.filter(s => !s.items || ((!body || !readOnlyObserved(body, s))
+              && (!this.chests || (this.chestBook().latestContents?.(snap.dimension,s)?.observedAt ?? 0) <= (s.openedAt ?? 0))));
             if (records.length) {
               const trail = records.map(({camp,x,y,z,kind,seenAt,openedAt,items})=>({camp,x,y,z,kind,seenAt,openedAt,
                 ...(items ? {itemStacks:items.filter(s=>s.name===id||s.displayName===item||s.name.endsWith('_'+id))}:{})}));
@@ -9692,7 +9715,7 @@ export class MinecraftWorld implements World {
       const records = this.mergedStorageRecords(snap.dimension);
       const bot = this.bridge?.bot;
       const win = bot?.currentWindow;
-      const opened = win && !selectionMenuTitle(win.title)
+      const opened = win && !viewOnlyWindow(win.title) && !selectionMenuTitle(win.title)
         ? { title: minecraftTextComponent(win.title) || '容器',
             items: containerStacks(win, bot.registry as never).items }
         : null;
@@ -14122,7 +14145,8 @@ export class MinecraftWorld implements World {
         this.campObservationError = String(error);
       }
     }
-    return deduplicateDoubleChests([...byPos.values()]);
+    const merged = deduplicateDoubleChests([...byPos.values()]);
+    return bot ? merged.filter(c => availableStorageRecord(bot, c)) : merged;
   }
 
   protected mergedStoredTally(dimension: string): Record<string, number> {
@@ -16473,7 +16497,7 @@ export class MinecraftWorld implements World {
     if (!Object.keys(foods).length) return [];
     try {
       const dim = dimensionOf(bot);
-      return findNearbyFoodChests(this.chestBook().chestsIn(dim), foods, bot.entity.position, {
+      return findNearbyFoodChests(this.chestBook().chestsIn(dim).filter(c => availableStorageRecord(bot,c)), foods, bot.entity.position, {
         maxDistance: 64, limit: 3, nameOf: zhName,
       }).texts;
     } catch {
@@ -16504,7 +16528,7 @@ export class MinecraftWorld implements World {
       || this.executor.currentTask || this.executor.status().waiting.length || hazardTouch(bot).touching) return;
     const realm=this.realmKey(), generation=this.connectionGeneration, dimension=dimensionOf(bot);
     const book=this.chestBook();
-    const candidates=emergencyRations(book.chestsIn(dimension),realm,dimension,now,
+    const candidates=emergencyRations(book.chestsIn(dimension).filter(c => availableStorageRecord(bot,c)),realm,dimension,now,
       bot.entity.position,bot.registry.foodsByName??{},new Set(reserve.keys()));
     const attempts=this.supplyAttempts??=new WeakMap<ChestRecord,number>();
     const ration=candidates.find(({store,item})=>{

@@ -12,6 +12,8 @@ export interface MinecraftPlanningRequest {
   };
   attempts: { id?: number; skill: string; blocked: string; code?: string }[];
   position: [number, number, number];
+  /** Local signal that conflicting work is still in flight. Never sent to a provider. */
+  unresolvedAction?: boolean;
   /** Absent while a click is unresolved. The list may omit carried items. */
   sampledStock?: [string, number][];
 }

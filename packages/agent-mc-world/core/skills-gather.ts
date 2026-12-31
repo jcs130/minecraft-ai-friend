@@ -45,6 +45,7 @@ import { cancelOwnedFishing, ownedFishingBobber, recentMissedCasts, nearCast, no
 import { confirmFishingLoot } from './fishing-loot.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { minecraftTextComponent } from './text-component.ts';
+import { consumesOpenWindow } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { beginTemporaryScaffold, closeTemporaryScaffold, isTemporaryScaffoldBlock, reclaimTemporaryScaffold,
   type TemporaryScaffoldScope } from './temporary-scaffold.ts';
@@ -1114,6 +1115,13 @@ export function resolveFindTarget(bot: Bot, target: string): { ids: number[]; en
   // 若本身也是精确方块名，仍按方块找，避免改变 find tnt 的含义。
   const exactBlock = (bot.registry.blocksByName as Record<string, unknown>)[target] !== undefined;
   if (entity && !exactBlock) return { ids: [], entityName: entity };
+  // Some registries omit age-dependent crop drops. Search planted blocks
+  // without changing harvest permissions, recipes or the reported inventory.
+  if (!exactBlock && (target==='beetroot'||target==='potato'||target==='carrot') &&
+      bot.registry.itemsByName?.[target]) {
+    const planted=bot.registry.blocksByName[target==='potato'?'potatoes':target+'s'];
+    if (planted) return { ids:[planted.id], entityName:null };
+  }
   return { ids: matchBlockIds(bot, target), entityName: null };
 }
 
@@ -2215,7 +2223,10 @@ export async function skillTrade(
   }
   if (call.index === undefined) {
     close();
-    return `${who}的报价:${trades.map(tradeLine).join(';')}。没成交,要买带 "index" 再来一单`;
+    if (consumesOpenWindow(ctx.batch?.steps[ctx.batch.index + 1])) {
+      ctx.recordObservation?.({kind:'merchant-window', action:'inspect', entityId:entity.id, tradeSubmitted:false, nativeOffers:true});
+    }
+    return `${who}的报价:${trades.map(tradeLine).join(';')}。只查看，未提交交易，窗口已关。核对报价和授权后才用 index。`;
   }
   const idx = call.index - 1;
   if (idx < 0 || idx >= trades.length) {

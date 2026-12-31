@@ -28,7 +28,8 @@ import {
 } from './chests.ts';
 import { bodyInWater, type ItemStack } from './terrain.ts';
 import { contentsText } from './receipt.ts';
-import { selectionMenuTitle } from './window-semantics.ts';
+import { selectionMenuTitle, viewOnlyWindow, VIEW_ONLY_NOTE } from './window-semantics.ts';
+import { assertStorageWritable } from './inventory-click-sync.ts';
 import { detectNestedContainerMenu, formatNestedContainerMenuHint } from './nested-container-menu.ts';
 import { approachContainer } from './container-water-footing.ts';
 import { canonicalStorageTargetKey, checkStorageTaskOpenRetry, hasScopedStorageWindows, openStorageWindow, storageOpenBackoff } from './storage-window.ts';
@@ -202,6 +203,7 @@ export function noContainerNearby(bot: Bot, ctx: SkillContext, carried = ''): Sk
  * 于是也点不了名(见 item-pick)。
  */
 export function containerStacks(win: {
+  title?: unknown;
   containerItems?: () => Array<ItemLike & { count: number }>;
   slots?: Array<(ItemLike & { count: number }) | null>;
   inventoryStart?: number;
@@ -241,7 +243,7 @@ const observedWindows = new WeakMap<object, {
 }>();
 function currentStorageBinding(bot: Bot, win: Parameters<typeof containerStacks>[0]) {
   const binding = observedWindows.get(win);
-  if (!binding || bot !== binding.body || bot.currentWindow !== win || dimensionOf(bot) !== binding.dimension
+  if (!binding || viewOnlyWindow(win.title) || bot !== binding.body || bot.currentWindow !== win || dimensionOf(bot) !== binding.dimension
     || binding.scope !== containerKey(bot, binding.at)) return;
   return binding;
 }
@@ -270,6 +272,11 @@ export function rememberChest(
   win: Parameters<typeof containerStacks>[0],
 ): { items: ItemStack[]; usedSlots: number; slots: number } {
   const snap = containerStacks(win, bot.registry as never, bot);
+  if (viewOnlyWindow(win.title)) {
+    rememberNonStorageMenu(bot, pos, true);
+    return snap;
+  }
+  clearStorageMenu(bot, pos);
   const route = storageObservations.get(bot)?.get(containerKey(bot, pos));
   if (route) {
     route.access = undefined;
@@ -437,6 +444,11 @@ export function rememberWindow(
   win: NonNullable<Bot['currentWindow']>,
   disposition?: 'closing' | 'handoff',
 ): string {
+  if (viewOnlyWindow(win.title)) {
+    if (CONTAINER_FIND.includes(blockName)) rememberNonStorageMenu(bot, cell, true);
+    const shown = containerStacks(win, bot.registry as never).items;
+    return '。' + VIEW_ONLY_NOTE + (shown.length ? '展示内容 ' + contentsText(shown.slice(0, 6), true).slice(0, 200) : '');
+  }
   const menu = selectionMenuTitle(win.title);
   if (menu) {
     if (CONTAINER_FIND.includes(blockName)) rememberNonStorageMenu(bot, cell);
@@ -449,7 +461,6 @@ export function rememberWindow(
       const snap = containerStacks(win as Parameters<typeof containerStacks>[0], bot.registry as never);
       return `。箱里:${contentsText(snap.items)}。${formatNestedContainerMenuHint(nested, cell)}`;
     }
-    clearStorageMenu(bot, cell);
     const snap = rememberChest(ctx, bot, cell, win as Parameters<typeof containerStacks>[0]);
     // Say how this window was consumed before a long list can hide it.
     // Only real storage gets this hint. Selection and nested menus are separate.
@@ -496,7 +507,7 @@ export function orderForStow(
   const stackMax = (bot.registry.itemsByName as Record<string, { stackSize?: number } | undefined>)
     ?.[item]?.stackSize ?? 64;
   for (const s of found) {
-    if (storageOpenBackoff(bot, s)) continue;
+    if (storageOpenBackoff(bot, s) || readOnlyObserved(bot, s, STORAGE_ACCESS_RETRY_MS)) continue;
     if (chestLidBlocker(bot, s)) { recentFailures.push(s); continue; }
     if (storageHistoryNote(bot, s, item)) { recentFailures.push(s); continue; }
     const rec = ctx.chests?.get(dim, s);
@@ -518,7 +529,7 @@ function uniqueStorage<T extends { x: number; y: number; z: number }>(bot: Bot, 
 }
 
 interface StorageObservation {
-  menu?: { name: string | null; stateId: number | null };
+  menu?: { name: string | null; stateId: number | null; viewOnlyAt?: number };
   access?: { from: { x: number; y: number; z: number }; atMs: number; why: string };
   routeFail?: { atMs: number; why: string };
   write?: Map<string, { atMs: number; why: string }>;
@@ -556,16 +567,37 @@ function blockIdentity(bot: Bot, spot: { x: number; y: number; z: number }): { n
   return { name: block?.name ?? null, stateId: block?.stateId ?? null };
 }
 
-export function storageHistoryNote(bot: Bot, spot: { x: number; y: number; z: number }, item?: string): string | null {
-  const rec = storageObservations.get(bot)?.get(containerKey(bot, spot));
-  if (!rec) return null;
+function currentMenu(bot: Bot, spot: Cell, rec: StorageObservation) {
   if (rec.menu) {
     const current = blockIdentity(bot, spot);
     if ((rec.menu.name && current.name && rec.menu.name !== current.name)
       || (rec.menu.stateId !== null && current.stateId !== null && rec.menu.stateId !== current.stateId)) {
       rec.menu = undefined;
-    } else return '上次打开的是选择菜单';
+    }
   }
+  return rec.menu;
+}
+
+// Only a short retry delay. Expiry permits a new opening, not reuse of a
+// superseded stock count. An ordinary re-open clears the negative observation.
+export function readOnlyObserved(bot: Bot, spot: Cell, maxAge = Infinity): boolean {
+  const map = storageObservations.get(bot);
+  if (!map) return false;
+  const rec = map.get(containerKey(bot, spot));
+  if (!rec || rec.menu?.viewOnlyAt === undefined) return false;
+  const since = currentMenu(bot, spot, rec)?.viewOnlyAt;
+  return since !== undefined && Date.now() - since < maxAge;
+}
+
+export function availableStorageRecord(bot: Bot, rec: ChestRecord): boolean {
+  return !readOnlyObserved(bot, rec) && (!rec.partner || !readOnlyObserved(bot, rec.partner));
+}
+
+export function storageHistoryNote(bot: Bot, spot: { x: number; y: number; z: number }, item?: string): string | null {
+  const rec = storageObservations.get(bot)?.get(containerKey(bot, spot));
+  if (!rec) return null;
+  const menu = currentMenu(bot, spot, rec);
+  if (menu) return menu.viewOnlyAt !== undefined ? '上次窗口标明仅查看' : '上次打开的是选择菜单';
   if (rec.access) {
     const pos = bot.entity.position;
     const moved = Math.hypot(pos.x - rec.access.from.x, pos.y - rec.access.from.y, pos.z - rec.access.from.z);
@@ -590,9 +622,9 @@ export function recentStorageRouteFailure(bot: Bot, spot: { x: number; y: number
   return access.why;
 }
 
-export function rememberNonStorageMenu(bot: Bot, spot: { x: number; y: number; z: number }): void {
+export function rememberNonStorageMenu(bot: Bot, spot: Cell, viewOnly = false): void {
   const rec = storageRecord(bot, spot);
-  rec.menu = blockIdentity(bot, spot);
+  rec.menu = { ...blockIdentity(bot, spot), ...(viewOnly ? { viewOnlyAt:Date.now() } : {}) };
   rec.access = undefined;
 }
 
@@ -656,13 +688,13 @@ export function takeMissRemaining(bot:Bot, row:ChestRecord | undefined, item:str
  * Only confirmed personal stock is suggested for retrieval. */
 export function takeShortageText(bot: Bot, book: ChestBook | undefined, item: string, now=Date.now()): string {
   if (!book || !bot.registry?.itemsByName?.[item]) return '';
-  const seen = goalStockSamples(book.uniqueChestsIn(dimensionOf(bot)),[],now)
+  const seen = goalStockSamples(book.uniqueChestsIn(dimensionOf(bot)).filter(c => availableStorageRecord(bot,c)),[],now)
     .filter(s=>s.item===item).sort((a,b)=>b.checkedAt-a.checkedAt)[0];
   if (seen) return '本人'+seen.source+'上次有 '+item+'×'+seen.count+'，核实再取。';
   // A recent personal deposit in shared storage is a clue only. It never
   // offsets a shortage or authorizes automatic retrieval.
   const hint = book.depositHint?.(item, dimensionOf(bot));
-  return hint ? personalDepositText([hint]) : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
+  return hint && !readOnlyObserved(bot, {x:hint.at[0],y:hint.at[1],z:hint.at[2]}) ? personalDepositText([hint]) : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
 }
 
 export function orderForTake(
@@ -679,7 +711,7 @@ export function orderForTake(
   const knownEmpty: typeof found = [];
   const recentFailures: typeof found = [];
   for (const s of found) {
-    if (storageOpenBackoff(bot, s)) continue;
+    if (storageOpenBackoff(bot, s) || readOnlyObserved(bot, s, STORAGE_ACCESS_RETRY_MS)) continue;
     const rec = ctx.chests?.latestContents?.(dim, s) ?? ctx.chests?.get(dim, s);
     if (takeMissRemaining(bot,rec,item)) continue;
     if (chestLidBlocker(bot, s)) { recentFailures.push(s); continue; }
@@ -958,11 +990,20 @@ export async function openContainerBlock(
 ): Promise<Awaited<ReturnType<Bot['openContainer']>>> {
   await ensureChestLidUnobstructed(bot, block.position, ctx);
   const assertReachable = () => assertBlockVisibleForInteraction(bot, block.position, '打开容器');
-  if (hasScopedStorageWindows(bot)) return openStorageWindow(bot, block, ctx, assertReachable);
-  return openWindowGuarded(bot, ctx, () => {
-    assertReachable();
-    return bot.openContainer(block);
-  });
+  const win = hasScopedStorageWindows(bot)
+    ? await openStorageWindow(bot, block, ctx, assertReachable)
+    : await openWindowGuarded(bot, ctx, () => {
+      assertReachable();
+      return bot.openContainer(block);
+    });
+  if (viewOnlyWindow(win.title)) {
+    if (bot.currentWindow === win) {
+      rememberNonStorageMenu(bot, block.position, true);
+      bot.closeWindow(win);
+    }
+    assertStorageWritable(win);
+  }
+  return win;
 }
 
 export interface GenericWindow {

@@ -12,7 +12,7 @@ import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
 import { planStowTransfer, stationBagRoom, transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
-  confirmContainerTransfer, isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
+  assertStorageWritable, confirmContainerTransfer, isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { localBoatHint } from './boat-recovery.ts';
@@ -778,7 +778,7 @@ async function stowIntoOne(
     chest = await openNearbyContainer(bot, target, ctx);
   } catch (err) {
     if (err instanceof Aborted || err instanceof ContainerWaterApproachBlocked || isInventoryClickError(err)
-      || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
+      || (err instanceof SkillBlocked && (err.code === 'navigation-location-changed' || err.code === 'storage-read-only'))) throw err;
     const why = zhErrorText((err as Error).message);
     if (!(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
     throw err instanceof SkillBlocked
@@ -1048,6 +1048,13 @@ export function chestPartnerCell(bot: Bot, cell: Cell): Cell | null {
   return d ? { x: cell.x + d.x, y: cell.y, z: cell.z + d.z } : null;
 }
 
+// A read-only refusal is neither a path failure nor proof that the item is
+// missing. Preserve the decision only if every inspected source said so.
+function rejectAllViewOnly(failures: SkillBlocked[], attempts: number): void {
+  if (attempts && failures.length === attempts && failures.every(e => e.code === 'storage-read-only'))
+    throw failures[0];
+}
+
 // Preserve a route diagnosis only when *every* attempted candidate failed on
 // that same approach. An opened/empty container, access refusal or mixed
 // evidence must never be relabelled as an unreachable route.
@@ -1181,6 +1188,7 @@ export async function skillStow(
     text = `共存进${zhName(item)}×${stored}，实际存入${destinations.length}处：${destinations.join('、')}${tail}。${text}`;
   }
   if (!anyOk) {
+    rejectAllViewOnly(accessFailures, lines.length);
     const code = commonAccessFailure(accessFailures, lines.length);
     if (code) text += '。没能走到箱边，箱内物资和空位未知；先核对高度和入口，或指定能靠近的箱子。';
     if (call.at===undefined && (code || stoppedForRoute)) text=portableStorageAdvice(bot,ctx,item)+text;
@@ -1221,6 +1229,7 @@ async function awaitCurrentWindow(bot: Bot, ctx: SkillContext): Promise<Bot['cur
 function requireSameWindow(bot: Bot, win: NonNullable<Bot['currentWindow']>): void {
   if (bot.currentWindow !== win) throw new SkillBlocked(
     '容器窗口已关闭或被替换，不能继续本次存取或整理', [], 'local', 'container-window-changed');
+  assertStorageWritable(win);
 }
 
 type CompactStack = { type: number; metadata?: number; count: number; stackSize?: number;
@@ -2265,6 +2274,10 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
       }
       const why = zhErrorText((err as Error).message);
       if (err instanceof SkillBlocked) accessFailures.push(err);
+      if (err instanceof SkillBlocked && err.code === 'storage-read-only') {
+        notes.push(`${at} ${why}`);
+        continue;
+      }
       if (!target.entity && !(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
       notes.push(`${at} 打不开:${why}`);
       continue;
@@ -2384,6 +2397,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     const lead = noRoom
       ? `背包 ${INVENTORY_SLOTS} 格全满了,${itemAsked(item, call.pick)}取不出来`
       : `附近箱子里没取到${itemAsked(item, call.pick)}`;
+    rejectAllViewOnly(accessFailures, inspected.length);
     const routeCode = commonAccessFailure(accessFailures, inspected.length);
     if (routeCode) throw new SkillBlocked(`${lead}。没能走到容器边，里面的物资未知；先核对高度和入口。${notes.join('；')}`, [], 'local', routeCode);
     const code = noRoom ? 'container-full' : missing === inspected.length ? 'container-selector-unmatched' : undefined;

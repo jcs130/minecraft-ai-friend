@@ -223,6 +223,42 @@ it('never asks for another goal when repeated verification belongs to a differen
   await tick();
   expect(h.call).toHaveBeenCalledOnce();
 });
+it('skips new reviews while work is running and drops a recommendation when another order starts',async()=>{
+  const h=setup();
+  const work={pendingWork:44 as number|undefined};
+  Object.assign(h.fixture,work);
+  expect(h.send({goal:h.fixture.goal})).toBeUndefined();
+  expect(h.call).not.toHaveBeenCalled();
+  const later=Promise.withResolvers<typeof suggestion>();
+  h.call.mockReturnValueOnce(later.promise);
+  Object.assign(h.fixture,{pendingWork:undefined});
+  h.send({goal:h.fixture.goal});
+  await tick();
+  Object.assign(h.fixture,{pendingWork:45});
+  later.resolve(suggestion);
+  await tick();
+  expect(h.call).toHaveBeenCalledOnce();
+  expect(h.published).toEqual([]);
+});
+it('uses a local check for outstanding receipts even with a custom provider',async()=>{
+  const h=setup();
+  h.fixture.goal.plan.steps[0]!.judgment='原单未决';
+  h.send({goal:h.fixture.goal});
+  await tick();
+  expect(h.call).not.toHaveBeenCalled();
+  expect(h.published[0]?.text).toContain('不重派');
+  expect(h.published[0]?.text).toContain('实测');
+});
+it('does not clear a merchant failure when the client closed the inspection before cleanup',async()=>{
+  const h=setup();
+  h.send(report(1));
+  const inspected=report(2,'use','done');
+  inspected.report.steps![0]!.observation={kind:'merchant-window',action:'inspect',tradeSubmitted:false};
+  inspected.report.steps!.push({skill:'menu_close',outcome:'noop'} as NonNullable<TaskReport['steps']>[number]);
+  expect(h.send(inspected)?.trigger).toBe('repeated-block');
+  await tick();
+  expect(h.call.mock.calls[0]![0].attempts.at(-1)?.code).toBe('merchant.inspection-only');
+});
 it('rejects unusable advice',()=>{
   for (const next of ['','a'.repeat(341),'/op x','https://example.invalid']) {
     expect(()=>renderPlanAdvice({...suggestion,next})).toThrow();

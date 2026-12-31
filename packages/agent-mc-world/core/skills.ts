@@ -1,4 +1,4 @@
-import { nativeMerchant, OFFER_TARGET_ERROR } from './merchant-interaction.ts';
+import { nativeMerchant, OFFER_TARGET_ERROR, indexedTradeWindowIssue } from './merchant-interaction.ts';
 import { SWIM_RANGE } from './swim-limits.ts';
 /**
  * mc_do 的契约面:技能注册表。
@@ -2065,7 +2065,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
                                                  倒水走这条,build 的 material 不认水桶
 {"skill":"use","item":"shears","target":"sheep"} 右键活物:剪毛、挤奶、喂食、繁殖、驯宠物、装箱子/狼铠、捞水生生物、开箱船/运输矿车。
                                                  target 不写 item = 用手上现在拿着的。写 villager/wandering_trader = 看报价菜单(只看不买);
-                                                 再带 "index":1,"times":2 = 尝试第 1 号报价 2 次。player 即使打开交易窗口也不可传 index，交易入口以本服说明为准
+                                                 再带 "index":1,"times":2 = 尝试第 1 号报价 2 次。交易窗口自动关闭，勿接 menu_click。player 打开交易窗也不可传 index，查本服交易入口
                                                  喂鸡用 wheat_seeds；驯狼用 bone+times（一旦归属本人会自动停手），喂狼用肉、装狼铠用 wolf_armor；驯猫/喂猫用 cod/salmon；驯鹦鹉用种子。已驯服宠物用 sit:true 坐下 / sit:false 起立跟走（不填 item）。
                                                  水桶对鱼/美西螈/蝌蚪可装入水桶；碗对哞菇可盛汤；箱子(chest)可给驴/骡/羊驼装箱；先下车，再点名箱船或运输/漏斗矿车查看内容。同一批次后接 take from:"open" 或 stow into:"open" 可存取。对铁轨 at 使用 minecart/chest_minecart 等可放矿车并返回 entityId。
                                                  为繁殖依次给两只不同成年同类动物喂食（各自 entityId）；breed_pair 核对饲料消耗，幼体出生另行观察。
@@ -3084,7 +3084,7 @@ export function parseSteps(
     error: errors[0], ...(errors.length > 1 ? { additionalErrors: errors.slice(1) } : {}),
     ...(uncheckedSteps > 0 ? { uncheckedSteps } : {}),
   };
-  const error = storageTransferConflict(steps) ?? looseTossIssue(steps);
+  const error = storageTransferConflict(steps) ?? looseTossIssue(steps) ?? indexedTradeWindowIssue(steps);
   if (error) return { error };
   return notes.length > 0 ? { steps, notes } : { steps };
 }

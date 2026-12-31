@@ -3,6 +3,22 @@ import { methodHarness } from './method-harness.ts';
 import { resolveFindTarget, skillFind, findBlockObservation, findObservedSummary } from '../core/skills-gather.ts';
 import { zhName } from '../core/names.ts';
 
+
+it('find maps crop item queries to planted blocks when the registry omits their drops',()=>{
+  const crop = { id:21, name:'beetroots', drops:[] };
+  const reg = { blocksByName:{beetroots:crop}, itemsByName:{beetroot:{id:42}}, entitiesByName:{} };
+  const bot = { registry:reg } as never;
+  for(const name of ['beetroot','minecraft:beetroot']){
+    expect(resolveFindTarget(bot,name)).toEqual({ids:[21],entityName:null});
+    expect(findBlockObservation(bot,name,'beetroots').sourceItem).toBe('beetroot');
+  }
+  expect(resolveFindTarget(bot,'other:beetroot').ids).toEqual([]);
+  Object.assign(reg.entitiesByName,{beetroot:{id:17}});
+  expect(resolveFindTarget(bot,'beetroot').entityName).toBe('beetroot');
+  Object.assign(reg.blocksByName,{beetroot:{id:13,name:'beetroot'}});
+  expect(resolveFindTarget(bot,'beetroot').ids).toEqual([13]);
+});
+
 describe('ambiguous entity and item search names', () => {
   it('keeps live chicken search distinct from the chicken food item in all receipts', async () => {
     const r = methodHarness();

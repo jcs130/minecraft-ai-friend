@@ -4,7 +4,7 @@ import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-cont
 import { readOpenWindow, spendingRisk, type WindowReadout } from './window-readout.ts';
 import { isObservedStorageWindow, refreshObservedWindow } from './containers.ts';
 import { containerReadConfirmed } from './inventory-window-sync.ts';
-import { clickInventoryConfirmed } from './inventory-click-sync.ts';
+import { assertStorageWritable, clickInventoryConfirmed } from './inventory-click-sync.ts';
 import { consumesOpenWindow } from './window-semantics.ts';
 import { detectNestedContainerMenu, formatNestedContainerMenuHint } from './nested-container-menu.ts';
 import { submitSingleSale } from './single-sale.ts';
@@ -77,6 +77,7 @@ const posText = (bot: Bot): string => {
 
 /** Ordinary clicks cannot trade. An explicitly quoted single sale has a separate fail-closed path. */
 export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort): Promise<string> {
+  assertStorageWritable(bot.currentWindow);
   if (call.sellOneQuote !== undefined) {
     checkAbort(ctx);
     return submitSingleSale(bot, call);

@@ -1,3 +1,5 @@
+import { SkillBlocked } from './skill-context.ts';
+import { viewOnlyWindow, VIEW_ONLY_NOTE } from './window-semantics.ts';
 import { classifyItem } from './item-categories.ts';
 import { onConnectionEnd } from './connection-end.ts';
 /** Inventory clicks complete only after a server snapshot includes their slots and cursor. */
@@ -369,6 +371,7 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
   };
   bot.clickWindow = (async (slot, button, mode) => {
     assertInventoryClicksReady(bot);
+    guardContainerClick(bot.currentWindow, slot, mode);
     await state.click(slot, button, mode);
   }) as Bot['clickWindow'];
   const client = bot._client as unknown as {
@@ -628,8 +631,20 @@ export function refusedHotbarDestination(window: Window, slot: number, now = Dat
   return false;
 }
 
+export function assertStorageWritable(win?: { title?: unknown } | null): void {
+  if (viewOnlyWindow(win?.title))
+    throw new SkillBlocked(VIEW_ONLY_NOTE, [], 'local', 'storage-read-only', { retryable: false });
+}
+
+// Shift-click from the player side also targets storage. Ordinary clicks on
+// the player's own slots (in particular returning a cursor stack) remain legal.
+function guardContainerClick(win: Window | null, slot: number, mode: number): void {
+  if (win && slot >= 0 && (slot < win.inventoryStart || mode === 1 || mode === 6)) assertStorageWritable(win);
+}
+
 export async function clickInventoryConfirmed(bot: Bot, slot: number, button: number, mode: number,
   expectedWindow?: Window, beforeDispatch?: () => void, handSelection?: HandSelection): Promise<void> {
+  guardContainerClick(bot.currentWindow, slot, mode);
   installInventoryClickSync(bot);
   const state = states.get(bot);
   if (!state) { await bot.clickWindow(slot, button, mode); return; }
@@ -639,6 +654,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
 /** Retain the native transfer strategy, but do not close or credit a chest
  * until the actual touched slots and cursor have a post-dispatch witness. */
 export async function confirmContainerTransfer(bot: Bot, window: Window, transfer: () => Promise<void>): Promise<void> {
+  assertStorageWritable(window);
   const state = states.get(bot);
   if (!state) return transfer();
   if (window !== bot.currentWindow || !window.id)
