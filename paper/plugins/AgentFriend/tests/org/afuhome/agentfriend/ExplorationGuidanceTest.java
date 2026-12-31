@@ -53,7 +53,7 @@ public final class ExplorationGuidanceTest {
         check("give actual action instead of query loop", g.get("nextAction").getAsString().contains("上下通道"));
         check("explain zones are not six temples", g.get("nextAction").getAsString().contains("不是多座建筑"));
         check("read-only inputs", before.equals(nav + "|" + heightOnly));
-        check("no premature claim", g.get("nextCommand").getAsString().equals("/mycli tasks status"));
+        check("partial exploration stays on the active guild contract", g.get("nextCommand").getAsString().equals("/mycli guild status"));
         heightOnly.addProperty("ready", true); heightOnly.addProperty("validCurrentTarget", false);
         g = guide(wrong, heightOnly, "ready", places);
         check("ready survives departure", g.get("phase").getAsString().equals("ready_to_submit") && g.get("nextCommand").getAsString().equals("/mycli guild claim"));
