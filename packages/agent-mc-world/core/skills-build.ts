@@ -364,6 +364,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   };
   const spots = buildSpots(bot, call);
   const guidance = planBlockPlacement(call.state);
+  const piston = /^(?:minecraft:)?(?:sticky_)?piston$/.test(call.material);
+  const pistonState = piston && call.state ? call.state : undefined;
+  const headHint = '活塞头占位，先断电让它缩回，核对相邻活塞的伸向。不要挖推头或按缺料补货';
+  let pistonConflict: string | undefined;
   const verticalAccess = ['ladder', 'scaffolding'].includes(call.material.replace(/^minecraft:/u, ''));
   const permitsJumpPlacement = !verticalAccess && (!guidance || (guidance.lookYaw === undefined
     && guidance.preferredFaces?.includes('up') === true));
@@ -462,6 +466,14 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         if (verified) prior++;
         settled.set(key, verified ? `本步前段已确认${label}` : `本来就是${label}`);
       }
+      else if (piston && (b.name === 'piston_head' || b.name === 'moving_piston')) {
+        occupied++;
+        if (guard && occupiedTargets.length < 24) occupiedTargets.push(s.cell);
+        const reason = !observedBlock(bot, s.cell) ? '占格待核对'
+          : b.name === 'piston_head' ? headHint : '活塞运动中，等机关稳定后核对';
+        settled.set(cellKeyOf(s.cell), reason);
+        pistonConflict ??= cellText(s.cell) + ' ' + reason;
+      }
       else if (!call.dryRun && (isReplaceableClutter(b.name) || (!call.temporary && isAutoClearableBuildCell(bot, ctx, s.cell, b, options)))) {
         clearFirstCells.add(cellKeyOf(s.cell));
         todo.push(s);
@@ -471,6 +483,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         occupied++;
         if (guard && occupiedTargets.length < 24) occupiedTargets.push(s.cell);
         const wrongOrientation = call.state && matchPlacedMaterialName(bot, call.material, b.name);
+        if (pistonState && wrongOrientation && observedBlock(bot, s.cell)) {
+          pistonConflict ??= `${cellText(s.cell)} 已有 ${worldStateAt(bot,s.cell)}，目标 ${pistonState}。先断电检查伸向，未拆换`;
+        }
         settled.set(cellKeyOf(s.cell), wrongOrientation ? `现在是朝向/形态不符的${zhName(b.name)}` : `现在是${zhName(b.name)}`);
       }
       else todo.push(s);
@@ -563,7 +578,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       })
       .slice(0, 3)
       .map((c) => occupantText(bot, c));
-    const occupiedBrief = blockers.length > 0 ? `;占格:${blockers.slice(0, 2).join('、')}` : '';
+    const occupiedBrief = pistonConflict ? ';' + pistonConflict : blockers.length > 0 ? `;占格:${blockers.slice(0, 2).join('、')}` : '';
     // 标出回读时刻，便于区分稍后核验得到的新读数。
     report('blocked', 0);
     throw new SkillBlocked(
@@ -1080,7 +1095,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             });
           // A sent click can be confirmed after suspension. Remember only the scoped readback;
           // cancellation still blocks every subsequent action, and resume checks the live cell again.
-          if (landed && receipts && stillInScope()) receipts.add(key);
+          if (landed && receipts && stillInScope() && !pistonState) receipts.add(key);
           const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
           if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
         } finally {
@@ -1097,6 +1112,17 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               site: options?.site ?? null,
               world: readWorldIdentity(bot).key,
             });
+          }
+          // Material consumption and ownership still happened on a wrong-facing
+          // click. Never replay that packet or count it as a matching output.
+          if (pistonState) {
+            const actual = worldStateAt(bot, c);
+            if (!actual || !placementGeometryMatches(pistonState, actual)) {
+              haltCode = 'target-not-ready';
+              halt = `${cellText(c)} 放置后回读 ${actual ?? '未知'}，要求 ${pistonState}。未确认正确朝向，已停止，先断电核对伸向，勿重复放置`;
+              break;
+            }
+            receipts?.add(key);
           }
           deferredPlacements.delete(key);
           remaining.delete(key);
@@ -1220,6 +1246,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   };
   const notes: string[] = [];
   if (bedNote) notes.push(bedNote);
+  if (pistonState && placed > 0) notes.push('已核对 '+pistonState);
+  if (pistonConflict) notes.push(pistonConflict);
   if (call.temporary) notes.push('临时支撑：只登记本次有放置证据的实心方块；用完移到稳定地面后 cleanup，已有方块不接管');
   if (first.already > 0 && !first.prior) notes.push(`${first.already} 格本来就是${label},跳过`);
   if (first.occupied > 0) notes.push(`${first.occupied} 格被别的方块占着,跳过`);
@@ -1239,7 +1267,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     // 床/门这类占两格的:她从快照里看不到"哪儿有连续两格空位",把附近够用的位置报出来
     const fp = footprintOf(bot, call.material);
     const scene = fp === 'single' ? [] : footprintScene(bot, first.todo[0].cell, call.material, fp);
-    const stopped = first.prior ? `本段未确认新放置${progressNote(0)}` : '一块都没放上';
+    const stopped = first.prior ? `本段未确认新放置${progressNote(0)}`
+      : pistonState && sentPlacements.size ? '未确认按要求放好' : '一块都没放上';
     throw new SkillBlocked(`${stopped}:${halt}${tail}`, [...spotLines, ...scene],
       haltCode === 'resource-unavailable' || haltCode === 'placement-retry-cached' || sentPlacements.size === 0
         ? 'local' : 'server', haltCode);
@@ -1261,7 +1290,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       haltCode === 'target-not-ready' ? halt : '',
       gap.length && bedNote ? `${bedNote}，目标格 ${gap[0]} 仍未确认` :
       gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',
-      first.occupied ? `${first.occupied} 格占格或状态不符` : '',
+      pistonConflict ?? (first.occupied ? `${first.occupied} 格占格或状态不符` : ''),
       first.unloaded ? `${first.unloaded} 格未加载` : '',
       skippedNote,
     ].filter(Boolean).join('；'));
