@@ -1,3 +1,4 @@
+import { isStepReady } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { merchantInspection } from './merchant-interaction.ts';
 import type { TaskReport } from './executor.ts';
@@ -10,7 +11,8 @@ type Focus = {
   scope: string;
   position: Position;
   goal?: MinecraftGoal;
-  /** Read only when a request actually passes the gate. */
+  inventoryRegistry?: Readonly<Record<string,unknown>>;
+  /** Complete, aggregated and settled. Undefined means unknown, never empty. */
   stock?(): [string, number][] | undefined;
 };
 export type PlanningEvidence = { goal: MinecraftGoal } | { report: TaskReport }
@@ -66,22 +68,51 @@ export function complexMinecraftGoal(goal:MinecraftGoal):boolean {
   return steps.length>=3 || (steps.length>=2 && (!!goal.blueprint || !!goal.evidenceScope ||
     steps.some(step=>step.dependsOn?.length || step.verify?.some(v=>v.source==='path' || v.source==='blueprint'))));
 }
-function goalSummary(g: MinecraftGoal): MinecraftPlanningRequest['goal'] {
+/** Read the first actionable exact lower bound against the complete local
+ * inventory, before selecting samples for the advisor. No chest / aggregate
+ * inference and no promotion of an inventory check to a completed task. */
+function carriedCheck(focus: Focus, stock: [string,number][] | undefined): string | undefined {
+  const plan = focus.goal?.plan;
+  if (!plan || !focus.inventoryRegistry) return;
+  const i = plan.steps.findIndex(step => step.state === 'pending');
+  const verify = plan.steps[i]?.verify;
+  const probe = verify?.length === 1 ? verify[0] : undefined;
+  if (probe?.source !== 'inventory' || probe.count.op !== '>=' || !isStepReady(plan, i)) return;
+  const item = probe.item.replace(/^minecraft:/u, '');
+  const floor = probe.count.n;
+  if (!Number.isSafeInteger(floor) || floor < 1 || !/^[a-z][a-z0-9_]{0,63}$/u.test(item) ||
+      !Object.hasOwn(focus.inventoryRegistry, item)) return;
+  const count = stock?.find(([id]) => id === item)?.[1] ?? 0;
+  if (!stock || !Number.isSafeInteger(count) || count < 0)
+    return item+' 随身未核实，目标至少'+floor;
+  return item+' 实有'+count+'，目标至少'+floor+'，'+(count < floor ? '还差'+(floor-count) : '已够');
+}
+function goalSummary(g: MinecraftGoal, carried?: string): MinecraftPlanningRequest['goal'] {
   const pending = g.plan.steps.filter(s=>s.state==='pending').slice(0,4);
   return { slot:g.slot,revision:g.revision??1,description:clean(g.text,160),
     pending:pending.map(step=>clean(step.do,88)),
-    checks:pending.map(step=>clean(step.verify?.length ? JSON.stringify(step.verify) : step.judgment || '待验',108)),
+    checks:pending.map((step,i)=>i===0 && carried
+      ? (carried+'。数量由本地核算，建议只说做法。').slice(0,108)
+      : clean(step.verify?.length ? JSON.stringify(step.verify) : step.judgment || '待验',108)),
     ...(g.progress ? {progress:{current:g.progress.current,total:g.progress.total}} : {}) };
 }
-export function renderPlanAdvice(plan:MinecraftPlanAdvice): string {
+export function renderPlanAdvice(plan:MinecraftPlanAdvice, carried?:string): string {
   const line=(s:string) => {
     if (typeof s !== 'string' || !s.trim() || s.length>340 || /(?:https?:\/\/|^\s*\/|<\|[a-z]|[\u0000-\u0008])/i.test(s))
       throw Error('Invalid planning reply');
     const safe=clean(s,190);
     if (!safe || safe==='…') throw Error('Empty planning reply');
+    if (carried) {
+      // Keep tactics and independent checks, not quantities guessed by a model.
+      const qualitative = safe.split(/(?<=[，。！？；])/u).filter(part =>
+        !/(?:缺[口少]?|还差|尚差|还需|需补|余量|实有|随身有|库存有|补齐|不足|shortfall|missing|deficit)\s*(?:为|有|是|约|只剩|[:：])?\s*[0-9０-９零〇一二三四五六七八九十百千万两]/iu.test(part)
+      ).join('').trim();
+      return qualitative || '按随身读数复核。';
+    }
     return safe;
   };
-  return '[备选方案，未执行、未验收] '+line(plan.next)+' 核验：'+line(plan.verify)+' 若不通：'+line(plan.alternative);
+  const observed = carried ? '[首步随身核对] '+carried+'。' : '';
+  return observed+'[备选方案，未执行、未验收] '+line(plan.next)+' 核验：'+line(plan.verify)+' 若不通：'+line(plan.alternative);
 }
 
 /** Records only unresolved game observations. A passive read, a timeout, or
@@ -135,19 +166,22 @@ export class MinecraftPlanningSupport {
     const key=JSON.stringify([trigger,goal?.slot,goal?.at,group??goal?.revision]);
     if (jobs.hasActive('planning') || (this.lastRequest !== undefined && now-this.lastRequest<60_000)
         || now-(this.recent.get(key)??-Infinity)<300_000) return;
+    const stock=sample.stock?.();
+    const carried=carriedCheck(sample,stock);
     const bucket=group;
     const current=()=>{
       try {
         const snap=read();
         return !!snap && this.scope===scope && snap.scope===scope && stamp(snap.goal)===anchor &&
-          near(position,snap.position) && (!bucket || this.attempts.get(bucket)?.episode===episode);
+          near(position,snap.position) && (!bucket || this.attempts.get(bucket)?.episode===episode) &&
+          (!carried || carriedCheck(snap,snap.stock?.())===carried);
       } catch { return false; }
     };
     const input:MinecraftPlanningRequest={ trigger,position, attempts:rows,
-      ...(goal ? {goal:goalSummary(goal)} : {}), sampledStock:sample.stock?.()?.slice(0,16) };
+      ...(goal ? {goal:goalSummary(goal,carried)} : {}), sampledStock:stock?.slice(0,16) };
     const job=jobs.submit({kind:'planning',scope,subject:trigger,deadlineMs:24_000,current,
       run:async signal=>{
-        try { return renderPlanAdvice(await port(input,signal)); }
+        try { return renderPlanAdvice(await port(input,signal),carried); }
         catch { throw Error('本次规划不可用，保留原目标和现场回执。'); }
       }});
     if ('error' in job || job.reused) return;

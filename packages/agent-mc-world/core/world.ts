@@ -159,7 +159,7 @@ import {
 } from './blueprint-landscape.ts';
 import { visualFov } from './visual-fov.ts';
 import { PlayerObservations, playerObservationMeta, renderPlayerObservation, type PlayerObservation } from './player-observation.ts';
-import { precheckEmptyUseTarget } from './precheck.ts';
+import { absentMobTarget, precheckEmptyUseTarget } from './precheck.ts';
 import { blockAtCell, resolveAt, dimensionOf } from './cell-facts.ts';
 import { parseFlightPlan, previewFlightPlan } from './flight-preview.ts';
 import { MethodRunner, METHOD_LIMITS, METHOD_ADAPTER, type MethodOperation, type MethodRun } from './method-runner.ts';
@@ -8521,8 +8521,10 @@ export class MinecraftWorld implements World {
         const focus=this.sceneGoals(null, Date.now()).first;
         const goal=focus && (!focus.status || focus.status==='active') && !focus.recheckHold ? focus : undefined;
         const pos=bot.entity.position;
-        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],stock:()=>{
-          if (!inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
+        return {scope,goal,position:[Math.floor(pos.x),Math.floor(pos.y),Math.floor(pos.z)],
+          inventoryRegistry:bot.registry?.itemsByName, stock:()=>{
+          if (this.bridge?.invSynced===false || bot.currentWindow || bot.inventory?.selectedItem ||
+              this.executor?.inventoryInFlight?.() || !inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
           const items=new Map<string,number>();
           for(const item of bot.inventory.items())if(/^[a-z0-9_:]{1,64}$/.test(item.name))items.set(item.name,(items.get(item.name)??0)+item.count);
           return [...items];
@@ -13365,6 +13367,13 @@ export class MinecraftWorld implements World {
     const identity = frame && this.receiptWindow?.identify(this.actionScope(), frame, mode.mode, parsed.steps);
     const receiptNow = Date.now();
     const settled = identity && (this.receiptWindow.read(identity.key, frame, receiptNow)
+      ?? this.receiptWindow.readDrainedStrike(identity.strike, frame, receiptNow, () => {
+        const bot = this.bridge?.bot;
+        const first = parsed.steps[0];
+        if (!bot || first?.skill !== 'attack' || this.combat?.active || this.reflexes?.environmentOwnerKind) return false;
+        const status = this.executor?.status();
+        return !!status && !status.hold && !status.running && status.waiting.length === 0 && absentMobTarget(bot, first);
+      })
       ?? this.receiptWindow.readDrained(identity.interaction, frame, receiptNow, () => {
         const bot = this.bridge?.bot;
         if (!bot?.entity?.onGround || this.combat?.active || this.reflexes?.environmentOwnerKind ||
@@ -13583,7 +13592,7 @@ export class MinecraftWorld implements World {
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
-      if (value && taskId !== undefined && !completed) this.receiptWindow?.admittedTask(taskId, identity?.key, identity?.interaction);
+      if (value && taskId !== undefined && !completed) this.receiptWindow?.admittedTask(taskId, identity?.key, identity?.interaction, identity?.strike);
       if (value && !completed && taskId!==undefined && bearing && directLeg && !isScoutOrDryRunTask)
         this.routeLegs?.start(taskId,bearing);
       // A queued leg can start somewhere else. Record only immutable feet at
