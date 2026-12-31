@@ -1851,7 +1851,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
 {"skill":"build","material":"torch","anchors":[[103,64,-31]]}
                                                  直接点格子:**不写 shape = 就这些格**(1-${PLACE_SPOTS_MAX} 个),贴哪一面由我挑;
                                                  单格也收 material+at:[x,y,z]，受理时明说转成 anchors；不与 anchors/on/shape 同用。
-                                                 那一格已经是这个方块就直接算做好。
+                                                 已有格要匹配指定朝向。活塞伸向用 material:"sticky_piston[facing=east]" 或顶层 face；on[].face 只管贴哪一面。
                                                  给 shape + 多锚点就按形状连片搭:line 2 个、rect 2 个(轴对齐的面,
                                                  两锚点须有一轴相等)、triangle 3 个、arc 3 个(过三点的弧)、
                                                  box 2 个(对角,fill: solid 实心/outline 只有外壳/edges 只有 12 条棱;
@@ -2961,6 +2961,29 @@ type StepParseResult = { steps: SkillCall[]; notes?: ParseNote[] }
 const MAX_STEP_ERRORS = 8;
 const MAX_DIAGNOSTIC_LOOKAHEAD = 32;
 
+// The clicked surface (on[i].face) is independent of the piston stroke.
+// Normalize before strayKeys: an explicit direction must survive the flat tool
+// schema, method serialization, and re-parsing of an already canonical call.
+function pistonIntent(c: Record<string, unknown>, at: string):
+    {material: string; state: string} | {error: string} | undefined {
+  const id = /^(?:minecraft:)?((?:sticky_)?piston)(?=\[|$)/.exec(str(c.material) ?? '');
+  if (!id) return;
+  const material = id[1]!;
+  const read = (value: unknown) => {
+    const m = /^(?:minecraft:)?((?:sticky_)?piston)\[facing=(east|west|south|north|up|down)\]$/.exec(str(value) ?? '');
+    return m?.[1] === material ? m[2] : undefined;
+  };
+  const directions: (string | undefined)[] = [];
+  if (str(c.material)?.includes('[')) directions.push(read(c.material));
+  if (c.state != null) directions.push(read(c.state));
+  if (c.face != null) directions.push(typeof c.face === 'string' && FACE_NAMES.includes(c.face as BlockFace) ? c.face : undefined);
+  if (!directions.length) return;
+  if (!directions[0] || directions.some(d => d !== directions[0])) {
+    return { error: `${at} 活塞伸出方向缺失或冲突。用 material:"${material}[facing=east]" 指定一个方向，on[].face 只指定参照面` };
+  }
+  return { material, state: `minecraft:${material}[facing=${directions[0]}]` };
+}
+
 function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, notes: ParseNote[]): { step: SkillCall } | { error: string } {
   const at = `第 ${i + 1} 步`;
   if (typeof item !== 'object' || item === null || Array.isArray(item)) {
@@ -3009,6 +3032,12 @@ function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, note
   }
   const targetError = collectTargetError(c);
   if (targetError) return { error: `${at} ${targetError}` };
+  const piston = spec.name === 'build' && c.blueprint == null ? pistonIntent(c, at) : undefined;
+  if (piston) {
+    if ('error' in piston) return piston;
+    const {face, state, ...rest} = c;
+    c = { ...rest, material:piston.material };
+  }
   const parsed = spec.parse ? spec.parse(c, at, marks) : parseByFields(spec, c, at, marks);
   if ('error' in parsed) return parsed;
   const step = parsed.step;
@@ -3019,6 +3048,7 @@ function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, note
       && (step as unknown as Record<string,unknown>)[f.key] === v.trim())
       notes.push({step:i+1,field:f.key,given:v,kind:'rewritten',as:JSON.stringify(v.trim())});
   }
+  if (piston && step.skill === 'build' && 'material' in step) step.state = piston.state;
   for (const n of [...(parsed.notes ?? []), ...strayKeys(spec, c)]) notes.push({ ...n, step: i + 1 });
   // 边界声明骑在规范步骤上;结构非法同样整批退回
   if (c.needs !== undefined) {

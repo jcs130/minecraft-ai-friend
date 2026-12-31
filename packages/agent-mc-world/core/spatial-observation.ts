@@ -790,8 +790,13 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
         : hits && body.unknown === 0 && body.clear !== null ? true : null;
       if (clear) bodyClearCount++;
       const fluid = body?.fluidHits?.[0]?.block;
+      // Only use properties of the visible target. A head alone never reveals its hidden base.
+      const piston = targetBlock === 'piston' || targetBlock === 'sticky_piston' || targetBlock === 'piston_head';
+      const props = piston ? s.target?.properties : undefined;
       return {
         at: s.at, target: targetBlock, clear,
+        ...(typeof props?.facing === 'string' ? { facing:props.facing } : {}),
+        ...(typeof props?.extended === 'boolean' ? { extended:props.extended } : {}),
         ...(s.crop ? {crop:s.crop} : {}),
         ...(s.below?.block ? { below: s.below.block } : {}),
         ...(hits?.[0]?.block ? { blocker: hits[0].block } : {}),
@@ -800,6 +805,8 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       };
     });
     return { kind: 'sites', status: data.status ?? 'complete', total: sites.length, unknownTargets, bodyClearCount,
+      ...(sites.some(s => s.target === 'piston_head')
+        ? { pistonHint: '活塞头是伸出部分。先断电核对基座与伸向，勿拆推头或直接判缺料。放置可用 material:"sticky_piston[facing=east]" 等指定方向。' } : {}),
       ...(sites.some(s => s.clear === null || s.fluid)
         ? { clearanceRule: 'clear 只判断身体碰撞，null 表示净空未核实；有水不算干岸。' } : {}),
       sites };

@@ -13719,7 +13719,7 @@ export class MinecraftWorld implements World {
         }
       }
       this.interruptIdle('task');
-    }, name);
+    }, name, name === 'mc_do' && !methodAdmission && args.queue == null);
     if (admitted) this.lastRunningQueuePoll = null;
     if (admitted && !completedImmediately) {
       const nextSkill = parsed.steps[0]?.skill;
