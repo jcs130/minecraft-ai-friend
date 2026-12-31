@@ -1139,7 +1139,7 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 
 **`DEFAULT_FIGHT` 为 `armed`。** 主动进场要求近战武器或可用远程武器，并继续检查血线等条件。
 
-`mc_policy` 提供 `ENV > FIGHT > TASK` 各层使用的参数，不能放宽物理/协议硬约束（例如 `combat.enabled=false` 时 `fight` 不生效、`travel:"place"` 不允许违反液体中的放置限制、`reserve` 不影响战斗武器选择）。Agent 可通过 `noFight:[]`、`fleeHealth:0`、`onHurt`、`stopMode`、`posture`、`avoidBlocks`、`avoidMobs` 以及单步 `goto.posture` / `attack.noRetreat` 自主决定交战、潜行、绕避、撤退或原地收手。
+`mc_policy` 提供 `ENV > FIGHT > TASK` 各层使用的参数，不能放宽物理/协议硬约束（例如 `combat.enabled=false` 时 `fight` 不生效、`travel:"place"` 不允许违反液体中的放置限制、`reserve` 不影响战斗武器选择）。Agent 可通过 `noFight:[]`、`fleeHealth:0`、`onHurt`、`stopMode`、`posture`、`avoidBlocks`、`avoidMobs` 以及单步 `goto.posture` / `attack.noRetreat` 自主决定交战、潜行、绕避、撤退或原地收手。日常赶路和结束潜行用 `posture:"auto"`。需要临时全局慢行时可设 `walkLimitSec`（1–3600 秒），到期或重连后恢复自动，单步姿态和潜行不受影响。默认值 0 维持原有长期步行设置。
 
 `reserve` 先从可产出目标掉落物的工具中排除名单项，再按等级选择。排除后无可用工具时，使用原候选中最好的工具，并在回执说明使用了保留项。例如两把镐都能产出时可保留铁镐，只有铁镐能产出钻石时仍使用铁镐。
 
