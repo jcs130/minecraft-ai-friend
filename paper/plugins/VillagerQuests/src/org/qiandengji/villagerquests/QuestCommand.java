@@ -141,7 +141,7 @@ final class QuestCommand implements TabExecutor {
             if (questId != null && !questId.equals(q.id)) continue;
             if (q.commission.type() != QuestType.GATHER) continue;
             Location at = plugin.villagers.location(q.commission.issuer());
-            if (at == null || at.getWorld() != p.getWorld() || at.distanceSquared(p.getLocation()) > plugin.deliverRadius * plugin.deliverRadius) {
+            if (!GuildBoard.withinDeliveryRange(at, p.getLocation(), plugin.deliverRadius)) {
                 plugin.tell(p, "请到" + plugin.name(q.commission.issuer()) + "身边再交付。");
                 away = true;
                 continue;
@@ -154,10 +154,7 @@ final class QuestCommand implements TabExecutor {
                 ItemStack stack = inv.getItem(i);
                 if (stack == null || stack.getType() != m) continue;
                 if (plugin.board.get(q.id) == null || plugin.board.get(q.id).status != Board.Status.ACCEPTED) break;
-                if (plugin.listeners.deliver(p, q.commission.issuer(), stack)) {
-                    any = true;
-                    inv.setItem(i, stack.getAmount() > 0 ? stack : null);
-                }
+                if (plugin.listeners.deliver(p, q.commission.issuer(), i)) any = true;
             }
             if (!any) plugin.tell(p, "背包里没有" + Templates.targetName(q.commission.target()) + "。");
             return !any ? "nothing_delivered" : q.status == Board.Status.COMPLETED ? "completed" : "progress";

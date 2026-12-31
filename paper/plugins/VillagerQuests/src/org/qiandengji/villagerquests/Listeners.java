@@ -3,8 +3,8 @@ package org.qiandengji.villagerquests;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.IntConsumer;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
@@ -102,10 +102,8 @@ final class Listeners implements Listener {
         Player p = event.getPlayer();
         if (!p.hasPermission("villagerquests.use")
                 || (plugin.villagers.spot(villager).entityUuid() != null && !p.isSneaking())) return;
-        ItemStack hand = p.getInventory().getItemInMainHand();
-        if (hand.getType() != Material.AIR && hand.getAmount() > 0 && deliver(p, villager, hand)) {
+        if (deliver(p, villager, p.getInventory().getHeldItemSlot())) {
             event.setCancelled(true);
-            p.getInventory().setItemInMainHand(hand.getAmount() > 0 ? hand : null);
             return;
         }
         if (!plugin.board.isHero(p.getUniqueId().toString())) {
@@ -114,16 +112,26 @@ final class Listeners implements Listener {
         }
     }
 
-    /** Delivers from the given stack. Items are removed only for the amount the board actually counted. */
-    boolean deliver(Player p, String villager, ItemStack stack) {
+    /** Complete the debit before reporting. A grant can immediately reuse the newly empty slot. */
+    boolean deliver(Player p, String villager, int slot) {
+        var inventory = p.getInventory();
+        ItemStack stack = inventory.getItem(slot);
+        if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) return false;
         String target = stack.getType().getKey().toString();
         String id = p.getUniqueId().toString();
         Board.Evidence e = new Board.Evidence("vqd-" + UUID.randomUUID(), Board.EvidenceKind.DELIVER, id, target, p.getWorld().getName(),
                 p.getLocation().getX(), p.getLocation().getY(), p.getLocation().getZ(), Math.min(64, stack.getAmount()), System.currentTimeMillis(), villager);
         Board.Outcome o = plugin.board.evidence(e);
-        if (o.quest() == null || o.counted() <= 0) return false;
-        stack.setAmount(stack.getAmount() - o.counted());
-        report(e, o);
+        return o.quest() != null && finishDelivery(stack.getAmount(), o.counted(),
+                remaining -> inventory.setItem(slot, remaining == 0 ? null : stack.asQuantity(remaining)),
+                () -> report(e, o));
+    }
+
+    static boolean finishDelivery(int offered, int counted, IntConsumer writeRemaining, Runnable report) {
+        if (counted <= 0 || counted > offered) return false;
+        writeRemaining.accept(offered - counted);
+        // report -> payOwed -> addItem may put a reward into this very slot.
+        report.run();
         return true;
     }
 

@@ -42,7 +42,7 @@ final class GuildBoard {
                 JsonObject value = result("observed");
                 JsonArray active = new JsonArray();
                 plugin.board.activeFor(actor).stream().filter(q -> now < q.deadlineAt && nativeIssuer(plugin, q))
-                        .forEach(q -> active.add(card(plugin, q)));
+                        .forEach(q -> active.add(card(plugin, player, q)));
                 value.add("active", active);
                 yield value;
             }
@@ -57,7 +57,7 @@ final class GuildBoard {
                 int before = selected.progress;
                 String status = plugin.questCommand.deliver(player, selected.id);
                 JsonObject value = result(status);
-                value.add("card", card(plugin, selected));
+                value.add("card", card(plugin, player, selected));
                 value.addProperty("counted", selected.progress - before);
                 yield value;
             }
@@ -77,7 +77,7 @@ final class GuildBoard {
         value.addProperty("pages", pages);
         value.addProperty("total", all.size());
         JsonArray entries = new JsonArray();
-        slice(all, current, LIST_SIZE).forEach(q -> entries.add(card(plugin, q)));
+        slice(all, current, LIST_SIZE).forEach(q -> entries.add(card(plugin, player, q)));
         value.add("cards", entries);
         return value;
     }
@@ -107,7 +107,7 @@ final class GuildBoard {
                     : QuestCommand.accept(plugin, player, selected.id);
         }
         JsonObject value = result(status);
-        value.add("card", card(plugin, selected));
+        value.add("card", card(plugin, player, selected));
         return value;
     }
 
@@ -132,7 +132,18 @@ final class GuildBoard {
         return q.status == Board.Status.OPEN && now < q.deadlineAt && plugin.villagers.location(q.commission.issuer()) != null;
     }
 
-    private static JsonObject card(VillagerQuestsPlugin plugin, Board.Quest q) {
+    /** Same test for observation and delivery. Block coordinates in a card are only a landmark. */
+    static boolean withinDeliveryRange(Location at, Location observer, double radius) {
+        return at != null && observer != null && at.getWorld() != null && at.getWorld() == observer.getWorld()
+                && allowsDistance(at.distanceSquared(observer), radius);
+    }
+
+    static boolean allowsDistance(double distanceSquared, double radius) {
+        return Double.isFinite(radius) && radius >= 0 && Double.isFinite(distanceSquared)
+                && distanceSquared >= 0 && distanceSquared <= radius * radius;
+    }
+
+    private static JsonObject card(VillagerQuestsPlugin plugin, Player player, Board.Quest q) {
         Commission c = q.commission;
         JsonObject value = new JsonObject();
         value.addProperty("id", q.id);
@@ -154,6 +165,10 @@ final class GuildBoard {
             point.addProperty("x", at.getBlockX());
             point.addProperty("y", at.getBlockY());
             point.addProperty("z", at.getBlockZ());
+            if (c.type() == QuestType.GATHER && Double.isFinite(plugin.deliverRadius) && plugin.deliverRadius >= 0) {
+                point.addProperty("deliverRadius", plugin.deliverRadius);
+                point.addProperty("withinDeliverRadius", withinDeliveryRange(at, player.getLocation(), plugin.deliverRadius));
+            }
             value.add("location", point);
         }
         return value;
