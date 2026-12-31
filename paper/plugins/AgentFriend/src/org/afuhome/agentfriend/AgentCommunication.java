@@ -287,6 +287,9 @@ final class AgentCommunication {
             state.addProperty("schemaVersion",1);
             state.addProperty("type","MC_GUILD_STATUS");
             state.addProperty("actorId",p.getUniqueId().toString());
+            state.addProperty("scope", "self");
+            state.addProperty("readOnly", true);
+            stamp(p, state);
             send(p,"MC_GUILD_STATUS",state);return;
         }
         if(root.equals("guild") && args.length>=2 && args[1].equalsIgnoreCase("board")) {

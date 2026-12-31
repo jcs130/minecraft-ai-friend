@@ -126,6 +126,11 @@ final class TaskJournalModel {
             if (!accept.isEmpty()) out.addProperty("acceptCommand", accept);
         }
         for (String field : FIELDS) if (source.has(field)) out.add(field, source.get(field).deepCopy());
+        if (system.equals("contract") && !run.isEmpty() && id.equals(text(source, "activeId", ""))
+                && Set.of("in_progress", "ready_to_turn_in").contains(journalState)
+                && out.get("taskKey").getAsString().equals(text(source, "taskKey", ""))
+                && source.get("deliveryRequirement") instanceof JsonObject need)
+            out.add("deliveryRequirement", need.deepCopy());
         if (!interrupted && !submit.isEmpty() && (!source.has("canSubmit") || flag(source,"canSubmit"))
                 && !Set.of("complete", "cancelled", "expired", "failed", "unavailable", "idle").contains(out.get("state").getAsString())) {
             String command = command(submit, fallbackRead);
@@ -191,7 +196,7 @@ final class TaskJournalModel {
         JsonObject shortRow = new JsonObject();
         shortRow.addProperty("detailsOmitted", true);
         for (String field : List.of("itemId", "taskKey", "group", "sourceSystem", "sourceId", "runId", "title", "state",
-                "sourceState", "journalState", "phase", "progress", "target",
+                "sourceState", "journalState", "phase", "progress", "target", "deliveryRequirement",
                 "partyRequirement", "companionEligible", "requiredFloor", "partyProof", "trialRoom", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt", "detailsCommand",
                 "nextCommand", "contactState", "interactionCommand", "travelCommand", "destination", "nextAction",
                 "acceptCommand", "journalSubmitCommand", "stage", "stages", "id", "kind", "parentId", "requires", "linkedTaskKey")) {

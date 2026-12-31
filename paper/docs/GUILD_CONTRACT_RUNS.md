@@ -47,3 +47,40 @@
 清层时须有服务器确认的同一场次和房间。伙伴在场时，一方须对本房怪物造成有效伤害，时间不得早于已知接单时间。普通结伴委托的 `partyProof` 为 `teammate`、`novice_teammate` 或 `companion_in_combat`，`trialRoom` 为 `<试炼场次UUID>:<楼层>`，与公会委托的 `runId` 各自独立。确认达成、交付和领奖仍依原有个人账本。补充字段不会追授旧场次、额外发奖、提升人数或难度。
 
 `MC_TRIAL_STATE.assembly` 和 `MC_TRIAL_ASSEMBLY` 增加 `registeredCount` 和 `absentCount`。队友未报到时会带 `absenceReason=party_member_not_checked_in`；先提醒等待，明确确认后可仅由合格的在场者先行。未报到身份不对外展开。45 秒内发生人员变化或缺装变化，旧确认失效，需重新核对。
+
+## 本人交物单的随身需求
+
+查询 `/mycli guild status --json` 读 `MC_GUILD_STATUS`。查询 `/mycli journal mine 1 --json` 读 `MC_JOURNAL.items[]` 的 `sourceSystem=contract` 行，按实际页数翻页。普通 `/mycli guild status` 保留文字提示。`MC_MARKET_STATUS` 仍由任务市场产生，动态看板不生成虚假的市场阶段。
+
+只从当前连接的服务端消息读取。先核对同一角色、`scope=self`、`readOnly=true`、委托 ID 和原始批次。公会状态使用 `actorId`、`activeId`，个人日志使用外层 `subjectUuid` 和条目 `sourceId`。`taskKey` 必须为 `contract:<委托ID>:<runId>`。两个视图只更新同一条需求。不同连接按 `sessionId` 隔离，同一连接用 `sequence` 和 `observedAt` 区分采样，迟到的旧状态不能覆盖新状态。
+
+以下为虚构的公会状态节选。日志行沿用同一 `deliveryRequirement`，日志的顶层 `itemId` 仍标识任务行。
+
+```json
+{
+  "schemaVersion": 1,
+  "type": "MC_GUILD_STATUS",
+  "scope": "self",
+  "readOnly": true,
+  "actorId": "c1f50000-0000-4000-8000-000000000001",
+  "activeId": "db_20261231_supply_engineering_stone",
+  "runId": "fe200000-0000-4000-8000-000000000002",
+  "taskKey": "contract:db_20261231_supply_engineering_stone:fe200000-0000-4000-8000-000000000002",
+  "status": "active",
+  "progress": 7,
+  "target": 24,
+  "deliveryRequirement": {
+    "itemId": "minecraft:stone_bricks",
+    "quantity": 24,
+    "progress": 7,
+    "remaining": 17,
+    "inventory": "player_storage",
+    "plainOnly": true
+  }
+}
+```
+
+- 仅当前可核对的 `DONATE` 在办、待交付阶段提供此字段。动态单从接取时保存的定义读取。同一市场任务换阶段后重新查询，沿用现有阶段号与提交命令。
+- `quantity` 是目标。`progress` 是此刻可交的随身数量，上限为目标。按提交时相同的 Bukkit `storageContents` 和普通物品相似性判断。副手、装备、额外背包、仓库和有额外自定义属性的同种物品不计。移走物品后进度可下降。保留已有物品至目标数量，缺口为 `remaining`。
+- `ready_to_submit` 与日志的 `ready_to_turn_in` 只说明材料备齐。仍须核对原批次交付结果和 `deliveryStatus`。目标箱满或不可用时遵循 `MC_GUILD_DELIVERY` 的拒绝原因，不消耗材料。接收箱清单也不能代替奖励回执。
+- 未提供字段时不猜测物品、来源或数量。数据缺失和查询失败不代表结算成功。过期、放弃、换单、历史行不继续沿用旧需求。客户端可在本地预留，服务端查询不锁定、取走或发放物品。

@@ -71,6 +71,24 @@ final class GuildContractRuns {
         out.addProperty("requiredFloor", floor);
     }
 
+    /** A read-only inventory snapshot. Never infer delivery, payment or a reservation from the count. */
+    static void describeDonation(JsonObject state, String id, String itemId, int quantity, int progress) {
+        if (!state.has("runId") || !state.has("taskKey") || !state.has("activeId") || !state.has("status")
+                || !id.equals(state.get("activeId").getAsString())
+                || !Set.of("active", "ready_to_submit").contains(state.get("status").getAsString())
+                || quantity <= 0 || progress < 0 || progress > quantity) return;
+        String run = state.get("runId").getAsString();
+        if (!run.matches(UUID_PATTERN) || !("contract:" + id + ":" + run).equals(state.get("taskKey").getAsString())) return;
+        JsonObject need = new JsonObject();
+        need.addProperty("itemId", itemId);
+        need.addProperty("quantity", quantity);
+        need.addProperty("progress", progress);
+        need.addProperty("remaining", quantity - progress);
+        need.addProperty("inventory", "player_storage");
+        need.addProperty("plainOnly", true);
+        state.add("deliveryRequirement", need);
+    }
+
     static void identify(ConfigurationSection config, UUID owner, String id, JsonObject out) {
         String run = run(config, owner, id);
         if (run.isEmpty()) return;
