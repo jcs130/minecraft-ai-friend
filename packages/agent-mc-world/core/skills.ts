@@ -966,6 +966,10 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
     return { error: `${at} use 的 at 要 [x,y,z](${RELATIVE_HINT})${markMissNote(c.at, marks)}` };
   }
   const target = str(c.target);
+  if (!useAt && target && /^\d+$/.test(target))
+    return {error: at+' use.target 要现场实体类型，数字编号单独放 entityId。先核对实体身份，不把报价号当实体编号'};
+  if (!useAt && item && nativeMerchant(item) && (!target || target === item || target === '村民' || target === '流浪商人'))
+    return {error: at+' '+item+' 是实体类型，不能作手中物品。查原版报价用 '+JSON.stringify({skill:'use',target:item})+'。插件角色按现场真实类型和 entityId 交互，勿猜 index'};
   let entityId: number | undefined;
   if (c.entityId !== undefined) {
     if (useAt) return { error: `${at} ${USE_TARGET_CONFLICT}` };

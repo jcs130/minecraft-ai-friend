@@ -6,6 +6,7 @@
  * 游戏 ID 采用组合命名(acacia_log = 金合欢 + 原木)，因此只枚举不规则整词。
  * 无法组合的名称返回原始 ID，表示中文词表未覆盖。
  */
+import { villagerProfessions } from '../src/contracts/villager-profession.ts';
 import { isRealId, type NameRegistry } from './chests.ts';
 
 /**
@@ -319,10 +320,7 @@ export function zhEntity(name: string): string {
  * 村民职业,下标即网络元数据 villagerProfession 的注册表序(1.20.6)。
  * 两点台架实锚:none=0、farmer=5;其余按原版注册表字母序推齐。
  */
-export const VILLAGER_PROFESSION_ZH: readonly string[] = [
-  '还没有职业', '盔甲匠', '屠夫', '制图师', '牧师', '农民', '渔夫', '制箭师',
-  '皮匠', '图书管理员', '石匠', '傻子', '牧羊人', '工具匠', '武器匠',
-];
+export const VILLAGER_PROFESSION_ZH: readonly string[] = villagerProfessions.map(p=>p.label);
 
 export function zhBiome(name: string): string {
   return BIOMES[name.replace(/^minecraft:/, '')] ?? name;

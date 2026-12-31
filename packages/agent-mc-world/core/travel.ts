@@ -1859,6 +1859,10 @@ export async function gotoGoal(
       }
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       if (initialHull && floatingBoatUnderfoot(bot)?.entity === initialHull.entity) throw stallBlocked(bot, err.stall, 0);
+      // A staged goto has a water-aware recovery. Dry-corridor probes and
+      // a parkour retry cannot resolve a swimmer wedged under an overhang.
+      if (stagedDeparture && !initialHull && bodyInWater(bot) && !flightState(bot).flying
+        && !sneakDeparture(bot) && !floatingBoatUnderfoot(bot)) throw stallBlocked(bot, err.stall, null);
       unwedged = await unwedgeBody(bot, ctx);
       if (unwedged < UNWEDGE_MOVED) {
         const clearedFoliage = await clearBlockingFoliageForUnwedge(bot, ctx);

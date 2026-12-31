@@ -3,9 +3,10 @@ import type { Bot } from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
-import { assertExactCollectTarget, collectVisible, skillCollect } from '../core/skills-gather.ts';
+import { assertExactCollectTarget, collectVisible, skillCollect, skillFind } from '../core/skills-gather.ts';
 import { structureProtectionNote } from '../core/navigation-stewardship.ts';
 import { skillHarvest } from '../core/skills-harvest.ts';
+import { FindObservationCache } from '../core/search-observation.ts';
 import { cropAgeAt } from '../core/terrain.ts';
 import { diagText } from '../core/travel.ts';
 import type { SkillContext } from '../core/skill-context.ts';
@@ -65,6 +66,31 @@ describe('exact crop cells at the Mineflayer boundary', () => {
       { aborted: () => false } as SkillContext)).rejects.toMatchObject({ code: 'target-not-visible' });
     expect(diagText({ kind: 'noStand' })).toContain('只需水平接近时用二维 [x, z]');
     expect(diagText({ kind: 'noSupport', at: { x: 1, y: 70, z: 2 } })).toContain('先核对实际脚部高度');
+  });
+
+  it('reports only the named immature cell and prefers actual visible ripe crops beyond the display limit', async () => {
+    const h = methodHarness('1.21.11');
+    const bot = h.bot as unknown as Bot;
+    const ctx = { aborted: () => false, search: { history: new FindObservationCache(),
+      scope: () => ({ realm: 'fixture', dimension: 'overworld', connectionGeneration: 1 }) } } as SkillContext;
+    try {
+      const field = Array.from({length: 10}, (_,i) => new Vec3(2 + Math.floor(i / 5), 64, i % 5 - 2));
+      const first = field[2], last = field.at(-1)!;
+      for (const cell of field) {
+        h.set(cell.x, 63, cell.z, 'farmland');
+        h.set(cell.x, cell.y, cell.z, cell === last ? bot.registry.blocksByName.wheat.maxStateId : bot.registry.blocksByName.wheat.minStateId);
+      }
+      const dig = vi.fn();
+      Object.assign(bot, { findBlocks: () => field, canDigBlock: () => true, canSeeBlock: () => true, dig });
+      Object.assign(bot.world, { raycast: () => null });
+      await expect(skillCollect(bot, 'wheat', 1, ctx, false, true, undefined, first)).rejects.toMatchObject({
+        code: 'target-not-ready', message: expect.stringMatching(/指定格/),
+      });
+      const found = await skillFind(bot, 'wheat', undefined, 12, ctx);
+      expect(found).toMatch(/blockAt=\(3, 64, 2\).*?已成熟/);
+      expect(found.indexOf('已成熟')).toBeLessThan(found.indexOf('未成熟'));
+      expect(dig).not.toHaveBeenCalled();
+    } finally { h.close(); }
   });
 
   it('tries a close native path to a drop whose item position is inside the partial farmland voxel', async () => {

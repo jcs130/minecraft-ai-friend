@@ -164,3 +164,56 @@ it('keeps native merchant quotation behavior and closes its completed read windo
   expect(h.raw.currentWindow).toBeNull();
   expect(h.raw._client.listeners('trade_list')).toEqual([h.preserved]);
 });
+
+function sale(outcome:'debit-credit'|'no-delta'|'window-changed'|'unconfirmed') {
+  const h=fixture('minecraft:merchant');
+  const recordObservation=vi.fn(), partial=vi.fn();
+  Object.assign(h.entity, {metadata:[{villagerProfession:5}]});
+  const items=[{name:'wheat',count:19}];
+  const payment=vi.fn(async () => {
+    if(outcome==='unconfirmed') throw new Error('close during confirmation');
+    if(outcome==='debit-credit') {
+      items[0].count=4;
+      items.push({name:'emerald',count:1});
+    }
+  });
+  Object.assign(h.raw.inventory,{items:()=>items});
+  setTimeout(()=>{
+    Object.assign(h.menu,{trades:[{inputItem1:{name:'wheat',count:20}, realPrice:15,hasItem2:false,
+      outputItem:{name:'emerald',count:1}, tradeDisabled:false,nbTradeUses:2,maximumNbTradeUses:12}],trade:payment});
+    if(outcome==='window-changed') h.raw.currentWindow = {...h.menu};
+    h.menu.emit('ready');
+  },1);
+  const result=skillTrade(h.bot,{target:'villager',index:1,item:'wheat'},Object.assign(h.ctx,{recordObservation,partial}));
+  return {h,result,payment,recordObservation,partial};
+}
+
+it('projects a settled profession sale only after the matching native window closes and the bag changes',async()=>{
+  const h=sale('debit-credit');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(await h.result).toContain('成交 1 次');
+  expect(h.recordObservation).toHaveBeenCalledWith(expect.objectContaining({kind:'merchant-trade',profession:'农民',
+    offer:1,matched:true,tradeSubmitted:true,inputs:[{item:'wheat',count:15}],output:{item:'emerald',count:1}}));
+  expect(h.h.raw.currentWindow).toBeNull();
+  expect(h.payment).toHaveBeenCalledOnce();
+  expect(h.partial).not.toHaveBeenCalled();
+});
+
+it.each(['unconfirmed','no-delta'] as const)('keeps %s as an uncertain payment, with no blind retry',async outcome=>{
+  const h=sale(outcome);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(await h.result).toMatch(/先.*[背库]/);
+  expect(h.payment).toHaveBeenCalledOnce();
+  expect(h.partial).toHaveBeenCalledOnce();
+  expect(h.recordObservation).toHaveBeenCalledWith(expect.objectContaining({matched:false}));
+});
+
+it('rejects a replacement screen even when its id is reused before spending',async()=>{
+  const h=sale('window-changed');
+  const caught=expect(h.result).rejects.toThrow('未付款');
+  await vi.advanceTimersByTimeAsync(300);
+  await caught;
+  expect(h.payment).not.toHaveBeenCalled();
+  expect(h.h.raw.currentWindow?.id).toBe(h.h.menu.id);
+  expect(h.recordObservation).not.toHaveBeenCalled();
+});

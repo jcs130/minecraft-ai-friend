@@ -6,6 +6,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
+import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
 import { goalCraftOption, goalCraftText } from './goal-craft-option.ts';
 import { reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
@@ -183,7 +184,7 @@ import { IdleBehaviorController, IdlePresentationContext, type IdleBehaviorScene
 import { sampleIdleActions, executeIdleAction } from './idle-actions.ts';
 import { SpeechMotionWatcher, pickSpeechIdleAction, type SpeechMotionCue } from './speech-motion-bridge.ts';
 import { IdleRoamAttention, IdleRoamBlocked, idleRoamOwnsPath } from './idle-roam.ts';
-import { bossBarChange, classifyBossBarTitle, readBossBar, readBossBarHud, renderBossBarHud, type BossBarReading } from './boss-bar.ts';
+import { bossBarChange, compassBoundaryJitter, isNavigationBar, classifyBossBarTitle, readBossBar, readBossBarHud, renderBossBarHud, type BossBarReading } from './boss-bar.ts';
 import { readServerDisplay, renderServerDisplayHud, scoreRowText } from './server-display.ts';
 import { minecraftTextComponent } from './text-component.ts';
 import { richTextAnnotation } from './rich-text.mjs';
@@ -317,7 +318,7 @@ import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { availableStorageRecord, containerStacks, readOnlyObserved } from './containers.ts';
 import { idlePreparation, leisureItem } from './idle-preparation.ts';
 import { invItemNamed, itemsInReach } from './inventory.ts';
-import { consumesOpenWindow, selectionMenuTitle, viewOnlyWindow } from './window-semantics.ts';
+import { consumesOpenWindow, isEntityMenu, selectionMenuTitle, viewOnlyWindow } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout, type WindowReadout } from './window-readout.ts';
 import { serverWindows } from './orphan-windows.ts';
 import { DetachedStorageWindow, detachedStorageMatcher, type DetachedStorageOpener } from './detached-storage-window.ts';
@@ -3049,7 +3050,7 @@ export class MinecraftWorld implements World {
       && goals.every(g => !g.recheckHold && (g.status==='paused' || g.status==='blocked' || deferredSlots.includes(g.slot)))
       && (deferredSlots.length>0 || goals.every(g=>g.status==='blocked'))
       ? (deferredSlots.length ? deferredSlots : goals.map(g=>g.slot)) : undefined;
-    return {...view, regionReviewSlots, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    return {...view, regionReviewSlots, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + evidenceExcerpt(deferred.join('；'),140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -3115,9 +3116,7 @@ export class MinecraftWorld implements World {
       if (extraGoalLines.length) {
         const extra = extraGoalLines.join('\n');
         const maxBase = Math.max(265, 485 - extra.length - 1);
-        const base = goalPart.text.length > maxBase
-          ? goalPart.text.slice(0, maxBase - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…'
-          : goalPart.text;
+        const base = evidenceExcerpt(goalPart.text,maxBase);
         goalPart.text = base + '\n' + extra;
       }
     }
@@ -3462,10 +3461,10 @@ export class MinecraftWorld implements World {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
-      slot: g.slot, revision: g.revision ?? 1, text: display(g).text.slice(0, 120),
+      slot: g.slot, revision: g.revision ?? 1, text: evidenceExcerpt(display(g).text,120),
       next: attention.route
-        ? progress.next.do.slice(0,45)+'；'+attention.route.slice(0,72)
-        : progress.next.do.slice(0,120), completed: progress.completed, total: progress.total,
+        ? evidenceExcerpt(progress.next.do,45)+'；'+evidenceExcerpt(attention.route,72)
+        : evidenceExcerpt(progress.next.do,120), completed: progress.completed, total: progress.total,
       ...(g.kind === 'build' || g.kind === '建造' || g.blueprint ? { isBuild: true } : {}),
       ...(Number.isFinite(g.at) && now >= g.at ? { ageMinutes: Math.floor((now - g.at) / 60_000) } : {}),
     } : undefined;
@@ -3486,7 +3485,7 @@ export class MinecraftWorld implements World {
       !g.recheckHold && g.blockerReason && g.blockedSince && g.blockedSince<=now)
       .sort((a,b)=>b.blockedSince!-a.blockedSince!)[0];
     const obstacle = last && last.blockerReason ? {
-      slot:last.slot, revision:last.revision ?? 1, reason:last.blockerReason.slice(0,120),
+      slot:last.slot, revision:last.revision ?? 1, reason:evidenceExcerpt(last.blockerReason,120),
     } : undefined;
     const projectHold = obstacle && attention.project && stalled && stalled.length > 1
       ? goals.find(g => g.slot === attention.project!.slot && stalled.includes(g.slot)
@@ -3513,7 +3512,7 @@ export class MinecraftWorld implements World {
       return [{
         slot: g.slot,
         revision: g.revision ?? 1,
-        text: g.text.slice(0, 120),
+        text: evidenceExcerpt(g.text,120),
         blueprintKey: bpKey,
         ...(binding?.anchor ? { anchor: binding.anchor as readonly [number, number, number] } : {}),
         missingItem: short.item,
@@ -3544,7 +3543,7 @@ export class MinecraftWorld implements World {
             obstacle: {
               slot: mixLastBlocked.slot,
               revision: mixLastBlocked.revision ?? 1,
-              reason: mixLastBlocked.blockerReason.slice(0, 120),
+              reason: evidenceExcerpt(mixLastBlocked.blockerReason,120),
             },
           } : {}),
         }
@@ -4273,15 +4272,7 @@ export class MinecraftWorld implements World {
         environmentOwnerKind: this.reflexes?.environmentOwnerKind ?? null,
       }),
       showTempo: () => this.showTempo(),
-      onDrain: (info) => {
-        const w = this.bridge?.bot?.currentWindow;
-        if (w && (info?.lastSkill === 'menu_click' || info?.lastSkill === 'swap_hands')) {
-          this.interactiveMenuGrace = { window: w, until: Date.now() + 45_000 };
-          return;
-        }
-        this.interactiveMenuGrace = null;
-        this.closeStrayWindow();
-      },
+      onDrain: (info) => this.onWindowDrain(info?.lastSkill),
       onQueueTail: (notice) => this.onQueueTail(notice),
       spawnNote: () => this.freshSpawnNote(),
       serverFeedbackSince: (startedAt) => this.freshServerFeedback(startedAt),
@@ -4776,6 +4767,15 @@ export class MinecraftWorld implements World {
   private chatDeliverySequence = 0;
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
+  private onWindowDrain(skill?: SkillCall['skill']): void {
+    const window = this.bridge?.bot?.currentWindow;
+    if (window && (skill === 'menu_click' || skill === 'swap_hands' || (skill === 'use' && isEntityMenu(window)))) {
+      this.interactiveMenuGrace = { window, until: Date.now() + 45_000 };
+      return;
+    }
+    this.interactiveMenuGrace = null;
+    this.closeStrayWindow();
+  }
   private interactiveMenuGrace: { window: NonNullable<Bot['currentWindow']>; until: number } | null = null;
   private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
     const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
@@ -7896,7 +7896,7 @@ export class MinecraftWorld implements World {
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage+(point?.text??'')+
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+evidenceExcerpt(next.do,96)+shortage+(point?.text??'')+
             (corrections.length?'\n'+blockCorrectionText(corrections):'')+
             (pendingMeasures.length?'\n'+goalMeasuresText(pendingMeasures):''),
             data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{}),...(corrections.length?{blockCorrections:corrections}:{})}}:{}),
@@ -8737,12 +8737,12 @@ export class MinecraftWorld implements World {
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const display=stockTitleView(focus.ordered,this.liveGoalStock(focus.ordered,'display'));
-      const goalsLine = (this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
-      const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
+      const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+        ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
+      const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
       const last = this.lastFinishedTask;
-      const lastTaskLine = renderLastTaskReadout(last
-        ? { ...last, at: nowIso(this.timezone, new Date(last.at)) } : null).slice(0, 600);
+      const lastTaskLine = evidenceExcerpt(renderLastTaskReadout(last
+        ? { ...last, at: nowIso(this.timezone, new Date(last.at)) } : null),600);
       const taskPack = [
         `[现场快照] 世界:${world.key} 维度:${dimensionOf(bot)} 脚格:[${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}] 血量:${Math.round(bot.health)} 饥饿:${Math.round(bot.food)}`,
         `[背包前20项] ${invLine}`,
@@ -9715,7 +9715,7 @@ export class MinecraftWorld implements World {
       const records = this.mergedStorageRecords(snap.dimension);
       const bot = this.bridge?.bot;
       const win = bot?.currentWindow;
-      const opened = win && !viewOnlyWindow(win.title) && !selectionMenuTitle(win.title)
+      const opened = win && !viewOnlyWindow(win.title) && !selectionMenuTitle(win.title, win)
         ? { title: minecraftTextComponent(win.title) || '容器',
             items: containerStacks(win, bot.registry as never).items }
         : null;
@@ -9822,7 +9822,7 @@ export class MinecraftWorld implements World {
           if (step.outcome === 'ok') { resolved.add(key); continue; }
           if (row.kind !== 'blocked' && row.kind !== 'partial') continue;
           const why = step.decision?.reason ?? step.why ?? detail.split('受阻：').at(-1) ?? '';
-          return ('工地 ' + key + ' 最近受阻 #' + row.taskId + '（历史，须复核）：' + why.split('\n')[0]).slice(0, 170);
+          return evidenceExcerpt('工地 ' + key + ' 最近受阻 #' + row.taskId + '（历史，须复核）：' + why.split('\n')[0],170);
         }
       }
     }
@@ -9832,7 +9832,7 @@ export class MinecraftWorld implements World {
     if (!issue || /chat|command|voice|say/u.test(issue.skill ?? '') || (issue.skill === 'build'
       && /蓝图「|^「/u.test((issue.what ?? '') + (issue.detail?.text ?? '')))) return;
     return '最近一次任务#' + last.taskId + ' ' + last.kind + '：'
-      + [issue.skill,issue.decision?.reason,issue.detail?.text].filter(Boolean).join(' ').slice(0,170);
+      + evidenceExcerpt([issue.skill,issue.decision?.reason,issue.detail?.text].filter(Boolean).join(' '),170);
   }
 
 
@@ -15760,11 +15760,13 @@ export class MinecraftWorld implements World {
       // the inference view without losing evidence or changing the HUD.
       const reason = bossBarChange(previous, current) ??
         (previous && previous.title !== current.title && bossBarChange(previous,current,10,false) === 'stage' ? 'timer' : null);
+      if (reason === 'stage' && previous && compassBoundaryJitter(previous, current)) return;
       hudBars.set(key, current);
       if (!reason) return;
       const name = current.kind === 'boss' ? 'Boss 血条' : '顶部状态条';
       const level = current.kind === 'boss' ? '血量剩' : '状态条进度为';
-      const text = reason === 'appeared' ? `出现了${name}:${current.title}。`
+      const text = isNavigationBar(current) ? `导航参考：${current.title}（距离不代表到达或验收）。`
+        : reason === 'appeared' ? `出现了${name}:${current.title}。`
         : `${current.title}${current.progress === null ? '' : ' ' + level + ' ' + Math.round(current.progress * 100) + '%'}。`;
       this.emit('minecraft.event', '[Minecraft] ' + text, reason === 'appeared', {
         // A tick must not enqueue a wake before the host filters the rendered text.

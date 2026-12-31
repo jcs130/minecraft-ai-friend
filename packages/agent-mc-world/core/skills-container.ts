@@ -785,7 +785,7 @@ async function stowIntoOne(
       ? new SkillBlocked(`${where}打不开:${why}`, err.scene, err.source, err.code, err.decision)
       : new SkillBlocked(`${where}打不开:${why}`);
   }
-  const menu = selectionMenuTitle(chest.title);
+  const menu = selectionMenuTitle(chest.title, chest);
   if (menu) {
     show.closeWindow(chest as never, () => chest.close());
     rememberNonStorageMenu(bot, target);
@@ -1247,7 +1247,7 @@ export async function skillCompact(bot: Bot, ctx: SkillContext): Promise<string>
   if (!win || win.inventoryStart <= 0 || win.inventoryEnd <= win.inventoryStart) {
     throw new SkillBlocked('当前没有打开可整理的容器；先用 use 打开箱子，或输入服务端提供的打开仓库命令');
   }
-  const menu = selectionMenuTitle(win.title);
+  const menu = selectionMenuTitle(win.title, win);
   if (menu) {
     bot.closeWindow(win);
     throw new SkillBlocked(`${menu}是选择菜单，图标不是实际物品，不能整理`);
@@ -1426,7 +1426,7 @@ export async function stowIntoOpenWindow(
   if (!win || win.inventoryStart <= 0 || win.inventoryEnd <= win.inventoryStart) {
     throw new SkillBlocked('当前没有打开可存东西的容器窗口;先用 use 打开要存入的物品或容器');
   }
-  const menu = selectionMenuTitle(win.title);
+  const menu = selectionMenuTitle(win.title, win);
   if (menu) {
     bot.closeWindow(win);
     throw new SkillBlocked(`${menu}是领奖或选择菜单，槽位图标是按钮，不是可存放物品的容器；改用真正可存放的箱子`);
@@ -2038,7 +2038,7 @@ export async function takeFromOpenWindow(
   if (!win || win.inventoryStart <= 0 || win.inventoryEnd <= win.inventoryStart) {
     throw new SkillBlocked('当前没有打开可取东西的容器窗口;先用 use 打开要取物的窗口');
   }
-  const menu = selectionMenuTitle(win.title);
+  const menu = selectionMenuTitle(win.title, win);
   if (menu) {
     bot.closeWindow(win);
     throw new SkillBlocked(`${menu}是选择菜单，槽位图标是按钮，不是可取走的物品；请使用菜单操作或服务端提供的文字命令`);
@@ -2282,7 +2282,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
       notes.push(`${at} 打不开:${why}`);
       continue;
     }
-    const menu = selectionMenuTitle(chest.title);
+    const menu = selectionMenuTitle(chest.title, chest);
     if (menu) {
       show.closeWindow(chest as never, () => chest.close());
       if (!target.entity) rememberNonStorageMenu(bot, target);

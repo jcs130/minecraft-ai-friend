@@ -29,7 +29,7 @@ function rangeOf(win: Window, call: Call): { start: number; end: number } {
   if ((call.target ?? 'inventory') === 'open') {
     if (win.id === 0 || win.inventoryStart <= 0) throw new SkillBlocked('整理当前容器须先打开真实储物窗口');
     assertStorageWritable(win);
-    const menu = selectionMenuTitle(win.title);
+    const menu = selectionMenuTitle(win.title, win);
     if (menu) throw new SkillBlocked(`${menu}是选择菜单，图标不是储物物品`);
     if (!/generic_9x[1-6]|generic_3x3|hopper|shulker|chest|dispenser|dropper/i.test(String(win.type)))
       throw new SkillBlocked(`窗口类型 ${win.type} 未声明普通储物槽；工作站输入/输出格不能按仓库排序`);

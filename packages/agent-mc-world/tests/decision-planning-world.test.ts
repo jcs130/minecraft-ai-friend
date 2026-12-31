@@ -6,6 +6,7 @@ import { skillUse } from '../core/skills-interact.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { expect,it,vi } from 'vitest';
 import { methodHarness } from './method-harness.ts';
+import { storageWindow, isEntityMenu } from '../core/window-semantics.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 
 function fixture() {
@@ -138,6 +139,45 @@ it.each([
     expect(win.trade).not.toHaveBeenCalled();
     expect(bot.currentWindow).toBe(replaces?replacement:null);
   } finally { h.close(); }
+});
+
+it('keeps a targeted player menu readable and never treats its icons as transferable stock',async()=>{
+  const h=fixture();
+  try {
+    const bot=h.bot as unknown as Bot;
+    bot.physicsEnabled=false;
+    bot.world.raycast=()=>null;
+    bot.lookAt=vi.fn(async()=>{});
+    bot.entities[7]={id:7,type:'player',name:'player',username:'Fixture',position:new Vec3(1.5,64,0.5),
+      isValid:true,height:1.8,metadata:[]} as unknown as Bot['entity'];
+    // methodHarness constructs its executor independently of World.start.
+    (h.exec as any).opts.onDrain = (info?:{lastSkill?:string})=>(h.world as any).onWindowDrain(info?.lastSkill);
+    const menu={id:12,type:'minecraft:generic_9x3',title:'Town counter',slots:Array(63).fill(null),
+      inventoryStart:27,inventoryEnd:63};
+    menu.slots[4]={type:1,name:'wheat',count:9};
+    const clickWindow=vi.fn();
+    const useOn=vi.fn(()=>{Object.assign(bot,{currentWindow:menu});bot.emit('windowOpen',menu as never);});
+    const closeWindow=vi.fn(()=>{Object.assign(bot,{currentWindow:null});});
+    Object.assign(bot,{useOn,closeWindow,clickWindow});
+    const run=(args:unknown)=>h.world.tools().find(t=>t.name==='mc_do')!.handler(args as never,h.ctx);
+    await run({steps:[{skill:'use',target:'player',entityId:7}]});
+    await vi.waitFor(()=>expect((h.world as any).lastFinishedTask?.steps?.[0]?.outcome).toBe('ok'),{timeout:3200});
+    await vi.waitFor(()=>expect((h.world as any).interactiveMenuGrace?.window).toBe(menu),{timeout:2000});
+    expect(closeWindow).not.toHaveBeenCalled();
+    expect(isEntityMenu(menu)).toBe(true);
+    expect(storageWindow(menu)).toBe(false);
+    expect(storageWindow({...menu})).toBe(true);
+    const read=await h.world.tools().find(t=>t.name==='mc_window')!.handler({},h.ctx);
+    expect(read.text).toContain('wheat');
+    const inspection=(h.world as any).lastFinishedTask;
+    const attempt=await run({steps:[{skill:'take',item:'wheat',count:1,from:'open'}]});
+    if(!attempt.failed){
+      await vi.waitFor(()=>expect((h.world as any).lastFinishedTask).not.toBe(inspection),{timeout:3000});
+      expect((h.world as any).lastFinishedTask.steps[0].outcome).toBe('fail');
+    }
+    expect(clickWindow).not.toHaveBeenCalled();
+    expect(useOn).toHaveBeenCalledTimes(1);
+  }finally{h.close();}
 });
 
 it('refuses an indexed trade with a dependent GUI action before any spend or queue change',()=>{

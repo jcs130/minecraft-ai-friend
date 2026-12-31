@@ -197,6 +197,13 @@ it('preserves the relocation reason in the executor terminal instead of retrying
     status: 'blocked', reason: 'navigation-location-changed', retryable: false,
   } }] });
   expect(reports[0].text).toContain('旧路径已失效');
+  // A correction can invalidate a perfectly good route. It must not seed
+  // an hour-long refusal, a precise retry hold, or a loop report.
+  const state = r.h.exec as any;
+  expect(state.spatialFailures).toEqual([]);
+  for (const map of [state.targetClusterFailures, state.exactFailures, state.priorOutcomes])
+    expect(map.size).toBe(0);
+  expect(reports[0].repeatFailure).toBeUndefined();
   expect(r.bot.pathfinder.goal).toBeNull();
   expect(navigationBoundaryFailureOf(r.bot)?.to?.z).toBeGreaterThan(100);
 });

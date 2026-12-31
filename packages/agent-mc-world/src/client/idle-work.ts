@@ -1,3 +1,4 @@
+import { evidenceExcerpt } from '../contracts/evidence-text.ts';
 import type { EventEnvelope, ToolOutcome, WorldRequestFacts } from './contracts.ts';
 
 const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_close', 'chat', 'wait']);
@@ -136,7 +137,7 @@ export function constructionChoice(work: IdleWorkFacts, alternative = false): st
 }
 
 function blockerNote(reason:string) {
-  return reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
+  return evidenceExcerpt(reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim(),90);
 }
 
 /** Advisory only. The recorded reason can guide the next check, never establish

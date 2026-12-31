@@ -1,4 +1,5 @@
 import { CONTEXT_SCHEMA_ANNOTATIONS } from './schema-reading.ts';
+import { evidencePrefix } from '../contracts/evidence-text.ts';
 
 /**
  * Host-neutral context budget helpers: which game events deserve a model wake-up,
@@ -88,7 +89,7 @@ export function condenseText(text: string, max: number): string {
   if (text.length <= max) return text;
   const head = text.slice(0, max);
   const cut = Math.max(...['。', '. ', '；', '\n'].map(p => head.lastIndexOf(p)));
-  return (cut > max * 0.4 ? head.slice(0, cut + 1) : head).trimEnd() + '…';
+  return evidencePrefix(text,cut > max * 0.4 ? cut+1 : max)+'…';
 }
 
 export interface CompactEvent { cursor: number; at: string; type: string; from?: string; text?: string }
@@ -109,7 +110,9 @@ export function compactEvents(events: readonly EventEnvelope[], limit = 10, text
 
 /** Model-visible cap; callers keep the full value durably and point to it. */
 export function capModelText(text: string, max = 1500, pointer = 'full receipt is archived'): string {
-  return text.length <= max ? text : `${text.slice(0, max)}…[truncated ${text.length - max} chars; ${pointer}]`;
+  if (text.length <= max) return text;
+  const head=evidencePrefix(text,max);
+  return `${head}…[truncated ${text.length - head.length} chars; ${pointer}]`;
 }
 
 export interface CompactCatalogOptions {

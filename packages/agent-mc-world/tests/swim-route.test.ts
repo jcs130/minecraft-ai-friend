@@ -97,6 +97,40 @@ describe('borrowed native swimming',()=>{
 });
 
 describe('oxygen-aware loaded-water routes',()=>{
+ it('keeps a travel bank on the advancing side, with air and headroom even when the water rises',async()=>{
+  // Reduced stream cross-section. The dry step to the left would bring
+  // the traveller back. An overhang blocks jumping straight upstream.
+  const h=methodHarness('1.21.1');fixtures.push(h);
+  for(let x=-3;x<=5;x++)for(let z=-2;z<=2;z++){
+    for(let y=64;y<=66;y++)h.set(x,y,z,'stone');
+  }
+  for(const [x,z] of [[-1,0],[0,0],[1,0],[1,-1],[2,0]]) {
+    for(let y=65;y<=68;y++)h.set(x,y,z,'air');
+  }
+  h.set(0,64,0,'water');h.set(1,64,0,'water');h.set(1,65,0,'water');
+  h.set(0,66,-1,'stone');h.set(2,65,0,'stone');h.set(2,66,0,'stone');
+  h.bot.entity.position=new Vec3(.5,64.14,.5);h.bot.entity.onGround=false;
+  const path=(forwardBank:boolean)=>planSwim(h.bot as unknown as Bot,[2,68,-50],6,()=>false,{seekBank:true,forwardBank});
+  expect(await path(false)).toMatchObject({complete:true,at:[-1,65,0]});
+  expect(await path(true)).toMatchObject({complete:true,at:[1,65,-1],
+    waypoints:[{at:[1,65,0],breathe:true},{at:[1,65,-1],bank:true}]});
+  h.set(0,66,0,'stone');
+  expect((await path(true)).complete).toBe(false);
+  h.set(0,66,0,'air');h.set(1,64,0,'stone');
+  expect((await path(true)).complete).toBe(false);
+  h.set(1,64,0,'water');h.set(1,66,-1,'lava');
+  expect((await path(true)).complete).toBe(false);
+  expect(Object.values(h.keys).some(Boolean)).toBe(false);
+ });
+ it('does not convert a surface recovery into diving or an unbounded crossing',async()=>{
+  const h=openWater();const bot=h.bot as unknown as Bot;
+  h.set(6,64,0,'stone');h.set(5,65,0,'water');
+  const plan=()=>planSwim(bot,[45,65,0],6,()=>false,{seekBank:true,forwardBank:true});
+  expect((await plan()).complete).toBe(false);
+  h.bot.entity.position=new Vec3(.5,63.1,.5);
+  expect(await plan()).toMatchObject({complete:false,reason:'not_on_surface'});
+  expect(Object.values(h.keys).some(Boolean)).toBe(false);
+ });
  it('plans an exit through connected water and refuses a bank across an intervening wall',async()=>{
   const h=methodHarness('1.21.1');fixtures.push(h);
   for(let x=0;x<=3;x++)for(let y=64;y<=65;y++)h.set(x,y,0,'water');
@@ -108,6 +142,25 @@ describe('oxygen-aware loaded-water routes',()=>{
   expect(await call()).toMatchObject({complete:true,at:[4,65,0],waypoints:[expect.anything(),expect.anything(),expect.anything(),{at:[4,65,0],bank:true}]});
   h.set(3,64,0,'stone');h.set(3,65,0,'stone');h.set(3,66,0,'stone');h.set(2,67,0,'stone');
   expect((await call()).waypoints.some(step=>step.at[0]===4)).toBe(false);
+ });
+ it('recovers a walk across a stream under physics, settling on the forward bank and releasing all controls',async()=>{
+  vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);
+  for(let x=0;x<=2;x++)for(let z=-1;z<=1;z++)for(let y=64;y<=65;y++)h.set(x,y,z,'water');
+  for(let x=-2;x<=4;x++)for(let y=64;y<=68;y++)for(const z of [-2,2])h.set(x,y,z,'stone');
+  for(let z=-1;z<=1;z++)for(const x of [-1,3,4])h.set(x,64,z,'stone');
+  h.bot.entity.position=new Vec3(.5,65.25,.5);h.bot.entity.onGround=false;
+  const bot=h.bot as unknown as Bot;
+  const call={at:[40,72,0] as [number,number,number],seekBank:true,forwardBank:true,maxDurationMs:5000};
+  const plan=await planSwim(bot,call.at,6,()=>false,call);
+  expect(plan).toMatchObject({complete:true,at:[3,65,0]});
+  let settled=false;
+  const finish=skillSwim(bot,call,{taskId:83,aborted:()=>false} as SkillContext,plan)
+    .then(value=>({value}),error=>({error})).finally(()=>{settled=true;});
+  for(let i=0;i<130&&!settled;i++)await vi.advanceTimersByTimeAsync(50);
+  expect(await finish).toHaveProperty('value');
+  expect(h.bot.entity.position.x).toBeGreaterThan(3);
+  expect(movementReadout(bot)).toMatchObject({bodyWet:false,onGround:true});
+  expect(Object.values(h.keys).some(Boolean)).toBe(false);
  });
  it('swims onto a real shallow bank and settles on dry ground',async()=>{
   vi.useFakeTimers();const h=methodHarness('1.21.1');fixtures.push(h);

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
 import { expect, it, vi } from 'vitest';
 import { Executor } from '../core/executor.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { ServerActionWait } from '../core/server-action-wait.ts';
 import { orderForStow, orderForTake, rememberStorageAccessFailure, rememberStorageWriteFailure } from '../core/containers.ts';
 import { ChestBook } from '../core/chests.ts';
@@ -119,6 +120,20 @@ it('does not turn an old pinned route into a ban on a new request', () => {
     expect(result.accepted).toBe(true);
     expect(result.receipt).toContain('上次卡在');
   } finally { r.exec.shutdown(); }
+});
+
+it('does not carry legacy terrain hints into a different actual world with the same dimension type', () => {
+  const r = rig();
+  const bot = Object.assign(r.bot, { _client: new EventEmitter() });
+  const dispose = installWorldIdentity(bot as never);
+  try {
+    bot._client.emit('login', { worldState: { name: 'custom:surface', dimension: 0, gamemode: 0 } });
+    Object.assign(r.exec, { spatialFailures: [{ at: Date.now(), count: 3, dimension: 'overworld',
+      from: { x:.5,y:64,z:.5 }, target: { x:8,y:64,z:0 }, why: '钉在原地' }] });
+    const result = r.exec.submitDetailed([{ skill: 'goto', at: [8,64,0] }], 'append');
+    expect(result.accepted).toBe(true);
+    expect(result.receipt).not.toContain('上次卡在');
+  } finally { dispose(); r.exec.shutdown(); }
 });
 
 it('annotates exhausted no-path/no-support retries without hard-banning a fresh admission', () => {
