@@ -105,7 +105,7 @@ export function planningMeter(options:MinecraftPlannerOptions) {
         });
       } catch { return 'state'; }
     },
-    finish(model:string, status:number|undefined, now:number):boolean {
+    finish(model:string, status:number|'deadline'|undefined, now:number):boolean {
       try {
         return edit(model,(s,r)=>{
           const at=Math.max(s.tick,now);
@@ -115,6 +115,13 @@ export function planningMeter(options:MinecraftPlannerOptions) {
           if (status===429 || status===502 || status===503 || status===504) {
             r.until=Math.max(r.until,at+(status===429 ? (again ? 2 : 1)*hour : 5*60_000));
             return true;
+          }
+          // The server may already have billed a timed-out request. Do not
+          // repeat that attempt. Keep the shared quiet period, then let new,
+          // independently budgeted work use the configured standby. A later
+          // primary probe needs no extra request or renewal of the allowance.
+          if (status==='deadline' && model===options.model && options.alternate && options.alternate.model!==model) {
+            r.until=Math.max(r.until,at+hour);
           }
           s.pausedUntil=Math.max(s.pausedUntil,at+5*60_000);
           return false;

@@ -20,6 +20,7 @@ export interface MinecraftPlannerOptions extends SpecialistRoute {
   onUsage?(usage: LLMUsage, metadata:{model:string; trigger:MinecraftPlanningRequest['trigger']}): void;
   onResult?(metadata: {model:string; trigger:MinecraftPlanningRequest['trigger']; elapsedMs:number;
     status:'ok'|'limited'|'unavailable'|'invalid'|'cancelled'|'budget'; http?:number;
+    deadlineExpired?: true;
     budgetReason?: 'hour'|'day'|'refill'|'reserve'|'state'}): void;
 }
 
@@ -64,9 +65,9 @@ export function createMinecraftPlanner(options:MinecraftPlannerOptions):Minecraf
       signal.throwIfAborted();
       const at=Date.now();
       const trigger=input.trigger;
-      const record=(status: Result['status'],http?:number,budgetReason?:Result['budgetReason'])=>{
+      const record=(status: Result['status'],http?:number,budgetReason?:Result['budgetReason'],deadlineExpired=false)=>{
         try {options.onResult?.({model,trigger,elapsedMs:Date.now()-at,status,...(http?{http}:{}),
-          ...(budgetReason ? {budgetReason} : {})});} catch { /* telemetry only */ }
+          ...(deadlineExpired ? {deadlineExpired:true as const} : {}), ...(budgetReason ? {budgetReason} : {})});} catch { /* telemetry only */ }
       };
       const denied = meter.reserve(model, at, trigger, continuing);
       if (denied==='paused') break;
@@ -83,8 +84,9 @@ export function createMinecraftPlanner(options:MinecraftPlannerOptions):Minecraf
         const status=error instanceof SpecialistHttpError ? error.status : undefined;
         // A transient rejection can authorize a single alternate request.
         // A timeout, auth failure or ambiguous response never can.
-        const retry=meter.finish(model,status,Date.now());
-        record(status===429?'limited':'unavailable',status);
+        const deadline=error instanceof DOMException && error.name==='TimeoutError';
+        const retry=meter.finish(model,deadline?'deadline':status,Date.now());
+        record(status===429?'limited':'unavailable',status,undefined,deadline);
         if (retry) continue;
         break;
       }

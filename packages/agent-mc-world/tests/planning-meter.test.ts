@@ -16,11 +16,13 @@ function setup() {
   dirs.push(dir);
   const file=join(dir,'planning-budget-v1.sqlite');
   const calls:string[]=[], results:string[]=[];
-  const replies:number[]=[];
+  const replies:(number|'deadline'|'network')[]=[];
   vi.stubGlobal('fetch',async (_:string,init:{body:string})=>{
     const {model}=JSON.parse(init.body);
     calls.push(model);
     const status=replies.shift()??200;
+    if(status==='deadline')throw new DOMException('timed out','TimeoutError');
+    if(status==='network')throw new TypeError('network unavailable');
     if(status!==200)return new Response(null,{status});
     return Response.json({status:'completed',model,output:[{type:'message',role:'assistant',content:[
       {type:'output_text',text:JSON.stringify({next:'确认',verify:'读数',alternative:'先整理'})},
@@ -42,6 +44,49 @@ afterEach(()=>{
 });
 
 describe('planning admissions across instances and restarts',()=>{
+  it('keeps an ambiguous attempt single, then uses the alternate for later work once the shared pause expires',async()=>{
+    const h=setup();
+    h.replies.push('deadline',200,200);
+    expect(await h.ask()).toBe(false);
+    expect(h.calls).toEqual(['primary-name']);
+    h.later(4/60);
+    expect(await h.ask()).toBe(false);
+    expect(h.calls).toHaveLength(1);
+    h.later(1/60);
+    expect(await h.ask({...input,position:[20,60,4]})).toBe(true);
+    expect(h.calls).toEqual(['primary-name','secondary-name']);
+    h.later(55/60);
+    expect(await h.ask({...input,position:[21,60,4]})).toBe(true);
+    expect(h.calls).toEqual(['primary-name','secondary-name','primary-name']);
+  });
+  it('does not borrow credit for the next decision after a deadline',async()=>{
+    const h=setup();
+    Object.assign(h.config,{maxPerHour:1,maxPerDay:2});
+    h.replies.push('deadline');
+    expect(await h.ask()).toBe(false);
+    h.later(0.5);
+    expect(await h.ask({...input,position:[24,60,8]})).toBe(false);
+    expect(h.calls).toEqual(['primary-name']);
+    expect(h.results.at(-1)).toBe('hour');
+  });
+  it('keeps the primary after the shared pause when there is no distinct standby',async()=>{
+    const h=setup();
+    h.config.alternate={model:h.config.model};
+    h.replies.push('deadline');
+    expect(await h.ask()).toBe(false);
+    h.later(5/60);
+    expect(await h.ask()).toBe(true);
+    expect(h.calls).toEqual(['primary-name','primary-name']);
+  });
+  it.each([401,'network'] as const)('does not redirect later work for non-deadline failure %s',async(reason)=>{
+    const h=setup();
+    h.replies.push(reason);
+    expect(await h.ask()).toBe(false);
+    h.later(0.5);
+    expect(await h.ask()).toBe(true);
+    expect(h.calls).toEqual(['primary-name','primary-name']);
+  });
+
   it('shares the cap, even during a concurrent burst, and does not renew it on a route change',async()=>{
     const h=setup();
     Object.assign(h.config,{maxPerHour:2,maxPerDay:3});
