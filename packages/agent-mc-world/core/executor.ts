@@ -3447,11 +3447,11 @@ export class Executor {
         || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
         return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
       }
-      // A replacement can only change the queue, not remove a future leg
-      // from the running task. Do not queue that entire tail a second time.
-      // Keep explicit appends (a deliberate repeat), interrupts, alternative
-      // plans, dependency changes, scripts and timed controls independent.
-      if (mode === 'replace' && active && !active.program && !active.scout
+      // Repeating the tail of the sole running task would schedule it twice.
+      // A nonempty replacement queue is a real plan change (e.g. replan
+      // after a tunnel opens). Preserve existing replace/cancel semantics.
+      if (mode === 'replace' && active && !this.queue.length && !this.frozen && !this.checkpointDrain
+        && !active.program && !active.scout
         && !active.flag.aborted && !active.checkpointRequest && !active.resumeFrom
         && !steps.some(s => s.skill === 'control')) {
         const tail = actionCoreSteps(active.steps);

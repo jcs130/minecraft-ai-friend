@@ -64,6 +64,15 @@ describe.each(['1.21.1','1.21.11'])('material evidence and movement, %s', versio
     expect(r.exec.status().waiting).toHaveLength(0);
   });
 
+  it('preserves a replacement that actually removes a different pending plan',()=>{
+    const r=fixture(version);r.enter(current);
+    const first=r.exec.submitDetailed([firstClick,lastClick],'replace');
+    const pending=r.exec.submitDetailed([ground(current)],'append');
+    expect(first.accepted&&pending.accepted).toBe(true);
+    const change=r.exec.submitDetailed([lastClick],'replace');
+    expect(change.accepted).toBe(true);
+    expect(r.exec.status().waiting.map(row=>row.id)).toEqual([change.taskId]);
+  });
   it.each(['append','now','changed','extra','preview'] as const)('respects intentional tail change: %s', kind => {
     const r=fixture(version);r.enter(current);
     const initial=r.exec.submitDetailed([ground(current),lastClick], 'replace');
