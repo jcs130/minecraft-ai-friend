@@ -76,6 +76,47 @@ function rig(enabled = true, count = 3, version = '1.21.1', split?:number[]) {
   };
 }
 
+it.each(['stow', 'take'] as const)('declines %s in a display-only chest before the first click', async (skill) => {
+  const r = rig(false);
+  const open = r.bot.openContainer;
+  r.bot.openContainer = async () => {
+    const win = await open();
+    win.title = { text: 'Store ', extra: [{ text: '· §6仅查看' }] };
+    return win;
+  };
+  const result = (skill === 'stow' ? r.start() : skillTake(r.bot,
+    { skill: 'take', at: [1,64,0], item: 'oak_log', count: 1 }, r.ctx)).catch((error: unknown) => error);
+  await vi.runAllTimersAsync();
+  expect(await result).toMatchObject({code: 'storage-read-only', decision: {retryable:false}});
+  expect(r.clicks).toEqual([]);
+  expect(r.deposits).toEqual([]);
+  expect(r.closes).toEqual([1]);
+  expect(r.ownDeposits).not.toHaveBeenCalled();
+  expect(r.ctx.chests.uniqueChestsIn('overworld')).toEqual([]);
+});
+
+it('skips a display and deposits only in the next writable chest in the same stow', async () => {
+  const r=rig(false,1), {bot, ctx}=r;
+  const cells=[new Vec3(1,64,0), new Vec3(0,64,2)];
+  bot.blockAt=fixtureTerrain(bot.registry, cells.map(p=>[p,'chest'] as [Vec3,string]));
+  bot.findBlocks=()=>cells;
+  bot.entities={};
+  const open=bot.openContainer;
+  let openings=0;
+  bot.openContainer = async () => {
+    const win=await open();
+    if (++openings===1) win.title='Display · 仅供查看';
+    return win;
+  };
+  const result=skillStow(bot,{skill:'stow',item:'oak_log',count:1},ctx);
+  await vi.runAllTimersAsync();
+  await result;
+  expect(openings).toBe(2);
+  expect(r.deposits).toHaveLength(1);
+  expect(r.ownDeposits).toHaveBeenCalledTimes(1);
+  expect(r.ownDeposits.mock.calls[0][0]).toMatchObject({x:0,y:64,z:2});
+});
+
 it('records genuinely confirmed stow batch entries in the uninterrupted path', async () => {
   const r = rig(), operation = r.start();
   await vi.runAllTimersAsync(); await operation;

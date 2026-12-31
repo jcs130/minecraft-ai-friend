@@ -11,6 +11,8 @@ type Focus = {
   scope: string;
   position: Position;
   goal?: MinecraftGoal;
+  /** Locally scoped, never use prose or a model to release an order. */
+  pendingWork?: number;
   inventoryRegistry?: Readonly<Record<string,unknown>>;
   /** Complete, aggregated and settled. Undefined means unknown, never empty. */
   stock?(): [string, number][] | undefined;
@@ -38,7 +40,8 @@ function attemptOf(event: PlanningEvidence): Attempt | undefined {
     const task = event.report;
     if (task.hurt) return;
     if (task.kind==='done') {
-      const last=task.steps?.at(-1);
+      const tail=task.steps?.at(-1);
+      const last=tail?.skill==='menu_close' && tail.outcome==='noop' ? task.steps?.at(-2) : tail;
       const observed=last?.observation;
       if (last?.skill==='use' && last.outcome==='ok' && merchantInspection(observed)) {
         return {id:task.taskId,skill:'use',code:'merchant.inspection-only',
@@ -96,6 +99,21 @@ function goalSummary(g: MinecraftGoal, carried?: string): MinecraftPlanningReque
       : clean(step.verify?.length ? JSON.stringify(step.verify) : step.judgment || '待验',108)),
     ...(g.progress ? {progress:{current:g.progress.current,total:g.progress.total}} : {}) };
 }
+/** This is advice, never an execution lock. A caller can report an outstanding
+ * order explicitly. If only a first-step check exists, a narrow match can save
+ * a network call. A later actual failure outranks an old prose check. */
+export function unresolvedPlanAdvice(input: MinecraftPlanningRequest): MinecraftPlanAdvice | undefined {
+  const first = input.goal?.checks[0] ?? '';
+  const described = input.trigger==='complex-goal' && !input.attempts.length &&
+    /(?:已(?:经)?(?:提交|派发|发出|受理)|原单|在途订单)[^。！？\n]{0,24}(?:尚?未(?:收[到取]|拿到|等到|返回)(?:终态)?(?:回执|结果)|(?:回执|结果)未决)|(?:原单|任务回执)仍?未决/u.test(first);
+  if (!(input.unresolvedAction ?? described)) return;
+  return {
+    next:'先按原任务编号核对终态，未决期间不重派。',
+    verify:'收到终态后核对实际现场和目标验收条件，清单计数不能代替实测。',
+    alternative:'查不到结果就保留原单，先做不触碰该现场和资源的独立事项。',
+  };
+}
+
 export function renderPlanAdvice(plan:MinecraftPlanAdvice, carried?:string): string {
   const line=(s:string) => {
     if (typeof s !== 'string' || !s.trim() || s.length>340 || /(?:https?:\/\/|^\s*\/|<\|[a-z]|[\u0000-\u0008])/i.test(s))
@@ -136,7 +154,7 @@ export class MinecraftPlanningSupport {
     }
     if (!attempt && (!('goal' in event) || !complexMinecraftGoal(event.goal))) return;
     const sample=read();
-    if (!sample?.scope) return;
+    if (!sample?.scope || sample.pendingWork!==undefined) return;
     const {scope,position,goal}=sample;
     if ('refused' in event && event.refused.goalSlot!==undefined && event.refused.goalSlot!==goal?.slot) return;
     if (!goal && attempt?.code==='merchant.inspection-only') return;
@@ -172,20 +190,22 @@ export class MinecraftPlanningSupport {
     const current=()=>{
       try {
         const snap=read();
-        return !!snap && this.scope===scope && snap.scope===scope && stamp(snap.goal)===anchor &&
+        return !!snap && snap.pendingWork===undefined && this.scope===scope && snap.scope===scope && stamp(snap.goal)===anchor &&
           near(position,snap.position) && (!bucket || this.attempts.get(bucket)?.episode===episode) &&
           (!carried || carriedCheck(snap,snap.stock?.())===carried);
       } catch { return false; }
     };
     const input:MinecraftPlanningRequest={ trigger,position, attempts:rows,
       ...(goal ? {goal:goalSummary(goal,carried)} : {}), sampledStock:stock?.slice(0,16) };
+    const local=unresolvedPlanAdvice(input);
     const job=jobs.submit({kind:'planning',scope,subject:trigger,deadlineMs:24_000,current,
       run:async signal=>{
-        try { return renderPlanAdvice(await port(input,signal),carried); }
+        try { return renderPlanAdvice(local ?? await port(input,signal),carried); }
         catch { throw Error('本次规划不可用，保留原目标和现场回执。'); }
       }});
     if ('error' in job || job.reused) return;
-    this.lastRequest=now;
+    // A local receipt lookup should not postpone a real planning request.
+    if (!local) this.lastRequest=now;
     this.recent.set(key,now);
     if (this.recent.size>32) this.recent.delete(this.recent.keys().next().value!);
     return {jobId:job.receipt.jobId,trigger,from:attempt?.id};

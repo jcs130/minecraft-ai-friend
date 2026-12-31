@@ -1,3 +1,32 @@
+import type { SkillCall } from './skills.ts';
+
+/** A digit-only UUID prefix is especially easy to misread as a waypoint.
+ * Only match all three positive integer components, in order, against live
+ * attested IDs. Never block an escape, local placement, relative movement,
+ * another world or an independently located horizontal destination. */
+export function opaqueRouteIssue(steps:readonly SkillCall[], world:string|null, from:Position,
+    identifiers:()=>readonly string[], verified?:()=>readonly [number,number]|undefined):string|null {
+  if (!world || !Number.isFinite(from.x) || !Number.isFinite(from.z)) return null;
+  let ids:readonly string[]|undefined;
+  for (const [i,step] of steps.entries()) {
+    if (step.skill==='server_travel') break;
+    if (step.skill!=='goto' || step.dryRun || step.groundY || step.dimension &&
+        (step.dimension.includes(':') ? step.dimension : 'minecraft:'+step.dimension)!==world) continue;
+    const [x,y,z]=step.at;
+    if (typeof x!=='number' || typeof y!=='number' || typeof z!=='number' ||
+        ![x,y,z].every(v=>Number.isSafeInteger(v)&&v>=0) || Math.hypot(x-from.x,z-from.z)<48) continue;
+    const digits=''+x+y+z;
+    if (digits.length!==8) continue;
+    ids??=identifiers();
+    if (!ids.some(id=>typeof id==='string' && id.startsWith(digits+'-') &&
+        /^\d{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(id))) continue;
+    const at=verified?.();
+    if (!at || at[0]!==x || at[1]!==z)
+      return '第 '+(i+1)+' 步未出发。三项数字拼接后正好是当前场次编号的前段。编号不提供地点，请从本世界的现场、地标或任务位置核实坐标，勿按编号赶路。';
+  }
+  return null;
+}
+
 /** Optional, read-only navigation reference. A server pack must match the
  * authenticated actor, live attempt and current goal before offering it.
  * A reference is not an entrance, an authorization, or completion proof. */

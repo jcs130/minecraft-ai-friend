@@ -3,7 +3,7 @@ import type { SkillCall } from './skills.ts';
 import { Aborted, SkillBlocked, checkAbort, type SkillContext } from './skill-context.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { confirmedCursorDestination, assertAuthoritativeInventoryCursor, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
-  isInventoryClickError } from './inventory-click-sync.ts';
+  assertStorageWritable, isInventoryClickError } from './inventory-click-sync.ts';
 import { itemPredOf, invCountIn, playerInvIn, type InvItem } from './inventory.ts';
 import { itemMatchesPick } from './item-pick.ts';
 import { zhName } from './names.ts';
@@ -28,6 +28,7 @@ function sameWindow(bot: Bot, win: Window, read = true): void {
 function rangeOf(win: Window, call: Call): { start: number; end: number } {
   if ((call.target ?? 'inventory') === 'open') {
     if (win.id === 0 || win.inventoryStart <= 0) throw new SkillBlocked('整理当前容器须先打开真实储物窗口');
+    assertStorageWritable(win);
     const menu = selectionMenuTitle(win.title);
     if (menu) throw new SkillBlocked(`${menu}是选择菜单，图标不是储物物品`);
     if (!/generic_9x[1-6]|generic_3x3|hopper|shulker|chest|dispenser|dropper/i.test(String(win.type)))
@@ -267,7 +268,8 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
             ...(call.at ? { at: call.at } : {}), ...(call.into ? { into: call.into } : {}),
           }
           : { skill: 'toss', item: itemName, count: moveCount, ...(summary.pick ? { pick: summary.pick } : {}) });
-      const stepList: SkillCall[] = [...transfers, { skill: 'organize' }];
+      // Keep the parent's explicit open-window requirement through every rule.
+      const stepList: SkillCall[] = [...transfers, call];
       const absorbed = new Map<number, { text: string; ok: boolean }>();
       for (let i = 0; i < entries.length; i++) {
         const [itemName] = entries[i]!;
@@ -313,7 +315,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     if (surplus === 0) { notes.push(`${targetItem} 当前 ${before}，保留 ${keep}；无需移出`); continue; }
     // Do not absorb future rules using stale counts: overlapping selectors have ordered semantics.
     // A retained open storage window is consumed by the next rule or the final arrangement phase.
-    const steps: SkillCall[] = [{ skill: 'stow', item: targetItem, count: surplus }, { skill: 'organize' }];
+    const steps: SkillCall[] = [{ skill: 'stow', item: targetItem, count: surplus }, call];
     const childCtx: SkillContext = { ...ctx, recordDecision: undefined, holdWindow: undefined,
       batch: { index: 0, steps, absorb: () => {} } };
     try {

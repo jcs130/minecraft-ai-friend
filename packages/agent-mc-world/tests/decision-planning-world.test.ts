@@ -79,6 +79,82 @@ it.each([1,3])('retains merchant inspection evidence after a real executor landi
   } finally { h.close(); }
 });
 
+it.each([
+  { target: 'player', next: {skill:'menu_click',slot:0}, outcome: 'fail' },
+  { target: 'player', next: {skill:'take',item:'wheat',count:2,from:'open'}, outcome: 'fail' },
+  { target: 'villager', next: {skill:'menu_click',name:'bread'}, outcome: 'fail' },
+  { target: 'villager', next: {skill:'menu_close'}, outcome: 'noop' },
+  { target: 'villager', next: {skill:'menu_close'}, outcome: 'fail', replaces: true },
+  { target: 'player', next: {skill:'menu_close'}, outcome: 'noop' },
+])('keeps a deliberate $target inspection before $next.skill without a second window action', async ({target,next,outcome,replaces}) => {
+  const h = fixture();
+  try {
+    const order = h.world.tools().find(t=>t.name==='mc_do')!;
+    const bot = h.bot as unknown as Bot;
+    bot.physicsEnabled = false;
+    bot.world.raycast = () => null;
+    bot.lookAt = vi.fn(async()=>{});
+    bot.entities[7] = {id:7, type:target==='player'?'player':'mob', name:target, username:'Fixture',
+      position:new Vec3(1.5,64,0.5),isValid:true,height:1.8,metadata:[]} as unknown as Bot['entity'];
+    const win = {id:42,type:'minecraft:merchant',title:'Private label',slots:Array(39).fill(null),
+      inventoryStart:3,inventoryEnd:39,trade:vi.fn(),trades:[{inputItem1:{name:'emerald',count:2},
+      outputItem:{name:'bread',count:6},nbTradeUses:0,maximumNbTradeUses:10}]};
+    const open = vi.fn(()=>{
+      Object.assign(bot,{currentWindow:win});
+      bot.emit('windowOpen',win as never);
+      return win;
+    });
+    const replacement={id:42, type:'minecraft:generic_9x3', title:'New view',slots:Array(63).fill(null),inventoryStart:27,inventoryEnd:63};
+    const closeWindow = vi.fn(()=>{
+      Object.assign(bot,{currentWindow:null});
+      bot.emit('windowClose',win as never);
+      if(replaces) {
+        Object.assign(bot,{currentWindow:replacement});
+        bot.emit('windowOpen',replacement as never);
+      }
+    });
+    const clickWindow = vi.fn();
+    Object.assign(bot,{useOn:open,openVillager:async()=>open(),closeWindow,clickWindow});
+    const first = await order.handler({steps:[{skill:'use',target,entityId:7},next]},h.ctx);
+    expect(first).not.toHaveProperty('failed',true);
+    await vi.waitFor(()=>expect((h.world as any).lastFinishedTask?.steps?.[1]).toBeDefined(),{timeout:3200});
+    const terminal = (h.world as any).lastFinishedTask;
+    const [peek, tail] = terminal.steps;
+    expect(peek).toMatchObject({outcome:'ok',observation:{kind:'merchant-window',action:'inspect',tradeSubmitted:false,entityId:7}});
+    expect(peek.detail.text).toContain('未提交交易');
+    if(target==='villager') expect(peek.detail.text).toMatch(/1号:2绿宝石→6面包/);
+    expect(tail.outcome).toBe(outcome);
+    expect(terminal.kind).toBe(outcome==='fail'?'blocked':'done');
+    expect(tail.detail.text).toMatch(/交易窗.*已关/);
+    expect(terminal.text).not.toMatch(/没有打开容器窗口/);
+    if(outcome==='fail') {
+      expect(tail.decision).toMatchObject({retryable:false,status:'blocked',reason:'merchant-window-closed'});
+      expect(tail.detail.text).toContain(target==='player'?'服务器交易入口':'index');
+    }
+    expect(JSON.stringify(compactWorkExecutionEvidence({steps:terminal.steps}))).not.toContain('Private label');
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(clickWindow).not.toHaveBeenCalled();
+    expect(win.trade).not.toHaveBeenCalled();
+    expect(bot.currentWindow).toBe(replaces?replacement:null);
+  } finally { h.close(); }
+});
+
+it('refuses an indexed trade with a dependent GUI action before any spend or queue change',()=>{
+  const h=fixture();
+  try {
+    for(const target of ['villager','wandering_trader']) {
+      const use={skill:'use' as const,target,index:1};
+      for (const next of [{skill:'menu_click' as const,slot:0},{skill:'menu_close' as const},{skill:'stow' as const,item:'stone',count:1,into:'open' as const}]) {
+        const pair=[use,next];
+        expect(parseSteps(pair)).toMatchObject({error:expect.stringMatching(/index.*自动关窗.*未发送/)});
+        expect(h.exec.submitDetailed(pair,'now')).toMatchObject({accepted:false,rejection:{rule:'trade.closed-window'}});
+      }
+      expect(parseSteps([use,{skill:'look',at:[0,65,2]}])).toHaveProperty('steps');
+    }
+  } finally { h.close(); }
+});
+
 it.each([true,false])('reconciles an immediate reissue of a failed entity batch only on stable ground (%s)',async grounded=>{
   const h=fixture();
   try {

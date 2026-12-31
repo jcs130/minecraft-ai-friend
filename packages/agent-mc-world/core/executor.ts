@@ -189,7 +189,7 @@ import { HANDHELD_SUFFIXES, equipDestOf } from './tools.ts';
 import { dimensionOf } from './cell-facts.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { fmtDur, serverCommandView } from './receipt.ts';
-import { inspectionDetail } from './merchant-interaction.ts';
+import { inspectionDetail, merchantInspection, closedMerchantHint, indexedTradeWindowIssue } from './merchant-interaction.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
@@ -217,7 +217,7 @@ import {
 } from './placement.ts';
 import { contentsText } from './receipt.ts';
 import { itemCustomName } from './item-display.ts';
-import { consumesOpenWindow, consumesStorageWindow, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { consumesOpenWindow, consumesStorageWindow, selectionMenuTitle, storageWindow, viewOnlyWindow, VIEW_ONLY_NOTE } from './window-semantics.ts';
 import {
   UNTIL_DIG_RADIUS, UNTIL_TRAVEL_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote,
 } from './until.ts';
@@ -239,7 +239,7 @@ import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, containerStacks, findContainers, findStationCell,
   furnaceDoneAt, knownChestNote, takeMissRemaining, takeShortageText, noContainerNearby, openNearbyContainer, openStationWindow,
   openWindowGuarded, orderForStow, orderForTake, putIntoStation, rememberChest, rememberWindow,
-  recentStorageRouteFailure, storageHistoryNote,
+  readOnlyObserved, recentStorageRouteFailure, storageHistoryNote,
   slotStack, smeltPerItemMs, stationItemFacts, type GenericWindow,
 } from './containers.ts';
 import {
@@ -1586,7 +1586,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       if (needsWindow) {
         const win = bot.currentWindow !== beforeWindow ? bot.currentWindow : null;
         const menu = win && selectionMenuTitle(win.title);
-        if (menu) windowNote = `；服务端打开的是${menu}选择菜单，不能当储物箱`;
+        if (win && viewOnlyWindow(win.title)) windowNote = '。' + VIEW_ONLY_NOTE;
+        else if (menu) windowNote = `；服务端打开的是${menu}选择菜单，不能当储物箱`;
         else if (win) {
           const snap = containerStacks(win);
           windowNote = `；服务端已打开容器窗口，${snap.usedSlots}/${snap.slots} 格占用，内容:${contentsText(snap.items.slice(0, 12), true)}`
@@ -3057,6 +3058,9 @@ export class Executor {
     const looseToss = looseTossIssue(steps);
     if (looseToss) return { receipt: looseToss, accepted: false,
       rejection: { kind: 'correction', rule: 'toss.batch-budget' } };
+    const invalidTrade = indexedTradeWindowIssue(steps);
+    if (invalidTrade) return { receipt: invalidTrade, accepted: false,
+      rejection: { kind: 'correction', rule: 'trade.closed-window' } };
     const ambiguousStorage = storageTransferConflict(steps);
     if (ambiguousStorage) return { receipt: ambiguousStorage, accepted: false,
       rejection: { kind: 'correction', rule: 'storage.ambiguous-transfer' } };
@@ -3709,18 +3713,26 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot) return null;
     let canHaveOpenWindow = Boolean(bot.currentWindow);
+    let current = bot.currentWindow;
+    // Guard only a directly named, unchanged block or a still-open view. A
+    // fresh standalone use remains available for checking changed permissions.
+    const first = steps[0];
+    if (first && (first.skill === 'take' || first.skill === 'stow'
+      || (first.skill === 'use' && consumesStorageWindow(steps[1])))
+      && first.at && absAnchor(first.at) && readOnlyObserved(bot, anchorCell(first.at), 30_000))
+      return '刚核实该' + VIEW_ONLY_NOTE + '权限变化可单独 use 再看。原队列保留。';
     for (const step of steps) {
+      if (current && (consumesStorageWindow(step) || step.skill === 'menu_click') && viewOnlyWindow(current.title))
+        return VIEW_ONLY_NOTE + '原队列保留。';
       if (step.skill === 'stow' && step.at !== undefined && step.into === 'open') {
         return 'stow 的 at 与 into:open 只能选一个；原队列保留';
       }
-      if ((step.skill === 'compact'
-        || (step.skill === 'organize' && (step.target === 'open' || step.into === 'open'))
-        || (step.skill === 'stow' && step.into === 'open')
-        || (step.skill === 'take' && step.from === 'open')) && !canHaveOpenWindow) {
+      if (consumesStorageWindow(step) && !canHaveOpenWindow) {
         return '当前没有打开容器窗口；关箱按坐标直接 take/stow 加 at，省略 from/into。单独 use 后窗口会关闭；要用 "open" 则在同一单连续 use 和存取/整理；原队列保留';
       }
       if (step.skill === 'use' || (step.skill === 'chat' && step.text.startsWith('/'))) {
         canHaveOpenWindow = true;
+        current = null;
       }
     }
     return null;
@@ -6893,7 +6905,7 @@ export class Executor {
       // "arrived in water". Keep the native qualification beside its outcome.
       // Spatial reads already have typed coverage; never copy their bulk payload.
       const detail = outcome === 'partial' && steps[i].skill === 'craft' && decision?.unit === 'items' && result
-        ? result : why ?? inspectionDetail(steps[i].skill, outcome, observation)
+        ? result : why ?? inspectionDetail(steps[i].skill, outcome, observation, result)
           ?? (observation && observation.kind !== 'build' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
@@ -7174,6 +7186,28 @@ export class Executor {
             data: { call, needs, failed: unmet, root, causal: causal?.find((c) => c.step === unmet)?.items ?? null },
           });
           if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;
+          continue;
+        }
+        // A verified inspection owns no live window. Attribute the failure
+        // to the dependent action, not to the successful read. Never target
+        // a different window that opened while yielding between steps.
+        const priorPeek = task.stepLog[i - 1];
+        const closedTrade = preceding?.skill === 'use' && consumesOpenWindow(call)
+          && (priorPeek?.outcome === 'ok' || priorPeek?.outcome === 'partial')
+          && closedMerchantHint(priorPeek.observation);
+        if (closedTrade) {
+          if (call.skill === 'menu_close' && !bot.currentWindow && call.expect === undefined) {
+            const why = '交易窗口已关闭，无需再次关窗，未发包。';
+            const line = stepLabel(i) + ' ' + why;
+            land(i, 'noop', why, line);
+            noopSteps.push(line);
+          } else {
+            const why = closedTrade + (bot.currentWindow ? '当前另有窗口，未操作。' : '');
+            const line = stepLabel(i) + ' ' + why;
+            land(i, 'fail', why, line, 'merchant-window-closed', {retryable:false, next_safe_read:null});
+            firstWhy ??= why;
+            blockedSteps.push(line);
+          }
           continue;
         }
         if (consumesOpenWindow(call) && (windows.hasUnconfirmedOpening()
@@ -7464,9 +7498,8 @@ export class Executor {
           const next = steps[i + 1];
           const needsStorageNext = consumesStorageWindow(next);
           const needsMenuNext = !needsStorageNext && consumesOpenWindow(next);
-          if ((call.skill === 'use' || call.skill === 'menu_click' || call.skill === 'swap_hands'
-            || (call.skill === 'chat' && call.text.startsWith('/')))
-            && ((needsStorageNext && (!storageWindow(bot.currentWindow) || (call.skill !== 'menu_click' && bot.currentWindow === windowBaseline)))
+          const bindsWindow = opensForNext && !(call.skill === 'use' && merchantInspection(observations.get(i)));
+          if (bindsWindow && ((needsStorageNext && (!storageWindow(bot.currentWindow) || (call.skill !== 'menu_click' && bot.currentWindow === windowBaseline)))
               || (needsMenuNext && (!bot.currentWindow || (call.skill !== 'menu_click' && bot.currentWindow === windowBaseline))))) {
             const oldWindowOnly = bot.currentWindow !== null && bot.currentWindow === windowBaseline;
             const why = call.skill === 'use' && call.at === undefined
@@ -7483,7 +7516,7 @@ export class Executor {
               data: { call, result: skillResult, reason: 'container-window-missing' } });
             continue;
           }
-          if (opensForNext) await windows.awaitOpeningReady(ctx);
+          if (bindsWindow) await windows.awaitOpeningReady(ctx);
           const afterDimension = worldDimensionOf(bot);
           // server_travel has already verified its command-scoped arrival,
           // including the destination dimension when supplied.
@@ -7530,7 +7563,7 @@ export class Executor {
             if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;
             continue;
           }
-          if (opensForNext) windows.commitOpening();
+          if (bindsWindow) windows.commitOpening();
           this.opts.diag?.write({
             lane: 'skill', event: 'done', taskId: id, durMs: Date.now() - startedAt,
             msg: `${describeSkill(call)}: ${result}`,

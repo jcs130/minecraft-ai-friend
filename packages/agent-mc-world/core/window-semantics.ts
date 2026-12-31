@@ -5,7 +5,7 @@ import { isChestBoatEntityName } from './boat-entities.ts';
 /** Steps that transfer/organize items inside an already-open storage container window. */
 export function consumesStorageWindow(call: SkillCall | undefined): boolean {
   return call?.skill === 'compact'
-    || call?.skill === 'organize'
+    || (call?.skill === 'organize' && (call.target === 'open' || call.into === 'open'))
     || (call?.skill === 'stow' && call.into === 'open')
     || (call?.skill === 'take' && call.from === 'open');
 }
@@ -39,6 +39,17 @@ export function entityStorageWindow(name: string | undefined, window: {
   return kind === 'chest' && /^(?:minecraft:)?(?:generic_9x3|chest|container)$/.test(String(window.type))
     && window.inventoryStart === 27;
 }
+
+/** Only a standalone access label is negative evidence. A missing label
+ * never implies permission, ownership or successful inventory transfer. */
+export function viewOnlyWindow(title: unknown): boolean {
+  if (!title) return false;
+  const text = minecraftTextComponent(title).replace(/§[0-9a-fk-orx]/giu, '').trim();
+  return /(?:^|[·•|｜:：/【[(（「 -]\s*)(?:只读|只讀|(?:仅|僅)(?:供)?查看|(?:read|view)[ _-]?only)\s*[】\])）」]?$/iu.test(text)
+    && !/\bnot\s+(?:read|view)[ _-]?only\b/iu.test(text);
+}
+
+export const VIEW_ONLY_NOTE = '窗口标明仅查看，展示物品不计可用库存，未取放。请换可存取的容器或其他来源。';
 
 /** Explicit menu titles identify button GUIs; a chest name alone does not decide writability. */
 export function selectionMenuTitle(title: unknown): string | null {
