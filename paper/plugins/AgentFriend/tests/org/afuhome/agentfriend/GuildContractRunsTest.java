@@ -16,7 +16,57 @@ public final class GuildContractRunsTest {
         data.addProperty("status", "ready_to_submit");
         return TaskJournalModel.item("guild", "contract", id, "协力", data, "/mycli guild status", "/mycli guild claim");
     }
+    private static void donations() {
+        String id = "db_20261231_supply_engineering_stone";
+        String run = UUID.randomUUID().toString();
+        JsonObject accepted = new JsonObject();
+        accepted.addProperty("activeId", id);
+        accepted.addProperty("status", "active");
+        accepted.addProperty("taskKey", "contract:" + id + ":" + run);
+        accepted.addProperty("runId", run);
+        for (int count : new int[]{0, 7, 24}) {
+            JsonObject source = accepted.deepCopy();
+            source.addProperty("progress", count);
+            source.addProperty("target", 24);
+            if (count == 24) source.addProperty("status", "ready_to_submit");
+            GuildContractRuns.describeDonation(source, id, "minecraft:stone_bricks", 24, count);
+            var need = source.getAsJsonObject("deliveryRequirement");
+            check(need.get("itemId").getAsString().equals("minecraft:stone_bricks")
+                    && need.get("plainOnly").getAsBoolean() && need.get("inventory").getAsString().equals("player_storage"), "storage and plain material");
+            check(need.get("progress").getAsInt() == count && need.get("quantity").getAsInt() == 24
+                    && need.get("remaining").getAsInt() == 24 - count, "current, not cumulative");
+            var row = TaskJournalModel.item("guild", "contract", id, "石砖", source, "/mycli guild status", "/mycli guild claim");
+            check(need.equals(row.get("deliveryRequirement")), "journal requirement projection");
+            row.addProperty("large", "夜".repeat(3000));
+            var page = TaskJournalModel.page(java.util.List.of(row), "mine", 1);
+            var compact = page.getAsJsonArray("items").get(0).getAsJsonObject();
+            check(compact.get("detailsOmitted").getAsBoolean() && run.equals(compact.get("runId").getAsString())
+                    && need.equals(compact.get("deliveryRequirement")), "bounded mine page preserves requirement and run");
+            check(page.getAsJsonObject("counts").get("accepted").getAsInt() == 1, "requirement not a second task");
+            check(!TaskJournalModel.item("guild", "contract_history", id, "石砖", source, "", "").has("deliveryRequirement"), "no history reservation");
+            source.addProperty("runId", UUID.randomUUID().toString());
+            check(!TaskJournalModel.item("guild", "contract", id, "石砖", source, "", "").has("deliveryRequirement"), "no other run");
+        }
+        for (var key : java.util.List.of("activeId", "taskKey", "runId", "status")) {
+            JsonObject missing = accepted.deepCopy();
+            missing.remove(key);
+            GuildContractRuns.describeDonation(missing, id, "minecraft:stone_bricks", 24, 1);
+            check(!missing.has("deliveryRequirement"), "no unbound requirement " + key);
+        }
+        for (String terminal : java.util.List.of("expired", "completed", "cancelled", "paused", "unavailable", "withdrawn_offer")) {
+            JsonObject closed = accepted.deepCopy();
+            closed.addProperty("status", terminal);
+            GuildContractRuns.describeDonation(closed, id, "minecraft:stone_bricks", 24, 1);
+            check(!closed.has("deliveryRequirement"), "no closed requirement " + terminal);
+        }
+        GuildContractRuns.describeDonation(accepted, "another", "minecraft:stone_bricks", 24, 1);
+        check(!accepted.has("deliveryRequirement"), "mismatched frozen contract");
+        GuildContractRuns.describeDonation(accepted, id, "minecraft:stone_bricks", 24, 25);
+        check(!accepted.has("deliveryRequirement"), "invalid count");
+    }
+
     public static void main(String[] args) throws Exception {
+        donations();
         var yaml = new YamlConfiguration();
         UUID a = UUID.randomUUID(), b = UUID.randomUUID(), other = UUID.randomUUID();
         String id = "db_20261215_team_day";

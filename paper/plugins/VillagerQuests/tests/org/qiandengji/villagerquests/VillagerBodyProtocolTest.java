@@ -19,8 +19,45 @@ public final class VillagerBodyProtocolTest {
 
     public static void main(String[] args) throws Exception {
         rules();
+        deliveryRange();
+        deliverySettlement();
         ledger();
         System.out.println("passed=true checks=" + checks);
+    }
+
+    private static void deliveryRange() {
+        check(GuildBoard.allowsDistance(16, 6), "delivery at four blocks");
+        check(GuildBoard.allowsDistance(36, 6), "boundary inclusive");
+        check(!GuildBoard.allowsDistance(Math.nextUp(36.0), 6), "outside six");
+        check(!GuildBoard.allowsDistance(35 + 4, 6), "vertical distance matters");
+        check(GuildBoard.allowsDistance(2.25, 1.5), "fractional radius");
+        check(!GuildBoard.allowsDistance(16, 3.99), "use configured radius");
+        check(!GuildBoard.allowsDistance(Double.NaN, 6) && !GuildBoard.allowsDistance(1, Double.POSITIVE_INFINITY)
+                && !GuildBoard.allowsDistance(1, -6), "invalid coordinates or radius");
+        check(!GuildBoard.withinDeliveryRange(null, null, 6), "missing resident never deliverable");
+    }
+
+    private static void deliverySettlement() {
+        int[] slot = {2};
+        int[] payouts = {0};
+        Runnable grant = () -> {
+            check(slot[0] == 0, "the last two bread must be removed before the grant");
+            slot[0] = -2; // reward reuses the vacated slot
+            payouts[0]++;
+        };
+        check(Listeners.finishDelivery(2, 2, n -> slot[0] = n, grant), "complete delivery");
+        check(slot[0] == -2 && payouts[0] == 1, "reward survives completion");
+        check(!Listeners.finishDelivery(2, 0, n -> slot[0] = n, grant), "unchanged on replay");
+        check(!Listeners.finishDelivery(2, 3, n -> slot[0] = n, grant), "reject overdraw");
+        check(slot[0] == -2 && payouts[0] == 1, "no write or payment after denial");
+        check(Listeners.finishDelivery(5, 3, n -> slot[0] = n,
+                () -> check(slot[0] == 2, "only actual count removed")), "surplus preserved");
+        try {
+            Listeners.finishDelivery(1, 1, n -> { throw new IllegalStateException("inventory"); }, grant);
+            throw new AssertionError("debit failure was swallowed");
+        } catch (IllegalStateException expected) {
+            check(payouts[0] == 1 && slot[0] == 2, "no grant on debit failure");
+        }
     }
 
     private static JsonArray offered(boolean counter) {

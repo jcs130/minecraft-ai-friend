@@ -231,9 +231,11 @@ final class GuildManager implements Listener {
             var saved=snapshot(p);
             if(saved!=null)try{quest=plugin.dailyBoard().savedCard(saved).contract();}catch(IllegalArgumentException ignored){ }
         } else for(Contract candidate:CONTRACTS)if(candidate.id().equals(id)){quest=candidate;break;}
-        if(quest==null){out.addProperty("status","unavailable");missing.add("在途定义缺失或已过期；本查询保留原任务，联系服主核对");return out;}
+        if(quest==null || !id.equals(quest.id())){out.addProperty("status","unavailable");missing.add("在途定义缺失或已过期；本查询保留原任务，联系服主核对");return out;}
         int current=plugin.getConfig().getInt(base(p.getUniqueId())+".active.progress",0);
-        if(quest.goal()==Goal.DONATE){Material material=Material.matchMaterial(quest.siteId()==null?"":quest.siteId());current=material==null?0:Math.min(quest.target(),countPlainStorage(p,material));}
+        Material donation = donationMaterial(quest);
+        if (quest.goal() == Goal.DONATE)
+            current = donation == null ? 0 : Math.min(quest.target(), countPlainStorage(p, donation));
         boolean verify=EngineeringSites.GOALS.contains(quest.goal());
         out.addProperty("title",quest.title());out.addProperty("condition",TaskGuidance.step(quest.goal(),quest.description()));
         if (quest.goal() == Goal.PARTY_FLOOR) GuildContractRuns.partyRequirement(out, id, quest.floor());
@@ -281,6 +283,8 @@ final class GuildManager implements Listener {
         }
         else if(out.has("market")&&out.getAsJsonObject("market").has("guidance")){var guide=out.getAsJsonObject("market").getAsJsonObject("guidance");if(guide.has("requiresWorldAction"))out.add("requiresWorldAction",guide.get("requiresWorldAction"));}
         else if(out.has("guidance"))out.add("requiresWorldAction",out.getAsJsonObject("guidance").get("requiresWorldAction"));
+        if (donation != null && donation.isItem() && !donation.isAir())
+            GuildContractRuns.describeDonation(out, id, donation.getKey().toString(), quest.target(), current);
         if (out.has("runId") && "/mycli guild claim".equals(out.get("nextCommand").getAsString())) {
             String token = id.startsWith("tm_") ? plugin.taskMarket().stepToken(p) : ticket(p);
             if (!token.isEmpty()) out.addProperty("nextCommand","/mycli guild claim "+id+" "+token);
@@ -488,7 +492,7 @@ final class GuildManager implements Listener {
     private int progress(Player p) {
         Contract quest = active(p);
         if (quest != null && quest.goal() == Goal.DONATE) {
-            Material offer = Material.matchMaterial(quest.siteId() == null ? "" : quest.siteId());
+            Material offer = donationMaterial(quest);
             if (offer == null) return 0;
             return Math.min(quest.target(), countPlainStorage(p, offer));
         }
@@ -1572,7 +1576,7 @@ final class GuildManager implements Listener {
             if (dynamic == null) dynamic = plugin.dailyBoard().card(quest.id());
         }
         if (quest.goal() == Goal.DONATE) {
-            Material offer = Material.matchMaterial(quest.siteId() == null ? "" : quest.siteId());
+            Material offer = donationMaterial(quest);
             if (offer == null || countPlainStorage(player, offer) < quest.target()) {
                 player.sendMessage(ChatColor.RED + "背包里没有足够的" + (offer == null ? "指定物品" : offer.name().toLowerCase(Locale.ROOT))
                         + "（需 ×" + quest.target() + "）；备齐再来交付。"); return;
@@ -1683,6 +1687,10 @@ final class GuildManager implements Listener {
         ItemStack[] copy = new ItemStack[source.length];
         for (int i = 0; i < source.length; i++) copy[i] = source[i] == null ? null : source[i].clone();
         return copy;
+    }
+
+    private static Material donationMaterial(Contract quest) {
+        return quest.goal() == Goal.DONATE && quest.siteId() != null ? Material.matchMaterial(quest.siteId()) : null;
     }
 
     private int countPlainStorage(Player player, Material material) {

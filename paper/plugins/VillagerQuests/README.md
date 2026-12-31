@@ -100,3 +100,19 @@ requires the same operator-verified `characterId`.
 经核验的原版居民可通过 `households.<residentId>` 登记住宅。门牌和角色编号独立保存，身体沿用 `villagers.<residentId>.entityUuid`。只有已经加载且满足门、床、工位、净空和通行检查的住宅可用。住房配置不生成普通村民，也不把未知或卸载的身体当成死亡。[艾因格朗特住房候选](../../content/aincrad/NATIVE_HOUSEHOLDS.md)
 
 服务器记录正式死亡事件后，居民可在一分钟后回到安全住所。原生 UUID、职业、职业经验与交易使用次数继续使用。死亡掉落按游戏规则处理，复活流程不复制原背包或装备。等待复活或结果不明时暂停这个角色的换身资格。维护时保留 `resident-life/` 和最新世界数据。
+
+## 从公会交付采集委托
+
+`/mycli guild village list`、`info <编号>`、`accept <编号>`、`status` 和 `deliver <编号>` 使用原有 `MC_VILLAGE_GUILD`。仅核验当前连接的服务端消息，检查 `schemaVersion=1`、`source=villager_quests`、`action`、`observedAt` 与同一委托 `id`。在办归属用本人 `status` 的 `active[]` 确认。公开看板没有证明本人接取。
+
+采集单 `type=gather` 有可定位的发布人时，`cards[]`、`card`、`active[]` 的 `location` 可带以下两项。示例使用隔离世界。
+
+```json
+{"world":"minecraft:overworld","x":58,"y":-60,"z":-44,"deliverRadius":6.0,"withinDeliverRadius":true}
+```
+
+`x/y/z` 是发布人脚下方块的坐标，逐轴向下取整，包括负数。按同世界双方**未取整的脚下位置**算三维直线距离，包含 `speech.deliverRadius` 边界。距离查询和命令交付共用同一判断。相同方块坐标可以对应不同的判定。
+
+若 `withinDeliverRadius=true`，可停止寻路并交货，不必进入村民所站方块。若为 false，寻找同世界内可安全站立的接近点后刷新状态。缺少位置、半径或新字段时，不能断定已经到达，也不要持续寻路撞墙。手持潜行右键仍受原生交互距离和权限限制。
+
+交付以实际 `status`、`counted`、`card.progress` 为准。若收到 `issuer_out_of_reach`，重新查询在办状态。命令和手持交付都先按计入量更新物品格，随后发放奖励。最后一件材料腾出的格子可以存放奖励。计数、发放记录和物品到账应分别验收。
