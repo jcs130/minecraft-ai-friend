@@ -96,7 +96,7 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
     && data?.terminal === true && data.retryable === false) return { ...flag('fail_cooldown'), terminalNoRetry: true };
   if (/^(?:CHAT_RATE_LIMITED|PUBLIC_CHAT_SUPPRESSED|LOCAL_COMMAND_PACING|CAST_COOLDOWN|cooldown|rate_limit)/i.test(code))
     return flag('fail_cooldown');
-  // The command preflight already made a final decision for this call. Yield
+  // The preflight already made a final decision for this call. Yield
   // to a state change on the first refusal. This does not cache a future denial.
   if (code === 'body_busy' && status === 'not_dispatched' && data?.sent === false &&
       data.terminal === true && data.retryable === false) return { ...flag('fail_busy'), terminalNoRetry:true };

@@ -41,6 +41,40 @@ describe('fast exploration through the existing body tool',()=>{
     expect(request).toHaveBeenCalledTimes(1);
     expect(native).toHaveBeenCalledTimes(1);
   });
+  it('yields immediately to the active route, then processes a fresh trip once the route clears', async () => {
+    for (const busy of ['running', 'waiting', 'ledger-running', 'ledger-queued']) {
+      const f=setup(), s=f.scene.decisionStability, action=f.scene.decision.state.action;
+      if (busy==='running') Object.assign(s.route, {task:{id:7}});
+      if (busy==='waiting') Object.assign(s.route, {waiting:[{id:7}]});
+      if (busy==='ledger-running') Object.assign(action, {task:{id:7}});
+      if (busy==='ledger-queued') action.queued=1;
+      const request=()=>f.call({explore:{direction:'east',distance:40}});
+      expect(await request()).toMatchObject({
+        failed:true,
+        data:{status:'not_dispatched',terminal:true,sent:false,executed:false,retryable:false},
+        feedback:{outcomeKind:'fail_busy',terminalNoRetry:true},
+      });
+      expect(f.request).not.toHaveBeenCalled();
+      expect(f.native).not.toHaveBeenCalled();
+      Object.assign(s.route,{task:null,waiting:[]});
+      Object.assign(action,{task:null,queued:0});
+      expect(await request()).toMatchObject({execution:{taskId:2}});
+      expect(f.request).toHaveBeenCalledTimes(1);
+      expect(f.native).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('leaves immediate recovery open if a window or reflex blocks an existing route', async () => {
+    for (const key of ['windowOpen','cursorOccupied','environment','hold','fighting']) {
+      const f=setup();
+      Object.assign(f.scene.decisionStability.route,{task:{id:7},[key]:true});
+      const out=await f.call({explore:{direction:'east'}});
+      expect(out).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy'}});
+      expect(out.feedback?.terminalNoRetry).toBeUndefined();
+      expect(f.request).not.toHaveBeenCalled();
+      expect(f.native).not.toHaveBeenCalled();
+    }
+  });
   it('reports a fresh admitted-body conflict without charging the chooser or inventing a task',async()=>{
     const f=setup(),s=f.scene.decisionStability;
     s.route.fighting=true;
