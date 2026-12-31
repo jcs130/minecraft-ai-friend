@@ -695,6 +695,7 @@ function renderGoalQuery(
   world?: string | null,
   materialSummary?: (g: MinecraftGoal) => string | null,
   boundHint?: GoalProbeContext['boundTrailHint'],
+  otherAssignment?: GoalProbeContext['otherAssignment'],
 ): string {
   if (list.length === 0) {
     return `暂态里一条目标都没有(${GOAL_SLOTS} 格全空)。`
@@ -704,6 +705,8 @@ function renderGoalQuery(
     `挂着 ${list.length} 条(共 ${GOAL_SLOTS} 格):`,
     ...list.flatMap((g) => {
       const region = goalRegionReview(g, world);
+      const inactive=!region&&otherAssignment?.(g);
+      if(inactive)return ['#'+g.slot+' v'+(g.revision??1)+' ['+(g.status??'active')+'·暂不推进] '+(g.target??g.text.slice(0,60))+' '+inactive];
       const head = region ? region + ' 原意：' + g.text : `${goalLine(g, note)} —— ${goalAge(g, now)}`;
       const refs = [
         g.projectId ? `project:${g.projectId}` : '',
@@ -975,7 +978,7 @@ export function applyGoal(
   if (op.kind === 'query') {
     onAccepted?.();
     if (op.sightings!=null) return goalSightings(table,op.sightings,world);
-    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary, ctx?.boundTrailHint);
+    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary, ctx?.boundTrailHint,ctx?.otherAssignment);
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.

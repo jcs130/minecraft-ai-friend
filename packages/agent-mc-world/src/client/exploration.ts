@@ -14,6 +14,25 @@ const schema = {
 };
 interface Destination { id: string; label: string; at: number[] }
 type Parsed = { goal: string; destinations: Destination[] } | { error: string };
+// Only an explicit numeric height is a clue. Preserve the documented [x,z]
+// contract for deliberate travel, even if the user also mentions a height.
+function heightRequest(goal:string) {
+  const m=/(?:\by(?![a-z])|海拔|高度|标高|elevation|altitude)\s*(?:≥|>=|=|为|到|[:：]|至少|不低于|at least)?\s*(-?\d{1,4})(?![\d.])/iu.exec(goal);
+  return m ? Number(m[1]) : undefined;
+}
+function heightAsDepth(intent:Extract<Parsed,{goal:string}>,position:readonly number[]):ToolOutcome|undefined {
+  const target=intent.destinations[0],y=heightRequest(intent.goal);
+  if(y===undefined||target?.id!=='destination'||target.at.length!==2||
+     /\bz\s*[=:：]?\s*-?\d|[（(\[]\s*x\s*[,，]\s*z\s*[）)\]]|水平坐标|横坐标|纵坐标/iu.test(intent.goal))return;
+  const [x,z]=target.at as [number,number];
+  const dx=x-position[0]!,dz=z-position[2]!;
+  if(Math.abs(dz)<128||Math.abs(dx)>32||Math.abs(z-y)>8||Math.abs(position[1]!-y)>64)return;
+  const text='未出发。二维 [x,z] 的第二项是 Z='+z+'，会横走约 '+Math.round(Math.hypot(dx,dz))+
+    ' 格，并不能指定 Y='+y+'。就近找坡可只传 explore.goal，已核实落脚格用 [x,y,z]。确要远行可在 goal 写明 Z='+z+'。';
+  return {failed:true,text,data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
+    errors:[{path:'/explore/at/1',expected:'z coordinate, not y',problem:'ambiguous_height'}]},
+    meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+}
 function candidates(value: unknown, position: readonly number[]): Parsed {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'explore 需要对象' };
   const v = value as Record<string, unknown>;
@@ -26,7 +45,9 @@ function candidates(value: unknown, position: readonly number[]): Parsed {
       || ![2,3].includes(v.at.length) || !v.at.every(Number.isSafeInteger)) return { error: '固定终点请单独给 at:[x,z] 或 [x,y,z]' };
     return { goal, destinations: [{ id:'destination', at:[...v.at], label:'前往指定位置 ' + v.at.join(',') }] };
   }
-  const distance = v.distance === undefined ? 32 : v.distance;
+  const height=heightRequest(goal);
+  const near=!v.direction&&height!==undefined&&height>position[1]!&&height-position[1]!<=12;
+  const distance = v.distance === undefined ? (near?8:32) : v.distance;
   if (typeof distance !== 'number' || !Number.isInteger(distance) || distance < 4 || distance > 256)
     return { error:'distance 需要 4 到 256 之间的整数格数' };
   if (v.direction !== undefined && !headings.includes(v.direction as Direction)) return { error:'direction 需要标准罗盘方位' };
@@ -170,6 +191,20 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         const intent=candidates(args.explore,before.position);
         if ('error' in intent) return invalidExplore(intent.error,'/explore',
           Object.keys(args).length===1 ? args.explore : undefined,before.position);
+        const correction=heightAsDepth(intent,before.position);
+        if(correction)return correction;
+        // Preserve explicit travel. A matching vertical goal with no geometry
+        // may also consider the same verified rise as an open survey.
+        const rise=initial?.higherGround,keys=Object.keys(args.explore as object);
+        const open=keys.length===0;
+        const matching=rise&&keys.length===1&&keys[0]==='goal'&&heightRequest(intent.goal)===rise.minimumY;
+        if(rise&&(open||matching)&&Array.isArray(rise.at)&&
+          rise.at.length===3&&rise.at.every(Number.isSafeInteger)&&rise.at[1]>before.position[1]!&&
+          Number.isSafeInteger(rise.minimumY)&&rise.minimumY>before.position[1]!&&
+          Math.hypot(rise.at[0]-before.position[0]!,rise.at[1]-before.position[1]!,rise.at[2]-before.position[2]!)<=20){
+          intent.destinations.unshift({id:'uphill',at:[...rise.at],label:'登高途中可见较高落点 ['+rise.at+']，通路待验'});
+          if(open)intent.goal='探索通往 Y≥'+rise.minimumY+' 的坡面，优先升高，不推定已到达';
+        }
         const target=intent.destinations[0];
         if (target?.id==='destination' && isOrigin(target.at,before.position)) {
           const key='origin/'+target.at.join(',');
@@ -201,8 +236,10 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
           if (!choice) return refused('系统一返回了无效方向，尚未出发。');
           if (choice.choice==='hold') return refused('系统一选择暂缓；身体没有出发。',false);
           const endpoint=intent.destinations.find(d=>d.id===choice.choice)!;
-          const now=available(facts());
+          const updated=facts(), now=available(updated);
           if (signal.aborted || getHost()!==host || !now?.position || !now.route || now.dimension!==before.dimension
+            || (endpoint.id==='uphill' && (updated?.higherGround?.minimumY!==rise?.minimumY ||
+               JSON.stringify(updated?.higherGround?.at)!==JSON.stringify(endpoint.at)))
             || JSON.stringify(now.identity)!==JSON.stringify(before.identity) || now.route.generation!==before.route.generation
             || now.route.positionEpoch!==before.route.positionEpoch || now.route.worldRevision!==before.route.worldRevision
             || JSON.stringify(now.route.risks)!==JSON.stringify(before.route.risks)

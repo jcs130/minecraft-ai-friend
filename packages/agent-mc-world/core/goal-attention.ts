@@ -205,3 +205,15 @@ export function daytimeNocturnalGoalCue(
     ? '[昼夜参考] 当前白天露天不刷骷髅/僵尸且亡灵怪见光燃烧；刷怪宜入地下矿洞/刷怪笼，或趁白天先推进其他建筑/采集目标，入夜再回地表。'
     : '[昼夜参考] 当前白天露天不刷骷髅/僵尸且亡灵怪见光燃烧；白天刷怪宜下地下矿洞/找刷怪笼，或先采集/建造，入夜再回地表猎怪。';
 }
+
+/** Read the stored board only after stronger checks (stock, project, team)
+ * had no result. An unrelated revision cannot make the other blocked rows
+ * disappear. Never expose the revision itself or authorize a retry. */
+export function independentBlockedPeers(board:readonly MinecraftGoal[], now:number) {
+  if (board.length<2 || !board.every(g=>g.status==='blocked' && !g.blueprint && !g.projectId &&
+      !g.siteId && !g.structureId && !g.delivery && g.blockedSince && g.blockedSince<=now)) return;
+  const pending=board.filter(g=>g.recheckHold);
+  if (pending.length!==1 || pending[0].recheckHold!==true || pending[0].evidenceScope ||
+      pending[0].blockerKind!=='other' || (pending[0].revision??1)<2) return;
+  return board.filter(g=>!g.recheckHold).map(g=>g.slot).sort((a,b)=>a-b);
+}

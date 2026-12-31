@@ -181,6 +181,8 @@ export interface LiveQueueSample {
   hold: string | null;
 }
 export interface WorldRequestFacts {
+  /** Visible intermediate ground for an active elevation objective. Advisory, not a route or evidence. */
+  higherGround?: {minimumY:number;at:[number,number,number]};
   /** Structured only. Never append this sample to the model prefix. */
   liveQueue?: LiveQueueSample;
   /** Scoped live cooldowns. Consumers subtract their own clock and expire stale samples. */

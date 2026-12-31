@@ -507,7 +507,7 @@ export async function skillToss(
     const n = Math.min(it.count, left);
     const before = invCount(bot, (name) => name === it.name);
     const floor = !recipient ? ctx.materialFloor?.(it.name) ?? 0 : 0;
-    if (floor && n > before - floor)
+    if ((floor && n > before - floor) || (!recipient && underQualifiedFloor(bot.inventory.items(),it,n,ctx.transferRule?.(),36)))
       throw new SkillBlocked(goalHold(it.name));
     // 点名的那一件按槽位扔(bot.toss 按类型找槽,同 id 的几件在它眼里没分别)
     if (typeof bot.clickWindow === 'function' && bot.inventory?.slots)
@@ -635,6 +635,37 @@ export function assertGoalSurplus(stacks:readonly {name:string;count:number}[], 
   ctx:Pick<SkillContext,'materialFloor'>) {
   const issue = goalSurplusIssue(stacks, wanted, ctx);
   if (issue) throw new SkillBlocked(issue);
+}
+
+type StockRule = ReturnType<NonNullable<SkillContext['transferRule']>>;
+
+/** A mixed ID cannot be moved type-wide. Select surplus variants before
+ * qualifying stacks, rechecking the open window after every acknowledgement. */
+function stowSource(stacks: InvItem[], pred: InvPred, rule: StockRule, bar:number) {
+  const first = stacks.find(it => pred(it.name, it));
+  if (!first || !rule || first.name !== rule.item) return { item: first, exact: false };
+  const other = stacks.find(it => it.name === first.name && pred(it.name,it) && !rule.accepts(it));
+  const spare = rule.mainOnly && !other
+    ? stacks.find(it => it.name===first.name && it.slot>=bar && pred(it.name,it)) : undefined;
+  return {item: other ?? spare ?? first, exact: true};
+}
+
+function underQualifiedFloor(stacks: readonly InvItem[], source: InvItem, count:number, rule:StockRule, bar:number) {
+  if (!rule || rule.item!==source.name || !rule.accepts(source)) return false;
+  // Bar spares must not substitute for the required main-inventory floor.
+  const main = rule.mainOnly && source.slot<bar;
+  const held = stacks.reduce((sum,it)=>sum+(it.name===source.name && (!main || it.slot<bar) && rule.accepts(it) ? it.count : 0),0);
+  return held-count < rule.need;
+}
+
+/** Unqualified items never satisfy a typed withdrawal. A named pick or
+ * explicit whole-container sweep remains an independent instruction. */
+function stockTake(bot: Bot, item:string, pick:string|undefined, ctx:SkillContext) {
+  const matches=itemPredOf(bot,item,pick);
+  const rule=pick===undefined ? ctx.transferRule?.() : undefined;
+  if (!rule || item.replace(/^minecraft:/u,'')!==rule.item) return {pred:matches, exact:false};
+  const pred:InvPred=(name, it)=>matches(name,it) && rule.accepts(it);
+  return {pred, exact:true};
 }
 
 /** Re-evaluate at execution even when we have a snapshot at admission. */
@@ -891,13 +922,16 @@ async function stowIntoOne(
       try {
         while (e.deposited < want) {
           checkAbort(ctx);
-          const it = view.items().find((i) => pred(i.name, i));
+          const rule = ctx.transferRule?.();
+          const stacks = view.items();
+          const { item: it, exact } = stowSource(stacks, pred, rule, chest.inventoryEnd-9);
           if (!it) break;
           const requested = Math.min(it.count, want - e.deposited);
           const before = invCountIn(view, (name) => name === it.name);
           const floor = ctx.materialFloor?.(it.name) ?? 0;
-          if (floor && before - requested < floor) { e.goalHeld=true; e.failure=goalHold(it.name); break; }
+          if ((floor && before - requested < floor) || underQualifiedFloor(stacks,it,requested,rule,chest.inventoryEnd-9)) { e.goalHeld=true; e.failure=goalHold(it.name); break; }
           const plan = planStowTransfer(chest, it, requested);
+          if (exact) plan.exact = true;
           const n = plan.count;
           if (!n) { e.failure = plan.failure!; break; }
           if (plan.exact && typeof bot.clickWindow !== 'function') { e.failure = '无法安全区分同类物品，未搬动'; break; }
@@ -1471,15 +1505,18 @@ export async function stowIntoOpenWindow(
       while (entry.moved < entry.wanted) {
         checkAbort(ctx);
         requireSameWindow(bot, win);
-        const next = view.items().find((it) => pred(it.name, it));
+        const rule = ctx.transferRule?.();
+        const stacks = view.items();
+        const { item: next, exact } = stowSource(stacks, pred, rule, win.inventoryEnd-9);
         if (!next) break;
         const requested = Math.min(next.count, entry.wanted - entry.moved);
         const floor = ctx.materialFloor?.(next.name) ?? 0;
-        if (floor && invCountIn(view,name=>name===next.name) - requested < floor) {
+        if ((floor && invCountIn(view,name=>name===next.name) - requested < floor) || underQualifiedFloor(stacks,next,requested,rule,win.inventoryEnd-9)) {
           entry.failure=goalHold(next.name);
           break;
         }
         const plan = planStowTransfer(win, next, requested);
+        if (exact) plan.exact = true;
         const amount = plan.count;
         if (!amount) { entry.failure = plan.failure!; break; }
         if (plan.exact && typeof bot.clickWindow !== 'function') { entry.failure = '无法安全区分同类物品，未搬动'; break; }
@@ -1835,7 +1872,8 @@ export async function takeFromChestAt(
     throw new SkillBlocked(`打不开 ${where}: ${zhErrorText((err as Error).message)}`);
   }
   const before = invSnapshot(bot);
-  const pred: InvPred = call.item ? itemPredOf(bot, call.item, call.pick) : (): boolean => true;
+  const {pred,exact} = call.item && !call.all ? stockTake(bot,call.item,call.pick,ctx)
+    : {pred:call.item ? itemPredOf(bot,call.item,call.pick) : () => true, exact:false};
   let want = call.count ?? 1;
   const taken = new Map<string, number>();
   let took = 0;
@@ -1915,7 +1953,7 @@ export async function takeFromChestAt(
         const beforeN = invCountIn(view, (name) => name === it.name);
         try {
           attempted = true;
-          await withdrawStack(bot, chest, it, n, ctx);
+          await withdrawStack(bot, chest, it, n, ctx, exact);
         } catch (err) {
           if (err instanceof Aborted || isInventoryClickError(err)) throw err;
           if (/inventory is full/i.test((err as Error).message)) noRoom = true;
@@ -2073,7 +2111,7 @@ export async function takeFromOpenWindow(
     for (const step of plan) {
       requireSameWindow(bot, win);
       const item = step.call.item!;
-      const pred = itemPredOf(bot, item, step.call.pick);
+      const {pred,exact} = stockTake(bot,item,step.call.pick,ctx);
       const entry = {
         stepIndex: step.stepIndex, item, pick: step.call.pick, pred,
         before: invCountIn(view, pred), wanted: step.call.count ?? 1,
@@ -2095,6 +2133,10 @@ export async function takeFromOpenWindow(
           if (typeof win.type === 'string' && /^(?:minecraft:)?(?:furnace|smoker|blast_furnace|brewing_stand)$/.test(win.type)) {
             const limit = stationTakeLimit('当前窗口', win, source, stack, amount, source === 2 && !win.type.endsWith('brewing_stand'));
             if (limit) { entry.failure = limit.message; break; }
+            entry.attempted = entry.moved + amount;
+            await transferInventoryStackConfirmed(bot, win, source, win.inventoryStart, win.inventoryEnd, amount, ctx);
+          } else if (exact) {
+            if (typeof bot.clickWindow!=='function') { entry.failure='无法按槽位核验同类物品，未搬动'; break; }
             entry.attempted = entry.moved + amount;
             await transferInventoryStackConfirmed(bot, win, source, win.inventoryStart, win.inventoryEnd, amount, ctx);
           } else if (entry.pick && stack.count === 1) {
@@ -2234,7 +2276,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   if (call.at) return skillTakeAt(bot, call, ctx);
   const item = call.item!; // parse 保证:没有 at 就一定有 item
   const count = call.count ?? 1;
-  const pred = itemPredOf(bot, item, call.pick);
+  const {pred,exact} = stockTake(bot,item,call.pick,ctx);
   const found = findContainers(bot, 32);
   const carts = findChestMinecarts(bot, 32);
   if (found.length === 0 && carts.length === 0) throw noContainerNearby(bot, ctx, carriedTakeNote(bot, item, call.pick));
@@ -2331,7 +2373,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
             break;
           }
           try {
-            if (into === undefined) await withdrawStack(bot, chest, it, n, ctx);
+            if (into === undefined) await withdrawStack(bot, chest, it, n, ctx, exact);
             else await confirmContainerTransfer(bot, chest, () => moveExactSlot(bot, it.slot, into));
           } catch (err) {
             if (err instanceof Aborted || isInventoryClickError(err)) throw err;

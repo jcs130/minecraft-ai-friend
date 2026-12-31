@@ -7,7 +7,7 @@ export { chatDeliveryMessage, playerChatLine } from '../core/chat-delivery.ts';
 export { PLAYER_COMMAND_TOOL, playerCommandTool } from '../core/player-command.ts';
 export { sendChat, type ChatDispatch } from '../core/executor.ts';
 export { MINECRAFT_CHAT_TOOL } from './contracts/communication.ts';
-export type { InventoryArrivalMatcher } from '../core/command-inventory-arrival.ts';
+export { inventoryDebitMatcher, type InventoryArrivalMatcher, type InventoryDebit } from '../core/command-inventory-arrival.ts';
 export { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
 export { trackMaps } from '../core/map-view.ts';
 export { readHeldMap, type HeldMapRead, type MapReadout, type MapMetadata, type MapReadOptions } from '../core/map-inspect.ts';

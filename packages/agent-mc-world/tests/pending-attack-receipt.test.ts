@@ -7,11 +7,11 @@ import type { SkillCall } from '../core/skills.ts';
 const scan = { skill: 'find', target: 'zombie', distance: 48 } as const;
 const attack = { skill: 'attack', target: 'minecraft:zombie', weapon: 'diamond_sword' } as const;
 
-function withQueue(run: (exec: Executor) => void) {
-  const mob = { id: 7, type: 'mob', name: 'zombie', position: new Vec3(2, 64, 0), isValid: true };
+function withQueue(run: (exec: Executor) => void, threat:number|null=2) {
+  const mob = { id: 7, type: 'mob', name: 'zombie', position: new Vec3(threat??2, 64, 0), isValid: true };
   const bot = Object.assign(new EventEmitter(), {
     entity: { id: 1, position: new Vec3(0, 64, 0), yaw: 0, pitch: 0, onGround: true },
-    entities: { 7: mob }, game: { dimension: 'overworld' },
+    entities: threat===null?{}:{ 7: mob }, game: { dimension: 'overworld' },
     registry: { entitiesByName: { zombie: { name: 'zombie', type: 'hostile' } }, blocksByName: {}, itemsByName: {} },
     inventory: { items: () => [], slots: Array(46).fill(null) },
     world: { raycast: () => null }, blockAt: () => ({ name: 'air', boundingBox: 'empty', shapes: [] }),
@@ -23,6 +23,28 @@ function withQueue(run: (exec: Executor) => void) {
   const token = exec.pauseForExternal('test');
   try { run(exec); } finally { if (token) exec.resumeAfterExternal(token); exec.shutdown(); }
 }
+
+
+it.each([null,19] as const)('does not cut earlier work for an obsolete flee at %s', d=>{
+  withQueue(exec=>{
+    const first=exec.submitDetailed([{skill:'goto',at:[12,64,2]}],'replace');
+    expect(first.accepted).toBe(true);
+    const prior=exec.status().waiting;
+    const decision=exec.submitDetailed([{skill:'flee',distance:6}],'now');
+    expect(decision).toMatchObject({accepted:false,rejection:{kind:'correction',rule:'combat.expired-flee'}});
+    expect(exec.status().waiting).toEqual(prior);
+  },d);
+});
+it('admits a real close escape and does not preflight a later one',()=>{
+  withQueue(exec=>{
+    exec.submitDetailed([{skill:'goto',at:[12,64,2]}],'replace');
+    expect(exec.submitDetailed([{skill:'flee',distance:6}],'now').accepted).toBe(true);
+  },18);
+  withQueue(exec=>{
+    exec.submitDetailed([{skill:'goto',at:[12,64,2]}],'replace');
+    expect(exec.submitDetailed([{skill:'flee',distance:6}],'append').accepted).toBe(true);
+  },null);
+});
 
 it('retains the original queued id when the next decision drops only the stationary scan of the same mob', () => {
   withQueue(exec => {

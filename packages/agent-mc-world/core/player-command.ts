@@ -136,7 +136,7 @@ export function playerCommandTool(options: {
             if(!sent)disarm?.();
             const local=error instanceof Error&&/^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message);
             const message=error instanceof SkillBlocked || (error instanceof Error && local)
-              ? error.message : '本次转入未核实。先查本人背包与来源库存，不自动重发。';
+              ? error.message : '本次物资转移未核实。先查本人背包与相关库存，不自动重发。';
             return {...fail(message),data:{status:'blocked',code:'inventory.unconfirmed',sent:sent?true:local?false:undefined}};
           });
           send();

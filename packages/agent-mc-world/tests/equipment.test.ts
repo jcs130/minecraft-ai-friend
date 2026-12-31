@@ -7,7 +7,7 @@ import { clearOffHandConfirmed, equipHandConfirmed, equipSlotConfirmed, unequipS
 import { skillEquip } from '../core/skills-craft.ts';
 import { playerCommandTool } from '../core/player-command.ts';
 import { actionFeedback } from '../core/action-feedback.ts';
-import { CommandInventoryArrival } from '../core/command-inventory-arrival.ts';
+import { CommandInventoryArrival, inventoryDebitMatcher } from '../core/command-inventory-arrival.ts';
 import { takeWornItem, wornItemNamed } from '../src/equipment-access.ts';
 import { invItemNamed } from '../core/inventory.ts';
 import { precheckStep } from '../core/precheck.ts';
@@ -587,4 +587,66 @@ it('does not spend a transfer guard on a pre-send refusal', async()=>{
   c.abort();
   expect(await next).toMatchObject({failed:true,data:{sent:true}});
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+describe('outbound receipt barrier',()=>{
+  it.each([false,true])('waits for the entire debit in either order: bag first %s', async bagFirst=>{
+    vi.useFakeTimers();
+    const {bot,inventory,seed}=equipmentServer({version:'1.21.1'});
+    seed(24,'dirt',8); seed(25,'stone',4);
+    const before=transferListenerCounts(bot);
+    const lane=new CommandInventoryArrival();
+    const receipt=inventoryDebitMatcher('store:one',s=>s==='moved'?{debits:{dirt:5,stone:4}}:null);
+    const finish=vi.fn();
+    const pending=lane.send(bot,receipt,2,()=>{}).then(finish);
+    if(bagFirst)inventory.updateSlot(25,null);
+    lane.observe(bot,1,'moved');
+    lane.observe(bot,3,'other');
+    lane.observe(bot,4,'moved');
+    if(!bagFirst)inventory.updateSlot(25,null);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(finish).not.toHaveBeenCalled();
+    seed(24,'dirt',2); // too much is not a match
+    await vi.advanceTimersByTimeAsync(20);
+    expect(finish).not.toHaveBeenCalled();
+    seed(24,'dirt',3);
+    await pending;
+    expect(finish).toHaveBeenCalledWith(expect.stringMatching(/dirt×5、stone×4/));
+    expect(lane.duplicate(bot,receipt)).toContain('未重复提交');
+    expect(transferListenerCounts(bot)).toEqual(before);
+  });
+  it('accepts neither an empty transfer nor old feedback as success and sends once across callers',async()=>{
+    vi.useFakeTimers();
+    const {bot}=equipmentServer({version:'1.21.1'});
+    const lane=new CommandInventoryArrival(), send=vi.fn(),seen=vi.fn();
+    const match=inventoryDebitMatcher('to:locker',s=>{
+      seen();
+      return s==='empty'?{rejected:'未存放'}:null;
+    });
+    const result=lane.send(bot,match,4,send);
+    lane.observe(bot,4,'empty');
+    expect(seen).not.toHaveBeenCalled();
+    lane.observe(bot,5,'empty');
+    await expect(result).rejects.toThrow('未存放');
+    for(let i=0;i<3;i++){
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(lane.send(bot,match,6,send)).rejects.toThrow('未重复提交');
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(lane.duplicate(bot,match)).toBeUndefined();
+  });
+  it('leaves an uncertain outgoing transfer unresolved on missing counts and releases the lane',async()=>{
+    vi.useFakeTimers();
+    const {bot,inventory,seed}=equipmentServer({version:'1.21.1'});
+    seed(27,'sand',3);
+    const before=transferListenerCounts(bot),lane=new CommandInventoryArrival();
+    const match=inventoryDebitMatcher('s',s=>({debits:{sand:3}}));
+    const failed=expect(lane.send(bot,match,8,()=>{})).rejects.toThrow('尚未核实');
+    lane.observe(bot,9,'ok');
+    await vi.advanceTimersByTimeAsync(3001);
+    await failed;
+    inventory.updateSlot(27,null);
+    expect(transferListenerCounts(bot)).toEqual(before);
+  });
 });

@@ -18,7 +18,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { alternateBlockId, personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isPendingStepWithMetDependencies, isStepReady, type GoalProbeContext } from './goal-plan.ts';
+import { alternateBlockId, goalInventory, validStockLimit, personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isPendingStepWithMetDependencies, isStepReady, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -32,6 +32,7 @@ export interface GoalChestLead {
   anotherDeposit?:{at:[number,number,number];count:number};
 }
 export interface GoalMaterialRow {
+  qualified?: true;
   item:string; slots:number[]; required:number; carried:number; reserved:number;
   stored:number; retrieve:number; missing:number; sources:MaterialStockSample[];
   lead?:GoalChestLead;
@@ -429,7 +430,7 @@ function rankChestLeads(missing:ReadonlyMap<string,number|null>, chests:readonly
 
 /** Actual realm plus protocol dimension scope both storage observations and transfers. */
 export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly ChestRecord[], scope:StorageScope):GoalMaterialRow[] {
-  const missing=new Map(rows.filter(r=>r.missing>0).map(r=>[r.item,r.missing]));
+  const missing=new Map(rows.filter(r=>r.missing>0&&!r.qualified).map(r=>[r.item,r.missing]));
   const {best,alternatives}=rankChestLeads(missing,chests,scope);
   return rows.map(({lead:_,...row})=>{
     const hit=best.get(row.item);
@@ -506,14 +507,17 @@ export function personalWithdrawals(stock:readonly MaterialStockSample[], summar
   return {rows, text:sources.length ? '个人储物先核取（非方块坐标，已从缺口扣除）：'+sources.slice(0,6).join('、')+(sources.length>6?'，其余见物资明细':'')+'\n' : ''};
 }
 
-export function goalMaterialRows(needs:ReturnType<typeof goalRequirements>, stacks:readonly {name:string;count:number}[], stock:readonly MaterialStockSample[]):GoalMaterialRow[] {
+export function goalMaterialRows(needs:ReturnType<typeof goalRequirements>, stacks:readonly {name:string;count:number}[], stock:readonly MaterialStockSample[], eligible?:ReadonlyMap<string,number>):GoalMaterialRow[] {
   return needs.map(n=>{
-    const carried = stacks.reduce((sum,s)=>sum+(s.name === n.item ? s.count : 0),0);
-    const sources = stock.filter(s=>s.item === n.item);
+    const physical = stacks.reduce((sum,s)=>sum+(s.name === n.item ? s.count : 0),0);
+    const qualified = eligible?.has(n.item);
+    const carried = qualified ? Math.min(physical,validStockLimit(eligible?.get(n.item))) : physical;
+    // Item-ID-only chest observations cannot establish component or slot eligibility.
+    const sources = qualified ? [] : stock.filter(s=>s.item === n.item);
     const stored = sources.reduce((sum,s)=>sum+s.count,0);
     const reserved = Math.min(carried,n.required);
     const retrieve = Math.min(n.required-reserved,stored);
-    return {...n,carried,reserved,stored,retrieve,missing:n.required-reserved-retrieve,sources};
+    return {...n,...(qualified ? {qualified:true as const} : {}),carried,reserved,stored,retrieve,missing:n.required-reserved-retrieve,sources};
   });
 }
 
@@ -522,7 +526,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   const rank=(r:GoalMaterialRow)=>r.retrieve ? 0 : r.lead ? 1 : r.missing ? 2 : 3;
   const shown=[...rows].sort((a,b)=>rank(a)-rank(b)).slice(0,limit);
   const lines = shown.map(r=>{
-    const counts=r.item+' '+r.carried+'/'+r.required;
+    const counts=r.item+(r.qualified?' 合格候选 ':' ')+r.carried+'/'+r.required;
     if (r.depositReview) return counts+' '+r.depositReview;
     if (r.recipeChange) return counts+' '+recipeStockText(r.recipeChange);
     return counts+(r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
@@ -555,7 +559,7 @@ export function verifiedStock(goals:readonly MinecraftGoal[], ctx?:GoalProbeCont
     }
   }
   if (!verified.size || ctx.inventoryReady?.()===false || ctx.world.inventoryReady?.()===false) return [];
-  const inv=ctx.world.inventory();
+  const inv=goalInventory(ctx);
   return Array.from(verified,([item,required])=>({item,required,carried:inv.get(item)??0}))
     .filter(r=>Number.isSafeInteger(r.carried)&&r.carried>=r.required);
 }
@@ -592,7 +596,7 @@ export function heldInventoryChecks(goals: readonly MinecraftGoal[], ctx?: GoalP
       const {label,required}=threshold;
       const item=exactOutputItem(label,registry);
       if (!item) continue;
-      carried ??= ctx.world.inventory();
+      carried ??= goalInventory(ctx);
       const n=carried.get(item) ?? 0;
       if (!Number.isSafeInteger(n) || n<0) continue;
       result.push({slot:goal.slot,step:index+1,item,carried:n,required,missing:Math.max(0,required-n)});
@@ -619,6 +623,7 @@ export function heldSourceReview(goal:MinecraftGoal, checks: readonly HeldInvent
 }
 
 export interface GoalStockReading {
+  qualified?: true;
   item: string;
   carried: number;
   slots: number[];
@@ -762,7 +767,7 @@ export function goalStockReadings(
 export function goalStockText(readings: readonly GoalStockReading[], accounted: readonly { item:string }[], limit=5): string {
   const names = new Set(accounted.map(r => r.item));
   const shown = readings.filter(r => !names.has(r.item)).slice(0,limit);
-  return shown.length ? '当前背包（目标原文为旧记录）'+shown.map(r=>zhName(r.item)+'×'+r.carried).join('、') : '';
+  return shown.length ? '当前背包（目标原文为旧记录）'+shown.map(r=>zhName(r.item)+(r.qualified?'符合条件':'')+'×'+r.carried).join('、') : '';
 }
 
 /** Numeric stock in an old title is not an observation. Only project it for
@@ -776,7 +781,7 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
     const reason = held?.reason ?? g.blockerReason;
     if (g.status === 'blocked' && reason && /\d/u.test(reason)) {
       const live = readings.filter(r=>r.blockerSlots?.includes(g.slot) && !held?.items.includes(r.item)).slice(0,2);
-      const now = live.map(r=>zhName(r.item)+'×'+r.carried).join('、');
+      const now = live.map(r=>zhName(r.item)+(r.qualified?'符合条件':'')+'×'+r.carried).join('、');
       const prefix = [held?.current, now && '随身'+now].filter(Boolean).join('，');
       reasons.set(g.slot, (prefix ? prefix+'；' : '') + '受阻时：' + reason);
     }
@@ -784,7 +789,7 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
     const seen=readings.filter(r=>r.slots.includes(g.slot) &&
       (r.placementSlots?.includes(g.slot) || [zhName(r.item),r.item].some(n => g.text.includes(n))));
     if (!seen.length) continue;
-    const compact=seen.slice(0,3).map(r=>zhName(r.item)+'×'+r.carried).join('、');
+    const compact=seen.slice(0,3).map(r=>zhName(r.item)+(r.qualified?'符合条件':'')+'×'+r.carried).join('、');
     // Mark the *whole* narrative as historical. It may also mention chest
     // contents, recipients, deadlines or prior gaps that are not measurable.
     titles.set(g.slot,'随身'+compact+'；登记时：'+g.text);

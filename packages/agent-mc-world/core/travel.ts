@@ -4,6 +4,7 @@
  * 技能族要挪动身体一律经这里;谁占着寻路目标由 goalOwner 一处记账,抢占按归属判。
  */
 import { awaitMiningBudget } from './mining-limiter.ts';
+import { ascentAlternative } from './ground-relief.ts';
 import { farmRouteHint } from './farm-entry.ts';
 import { plannedEntry } from './blueprint-entry.ts';
 import { assertMovementAllowed } from './movement-pace.ts';
@@ -14,7 +15,7 @@ import {
   Aborted, SkillBlocked, checkAbort, sleep, type BodyInputContext, type RouteProbe, type SkillContext, type TargetDiag,
 } from './skill-context.ts';
 import { DIRECTION_ZH, WATER_BLOCKS, bearing, bodyInWater, headInWater } from './terrain.ts';
-import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.ts';
+import { firstBlockingBlock, interactionBlockVisible, observedBlock } from './perception-sight.ts';
 import { cellKeyOf, cellText, dimensionOf, feetOf } from './cell-facts.ts';
 import { MinecraftLog } from './log.ts';
 import { zhEntity, zhName } from './names.ts';
@@ -795,6 +796,8 @@ export function blockedBlueprintExit(bot: Bot, target: Cell, ctx: SkillContext):
   }
 }
 
+class StoppedBeforeArrival extends SkillBlocked {}
+
 /**
  * 受阻回执附位置、目标高差和三种路线试算；行动选择留给 agent。
  * 目标格分诊结论优先呈现，A* 超时信息随后。
@@ -805,6 +808,7 @@ export function withRouteScene(
   /** 这一趟实际下达的目标;水平行军必须递进来,否则试算判的是另一个目标 */
   goal?: InstanceType<typeof goals.Goal>,
   goto?: { walkOnly?: boolean },
+  stationary = false,
 ): unknown {
   if (!(err instanceof SkillBlocked)) return err;
   const me = bot.entity.position;
@@ -836,7 +840,13 @@ export function withRouteScene(
   // failed leg after all eligible route fallbacks have been exhausted.
   const exit = goto && err.source === 'local' && err.code === 'pathfinder-no-path'
     ? blockedBlueprintExit(bot, target, ctx) : undefined;
-  const parts = [exit, lead, enclosed, err.message].filter((s): s is string => Boolean(s));
+  const pocket=goto&&!ctx.escape?.active&&err.source==='local'&&
+    (err instanceof StoppedBeforeArrival||err.code==='pathfinder-planning-stalled'||err.code==='pathfinder-no-path')
+    ? pocketExit(bot,target) : null;
+  if(stationary&&pocket)recordLocalStall(bot,target,Date.now(),true);
+  const rise = goto && !waterNote && (diag?.kind === 'noSupport' || diag?.kind === 'noStand')
+    ? ascentAlternative(bot,target) : undefined;
+  const parts = [exit, pocket, rise, lead, enclosed, err.message].filter((s): s is string => Boolean(s));
   const message = parts.reduce((acc, part) => (acc.includes(part) ? acc : acc ? `${acc};${part}` : part), '');
   return new SkillBlocked(message, [...err.scene, ...scene], err.source, err.code ?? routeFailureCode(diag), err.decision);
 }
@@ -1394,6 +1404,7 @@ interface LocalStallEntry {
   cell: Cell;
   terrainDigest: string;
   triedDirs: Set<string>;
+  pocketOnly?: boolean;
 }
 const LOCAL_STALL_TTL_MS = 60_000;
 const localStalls = new WeakMap<Bot, Map<string, LocalStallEntry>>();
@@ -1449,22 +1460,53 @@ function pruneLocalStalls(bot: Bot, now: number): Map<string, LocalStallEntry> {
   return map;
 }
 
-export function localStallFailureCount(bot: Bot, target: { x: number; z: number }, now = Date.now(), posture?: MovementPosture): number {
-  const map = pruneLocalStalls(bot, now);
-  return map.get(stallKey(bot, target, posture).key)?.failures ?? 0;
+/** A single level exit with three solid sides is a retreat point, not
+ * evidence of access to the target inside the building. Never issue input. */
+export function pocketExit(bot:Bot,target:{x:number;y?:number;z:number}):string|null {
+  const p=bot.entity?.position;
+  if(!p||!bot.entity.onGround||(bot as Bot & {vehicle?:unknown}).vehicle||bot.entity.vehicle||typeof bot.blockAt!=='function'
+      ||Math.abs(p.y-Math.round(p.y))>.01||bodyInWater(bot))return null;
+  const x=Math.floor(p.x), y=Math.round(p.y), z=Math.floor(p.z);
+  const distance=Math.hypot(x-target.x,z-target.z);
+  if(distance<2||distance>6||target.y!==undefined&&Math.abs(target.y-y)>2)return null;
+  let out:Vec3|undefined;
+  for(const [dx,dz] of [[-1,0],[0,1],[0,-1],[1,0]] as const){
+    const f=new Vec3(x+dx,y,z+dz);
+    const low=bot.blockAt(f,false),high=bot.blockAt(f.offset(0,1,0),false);
+    if(!low||!high||isExitDoorLike(low.name)||isExitDoorLike(high.name))return null;
+    if(low.boundingBox==='block'&&high.boundingBox==='block') {
+      if(!observedBlock(bot,f)||!observedBlock(bot,f.offset(0,1,0)))return null;
+      continue;
+    }
+    if(out||dx*(target.x-x)+dz*(target.z-z)>0)return null;
+    out=f;
+  }
+  if(!out||!dryLanding(bot,out)||!microStepSafe(bot,p,out.offset(.5,0,.5))
+      ||!observedBlock(bot,out.offset(0,-1,0)))return null;
+  return '三面受挡，先退到可见干地 at:['+[out.x,out.y,out.z].join(',')+']，绕外侧找入口。目标格不等于入口。';
 }
 
-export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now = Date.now()): number {
+export function localStallFailureCount(bot: Bot, target: { x: number; z: number }, now = Date.now(), posture?: MovementPosture): number {
+  const map = pruneLocalStalls(bot, now);
+  const entry=map.get(stallKey(bot,target,posture).key);
+  return !entry||entry.pocketOnly&&!pocketExit(bot,target) ? 0 : entry.failures;
+}
+
+export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now = Date.now(), pocketOnly=false): number {
   const map = pruneLocalStalls(bot, now);
   const info = stallKey(bot, target);
   const existing = map.get(info.key);
   if (existing) {
+    // Never use a planning-only hit to gate longer trips in the same octant.
+    if(existing.pocketOnly&&!pocketOnly)existing.failures=0;
+    if(!existing.pocketOnly&&pocketOnly)return existing.failures;
     existing.failures += 1;
+    existing.pocketOnly=pocketOnly;
     existing.lastAt = now;
     return existing.failures;
   }
   map.set(info.key, {
-    failures: 1, lastAt: now, worldKey: info.worldKey, revision: info.revision,
+    failures: 1, lastAt: now, worldKey: info.worldKey, revision: info.revision, pocketOnly,
     cell: info.cell, terrainDigest: localStallTerrainDigest(bot, info.cell), triedDirs: new Set(),
   });
   return 1;
@@ -2363,7 +2405,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     const searchFailed = noPath && bot.pathfinder.goal === goal && goalOwnerOf(bot)?.goal === goal;
     dropGoal(bot, 'task', '收尾校验没到目标格', ctx.diag);
     const target = goalCell(goal);
-    throw new SkillBlocked(`走不过去: 寻路停止但尚未满足${target ? `这一段目标 ${cellText(target)}` : '到达条件'}；`
+    throw new StoppedBeforeArrival(`走不过去: 寻路停止但尚未满足${target ? `这一段目标 ${cellText(target)}` : '到达条件'}；`
       + `实测脚格 ${cellText(feetOf(bot))}，脚高 ${bot.entity.position.y.toFixed(3)}，`
       + `${bot.entity.onGround === true ? '已着地' : '未确认着地'}；核对高度、支撑与通路后再选动作`,
       [], 'local', searchFailed ? 'pathfinder-no-path' : undefined);
