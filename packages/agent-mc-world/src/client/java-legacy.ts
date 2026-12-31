@@ -4,7 +4,7 @@ export const JAVA_LEGACY_HELP = `Compatibility: mc_do also accepts ONE legacy st
 /** Legacy help uses the same public step shape as execution. Native input stays discoverable separately. */
 export function javaLegacySkillHelp(skill: string): string | undefined {
   const pages: Record<string,string> = {
-    goto:'mc_do {steps:[{skill:"goto",at:[x,y,z],exact:true,walkOnly:true}],action_id} requires native navigationCapability:agent-mc-navigation/v1. Absolute numeric coordinates are floored. exact:true verifies the actual foot cell; default permits one cell in 3D, as the Mineflayer step does. Optional dimension is a current-world precondition, never a transfer. Existing walking routes only, no digging/placing/parkour or server teleport. Relative/2D/named goals and dryRun are not supported here. Timeout, no progress, GUI/death/teleport or lost ownership fail with measured feet; cancellation stays unknown until owned navigation stops.',
+    goto:'mc_do {steps:[{skill:"goto",at:[x,y,z],exact:true,walkOnly:true}],action_id} requires native navigationCapability:agent-mc-navigation/v1. Absolute numeric coordinates are floored. exact:true verifies the actual foot cell; default permits one cell in 3D. within:1..16 requests an integer 3D approach radius instead of exact:true. Proximity does not verify an interaction. Optional dimension is a current-world precondition, never a transfer. Existing walking routes only, no digging/placing/parkour or server teleport. Relative/2D/named goals and dryRun are not supported here. Timeout, no progress, GUI/death/teleport or lost ownership fail with measured feet; cancellation stays unknown until owned navigation stops.',
     control: 'mc_do {steps:[{skill:"control",keys:["forward"],durationMs:500,mode:"ground"}],action_id}. Keys: forward/back/left/right/jump/sneak/sprint; durationMs:50..10000 in multiples of50. This translates to native operation:"move" with ticks=durationMs/50. Native operation:"control" does not exist. No route or obstacle clearance is inferred.',
     chat: 'mc_do {steps:[{skill:"chat",text:"..."}],action_id} translates to native operation:"chat" with input.text. Dispatch does not establish a server reply, permission or social response.',
     look: 'mc_do {steps:[{skill:"look",at:[x,y,z]}],action_id} uses absolute block coordinates and the current eye position to look at the block center. Native operation:"look" instead takes input.yaw/pitch in degrees; JavaScript bot.look uses Mineflayer radians.',
@@ -22,7 +22,7 @@ export function translateJavaLegacy(args: Record<string, unknown>, state: JavaCl
   if (args.queue !== undefined && !['append', 'now'].includes(String(args.queue))) fail('only append/now queue modes');
   const step = (args.steps as unknown[])[0] as Record<string, unknown>;
   if (!step || typeof step !== 'object' || Array.isArray(step)) fail('invalid step');
-  const allowed: Record<string, string[]> = { goto:['at','exact','walkOnly','dimension'], chat: ['text'], control: ['keys', 'durationMs', 'mode'], look: ['at'], equip: ['item', 'hand'], eat: ['item'], use: [] };
+  const allowed: Record<string, string[]> = { goto:['at','exact','within','walkOnly','dimension'], chat: ['text'], control: ['keys', 'durationMs', 'mode'], look: ['at'], equip: ['item', 'hand'], eat: ['item'], use: [] };
   const skill = String(step.skill);
   if (!allowed[skill]) fail('skill ' + skill + ' needs a native executor');
   if (Object.keys(step).some(key => key !== 'skill' && !allowed[skill].includes(key))) fail('unsupported step options/dependencies');
@@ -32,7 +32,10 @@ export function translateJavaLegacy(args: Record<string, unknown>, state: JavaCl
     if(!Array.isArray(step.at)||step.at.length!==3||!step.at.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=30_000_000))fail('goto requires absolute numeric [x,y,z]');
     if(step.exact!==undefined&&typeof step.exact!=='boolean'||step.walkOnly!==undefined&&step.walkOnly!==true)fail('goto only supports boolean exact and walking routes');
     if(step.dimension!==undefined&&(typeof step.dimension!=='string'||step.dimension.replace(/^minecraft:/,'')!==String(state.dimension).replace(/^minecraft:/,'')))fail('dimension precondition differs from current world');
-    const [x,y,z]=(step.at as number[]).map(v=>Math.floor(v));operation='navigate';input={goal:{x,y,z,...(step.exact===true?{}:{rangeSq:1})},timeoutMs:60_000};
+    const within=step.within;
+    if(within!==undefined&&(step.exact===true||typeof within!=='number'||!Number.isSafeInteger(within)||within<1||within>16))fail('goto.within requires an integer from 1 to 16 and excludes exact:true');
+    const radius=typeof within==='number'?within:1;
+    const [x,y,z]=(step.at as number[]).map(v=>Math.floor(v));operation='navigate';input={goal:{x,y,z,...(step.exact===true?{}:{rangeSq:radius*radius})},timeoutMs:60_000};
   } else if (skill === 'chat') { operation = 'chat'; input = { text: step.text }; }
   else if (skill === 'control') {
     const keys = ['forward', 'back', 'left', 'right', 'jump', 'sneak', 'sprint'];

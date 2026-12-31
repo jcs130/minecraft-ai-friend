@@ -24,6 +24,10 @@ it('translates one legacy goto with the same exact/near acceptance and current d
   expect(translateJavaLegacy(command,state)).toMatchObject({action_id:'original',operation:'navigate',input:{goal:{x:-1,y:64,z:2},timeoutMs:60_000}});
   expect(translateJavaLegacy({steps:[{skill:'goto',at:[1,64,2]}]},state).input.goal).toMatchObject({rangeSq:1});
   for(const step of [{skill:'goto',at:[1,2]},{skill:'goto',at:['~',64,0]},{skill:'goto',at:[0,64,0],dimension:'the_nether'},{skill:'goto',at:[0,64,0],walkOnly:false},{skill:'goto',at:[0,64,0],dryRun:true}])expect(()=>translateJavaLegacy({steps:[step]},state)).toThrow();
+  const arrive = (within:unknown, exact=false) => translateJavaLegacy({steps:[{skill:'goto',at:[1,64,2],within,exact}]},state);
+  expect(arrive(5).input.goal).toMatchObject({rangeSq:25});
+  expect(()=>arrive(4,true)).toThrow();
+  for(const bad of [0,1.1,-1,17,null,'6',true])expect(()=>arrive(bad)).toThrow();
   expect(()=>translateJavaLegacy(command,{} as any)).toThrow('does not advertise');
 });
 it('keeps measured navigation evidence in both compact state and terminal events',()=>{
