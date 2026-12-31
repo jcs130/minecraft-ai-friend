@@ -1131,7 +1131,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             await gotoGoal(bot, goal, travelContext,undefined,tentative?'unconfirmed-waypoint':true);
             return;
           } catch (error) {
-            if (error instanceof TravelLoopBlocked || diverted) throw error;
+            if (error instanceof TravelLoopBlocked || diverted ||
+                (error instanceof SkillBlocked && error.code === 'storage-approach-only')) throw error;
             if (error instanceof SkillBlocked && error.code === 'control-no-progress' && !flightState(bot).flying) {
               if (bodyInWater(bot) && !ctx.escape?.active && bot.physicsEnabled === true && !sneakDeparture(bot)
                 && !movementReadout(bot).vehicleAttached && !floatingBoatUnderfoot(bot)
@@ -1264,7 +1265,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         }
       } catch (err) {
         if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed'
-          || err.code === 'shore-boat-prep-required' || err.code === 'water-open-sea-no-boat')) throw err;
+          || err.code === 'storage-approach-only' || err.code === 'shore-boat-prep-required' || err.code === 'water-open-sea-no-boat')) throw err;
         if (sceneTarget !== target) {
           ctx.recordObservation?.({kind:'navigation-leg', destinationChecked:false,
             waypoint:[sceneTarget.x, sceneTarget.y, sceneTarget.z]});

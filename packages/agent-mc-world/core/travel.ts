@@ -15,6 +15,7 @@ import {
   Aborted, SkillBlocked, checkAbort, sleep, type BodyInputContext, type RouteProbe, type SkillContext, type TargetDiag,
 } from './skill-context.ts';
 import { DIRECTION_ZH, WATER_BLOCKS, bearing, bodyInWater, headInWater } from './terrain.ts';
+import { CHEST_BLOCKS } from './block-facilities.ts';
 import { firstBlockingBlock, interactionBlockVisible, observedBlock } from './perception-sight.ts';
 import { cellKeyOf, cellText, dimensionOf, feetOf } from './cell-facts.ts';
 import { MinecraftLog } from './log.ts';
@@ -2133,6 +2134,21 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
   }
 }
 
+// An exact destination is a foot cell, not a container interaction. Some
+// partial routes finish right beside a chest and then search indefinitely for
+// a way onto it. Never convert that state to arrival, opening or permission.
+function visibleStorageBesideFeet(bot: Bot, target: Cell): SkillBlocked | undefined {
+  try {
+    const at = new Vec3(target.x, target.y, target.z);
+    const name = bot.blockAt(at, false)?.name;
+    if (!name || !(CHEST_BLOCKS as readonly string[]).includes(name) || !interactionBlockVisible(bot, target)) return;
+    return new SkillBlocked(
+      `已停在 ${cellText(feetOf(bot))}，旁边 ${cellText(target)} 是可见的 ${name}。未精确站上目标格，未开箱、未取物。`
+      + `若要查箱或取存，直接向该格用 use、take 或 stow，另看回执；要站上去则核对可落脚的位置。`,
+      [], 'local', 'storage-approach-only');
+  } catch { return; } // A disappearing column is not evidence.
+}
+
 export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
   timeBudgetMs?: number, watchTravel: boolean | 'unconfirmed-waypoint' = false): Promise<void> {
   {
@@ -2149,7 +2165,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let done = false;
   let timedOut = false;
   let stalled: Stall | null = null;
-  let looped: TravelLoopBlocked | undefined;
+  let travelStop: SkillBlocked | undefined;
+  let parked: { x:number; y:number; z:number; since:number } | undefined;
   const loop = watchTravel ? new TravelLoopWatch() : undefined;
   const waypoint = watchTravel==='unconfirmed-waypoint' && goal instanceof goals.GoalNearXZ ? goal : undefined;
   let clearedEscape = false;
@@ -2163,6 +2180,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   const onPath = (result: { status?: string; path?: unknown[] }) => {
     if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') {
       lastPathStatus = typeof result.status === 'string' ? result.status : null;
+      if (lastPathStatus !== 'partial') parked = undefined;
       if (waypoint && lastPathStatus==='success') loop?.clearStuck();
       livePath = lastPathStatus==='success'&&Array.isArray(result.path)?result.path:undefined;
       noPath = result.status === 'noPath';
@@ -2172,12 +2190,14 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     }
   };
   const onReset = (reason:string) => {
+    parked = undefined;
     if (reason==='goal_updated') loop?.reset();
     if (reason==='stuck' && bot.pathfinder.goal===goal && goalOwnerOf(bot)?.goal===goal &&
         goalOwnerKind(bot)==='task' && lastPathStatus!=='success') loop?.noteStuck(Date.now());
   };
   bot.on?.('path_update', onPath);
-  if (waypoint) bot.on?.('path_reset', onReset);
+  const trackReset = !!waypoint || (watchTravel === true && goal instanceof goals.GoalBlock);
+  if (trackReset) bot.on?.('path_reset', onReset);
   /** 钉住的那一档抛 `Wedged` 交给外层解卡;绕远路那一档照实受阻 */
   const stallError = (s: Stall): Error => (s.wedged ? new Wedged(s) : stallBlocked(bot, s));
   const deadlineMs = timeBudgetMs ?? GOTO_DEADLINE_MS;
@@ -2249,12 +2269,34 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         if (resting > 0 || working || ctx.escape?.active || bot.pathfinder.goal !== goal
             || goalOwnerKind(bot) !== 'task' || (bot as Bot & {vehicle?:unknown}).vehicle
             || bot.entity.vehicle || boundaryBlocked()) {
+          parked = undefined;
           loop.reset();
           lowWaterY = Infinity;
         } else if (bodyInWater(bot)) {
+          parked = undefined;
           loop.reset();
           lowWaterY = Math.min(lowWaterY, Math.floor(here.y));
         } else {
+          // Normal trips only. Require a continuous stationary interval;
+          // never cut across the last steps of a successful path.
+          if (watchTravel === true && goal instanceof goals.GoalBlock &&
+              lastPathStatus === 'partial' && motion === false && !pathfinder.isUsingBlock?.() &&
+              goalOwnerOf(bot)?.goal === goal && bot.entity.onGround === true &&
+              !bot.currentWindow && !ctx.bodyState?.()?.environmentOwnerKind &&
+              !flightState(bot).flying && !travelGoalReached(bot, goal) &&
+              Math.hypot(here.x-goal.x-0.5, here.y-goal.y, here.z-goal.z-0.5) <= 2.5) {
+            if (!parked || Math.hypot(here.x-parked.x, here.y-parked.y, here.z-parked.z) > 0.15) {
+              parked = {x:here.x, y:here.y, z:here.z, since:now};
+            } else if (now-parked.since >= 1_400) {
+              parked = undefined;
+              const note = visibleStorageBesideFeet(bot, goal);
+              if (note) {
+                travelStop = note;
+                dropGoal(bot, 'task', '精确落脚点是身旁可见容器，保留实际脚位', ctx.diag);
+                return;
+              }
+            }
+          } else parked = undefined;
           const rise=!bankCredited && goal instanceof goals.GoalNearXZ && motion===true
             && bankRise(bot,lowWaterY,bestPos);
           settling=rise==='landing';
@@ -2270,7 +2312,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
           const drift = !!waypoint && lastPathStatus!=='success' && bot.entity.onGround &&
             goalOwnerOf(bot)?.goal===goal && !flightState(bot).flying && loop.diverging(waypoint,now);
           if ((returned || drift) && !travelGoalReached(bot,goal)) {
-            looped = new TravelLoopBlocked(feetOf(bot),drift);
+            travelStop = new TravelLoopBlocked(feetOf(bot),drift);
             dropGoal(bot,'task',drift?'重算后仍偏离中途航点，核对侧路':'同段反复回到原地，换路',ctx.diag);
             return;
           }
@@ -2349,9 +2391,9 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         // A* 在 thinkTimeout 内没算到目标时,寻路器手里有一段朝目标最好的路且正照着走,
         // goto 却当场 reject。等这一段走完,从新位置再算下一段;零推进和总时限归上面的看门狗
         if ((err as Error).name !== 'Timeout') throw err;
-        while (!stalled && !looped && !timedOut && !ctx.aborted()
+        while (!stalled && !travelStop && !timedOut && !ctx.aborted()
           && bot.pathfinder.goal === goal && bot.pathfinder.isMoving()) await sleep(200);
-        if (stalled || looped || timedOut || ctx.aborted() || bot.pathfinder.goal !== goal) throw err;
+        if (stalled || travelStop || timedOut || ctx.aborted() || bot.pathfinder.goal !== goal) throw err;
       }
     }
   } catch (err) {
@@ -2369,7 +2411,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     if (geometryBlocked()) throw new SkillBlocked(geometryBlocked()!);
     const support = supportBlocked();
     if (support) throw new PathSupportBlocked(support);
-    if (looped) throw looped;
+    if (travelStop) throw travelStop;
     if (stalled) throw stallError(stalled);
     if (clearedEscape) return;
     if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
@@ -2382,7 +2424,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   } finally {
     done = true;
     bot.off?.('path_update', onPath);
-    if (waypoint) bot.off?.('path_reset', onReset);
+    if (trackReset) bot.off?.('path_reset', onReset);
   }
   if (boundaryBlocked()) throw boundaryBlocked()!;
   checkAbort(ctx);
@@ -2398,7 +2440,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     throw new PathSupportBlocked(support);
   }
   // 撤目标之后 goto 也可能是 resolve 而不是 reject,两条路都要认这份卡住
-  if (looped) throw looped;
+  if (travelStop) throw travelStop;
   if (stalled) throw stallError(stalled);
   if (clearedEscape) return;
   if (!travelGoalReached(bot, goal)) {

@@ -8,7 +8,7 @@ const schema = {
   type: 'object', additionalProperties: false, properties: {
     direction: { type: 'string', enum: headings, description: '大致探索方位；省略方向和终点时由快决策选方向。' },
     distance: { type: 'integer', minimum: 4, maximum: 256, description: '方位探索的距离（格），默认 32。' },
-    at: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'integer' }, description: '目的地 [x,z] 或精确落脚格 [x,y,z]，不是起点。按方向探路省略 at。' },
+    at: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'integer' }, description: '目的地 [x,z] 或精确落脚格 [x,y,z]，不是起点。容器用 take/stow/use，靠近用 goto.within。按方向探路省略 at。' },
     goal: { type: 'string', maxLength: 160, description: '本次探索意图，如寻找可落脚的林地。' },
   },
 };

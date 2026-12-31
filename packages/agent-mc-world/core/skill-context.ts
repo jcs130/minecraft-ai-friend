@@ -66,7 +66,7 @@ export class SkillBlocked extends Error {
   readonly code?: 'target-not-visible' | 'target-not-ready' | 'container-window-changed' | 'merchant-window-closed' | 'storage-read-only' | 'container-window-rollback' | 'container-transfer-unconfirmed' | 'inventory-click-sync' | 'use-hand-changed' | 'resource-unavailable'
     | 'fishing-loot-unconfirmed' | 'fishing-reel-unconfirmed' | 'fishing-no-bite' | 'execution-context-changed' | 'pathfinder-no-path' | 'pathfinder-planning-stalled' | 'navigation-location-changed' | 'control-no-progress' | 'container-full' | 'protection-denied' | 'interaction-hand-unavailable' | 'food-not-consumable' | 'food-consumption-unconfirmed' | 'bed-sleep-unconfirmed' | 'attack-target-unconfirmed' | 'route-obstructed' | 'route-timeout' | 'placement-retry-cached' | 'shore-boat-prep-required'
     | 'control-left-water' | 'swim-left-water' | 'water-open-sea-no-boat' | 'unbreakable-block'
-    | 'container-selector-unmatched' | 'no-loaded-container' | 'nested-container-readonly'
+    | 'container-selector-unmatched' | 'storage-approach-only' | 'no-loaded-container' | 'nested-container-readonly'
     | 'inventory-read-unconfirmed' | 'inventory-discard-loop' | 'inventory-selector-unmatched' | 'craft-grid-shortage' | 'craft-grid-space' | 'book-not-writable'
     | 'craft-ingredients-short' | 'swim-low-oxygen' | 'swim-no-loaded-route' | 'swim-oxygen-unknown' | 'swim-water-unknown'
     | 'noStand' | 'noSupport' | 'sealed' | `protection.rule.${string}`;
