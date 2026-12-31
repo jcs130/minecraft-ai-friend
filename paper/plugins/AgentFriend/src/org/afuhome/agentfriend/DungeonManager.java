@@ -3161,10 +3161,17 @@ final class DungeonManager implements Listener {
                 entries++;
                 if (!filter.isEmpty()) break;
             }
-            player.sendMessage("MC_REWARD_SUMMARY visible=" + entries + " queuedBonus=" + bonus.size()+" queuedPhotos="+PhotoRewards.pending(plugin,id)
+            int photos = PhotoRewards.pending(plugin, id);
+            player.sendMessage("MC_REWARD_SUMMARY visible=" + entries + " queuedBonus=" + bonus.size()+" queuedPhotos="+photos
                     + (filter.isEmpty() ? "" : " filter=" + filter));
-            if(PhotoRewards.pending(plugin,id)>0)player.sendMessage("照片已安全存入个人奖励箱待入箱队列；腾出箱格后重新开箱会自动放入，不必重拍。");
-            player.sendMessage("这些是箱满后尚未装入的奖励；清出箱格并重新开箱，或用 /mycli arena rewards take <槽位|all>。");
+            if (photos > 0) player.sendMessage("照片已在待入箱队列，有空位时重新开箱即可装入，不必重拍。");
+            if (entries > 0) {
+                player.sendMessage("以上物品还在待入箱队列。可在试炼场个人箱旁用 /mycli arena stash collect 入箱，或用 /mycli arena rewards take <槽位|all> 取到背包。");
+            } else if (!filter.isEmpty()) {
+                player.sendMessage("没有符合本次筛选的待入箱奖励。");
+            } else if (photos == 0) {
+                player.sendMessage("目前没有待入箱奖励。已入箱物品可用 /mycli arena stash summary 核对。");
+            }
             return;
         }
         if (args[2].equalsIgnoreCase("take") && (args.length == 4 || args.length == 5)) {
