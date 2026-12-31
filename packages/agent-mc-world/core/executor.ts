@@ -3120,8 +3120,8 @@ export class Executor {
   submit(steps: SkillCall[], mode: QueueMode = 'replace', wrote?: unknown,
     onDecision?: (accepted: boolean, retryAfterMs?: number, completedImmediately?: true,
       rejection?: TaskAdmissionRejection, taskId?: number, count?: number, repeatWarning?: true) => void, beforeEnqueue?: () => void,
-    source: 'mc_do' | 'mc_scout' = 'mc_do'): string {
-    const decision = this.submitDetailed(steps, mode, wrote, beforeEnqueue, source);
+    source: 'mc_do' | 'mc_scout' = 'mc_do', implicitQueue = false): string {
+    const decision = this.submitDetailed(steps, mode, wrote, beforeEnqueue, source, implicitQueue);
     onDecision?.(decision.accepted, decision.retryAfterMs, decision.completedImmediately, decision.rejection, decision.taskId, decision.sameShapeCount, decision.repeatWarning);
     return decision.receipt;
   }
@@ -3137,7 +3137,7 @@ export class Executor {
   }
 
   submitDetailed(steps: SkillCall[], mode: QueueMode = 'replace', wrote?: unknown,
-    beforeEnqueue?: () => void, source: 'mc_do' | 'mc_scout' = 'mc_do'): TaskAdmissionDecision {
+    beforeEnqueue?: () => void, source: 'mc_do' | 'mc_scout' = 'mc_do', implicitQueue = false): TaskAdmissionDecision {
     if (this.stopped) return { receipt: '[mc_do 失败] World 未启动', accepted: false,
       rejection: { kind: 'wait', rule: 'world.stopped' } };
     const scout = source === 'mc_scout';
@@ -3281,6 +3281,7 @@ export class Executor {
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'recent-miss' ? takeEvidenceHold.text : null, 'take.recent-miss', 'wait')
       ?? refusal(duplicate?.text, 'queue.pending')
+      ?? refusal(this.tripOrderNote(task.steps,mode,implicitQueue), 'queue.route-order')
       // A queued landing may follow a future flight. Only preflight an immediate takeover.
       ?? refusal(mode === 'now' && task.steps[0]?.skill === 'land' && botForInspection
         ? unsupportedLanding(botForInspection) : null, 'flight.landing-unavailable', 'correction')
@@ -5141,6 +5142,49 @@ export class Executor {
   }
 
   // A future queued action may start with a different inventory and position.
+  /** A separate mc_do with an omitted queue follows the current leg. Do not
+   * silently schedule a long empty trip back to its origin before the caller
+   * has seen arrival, or leave a local inventory click behind that departure.
+   * No reordering, automatic interruption, extra action or invented receipt. */
+  private tripOrderNote(steps:readonly SkillCall[],mode:QueueMode,implicit:boolean):string|null {
+    const tail=implicit && mode==='replace';
+    if (!tail && mode!=='afterCheckpoint') return null;
+    const active=this.task, first=steps[0];
+    if (!active || !first || active.flag?.aborted || active.program || active.scout
+      || active.checkpointRequest || active.checkpointContinuation || this.frozen || this.checkpointDrain
+      || this.queue.length || this.opts.precheck?.()===false) return null;
+    const start=active.startObservation, bot=this.opts.getBot();
+    if (!start?.position || !bot?.entity?.position || start.dimension!==worldDimensionOf(bot)) return null;
+    const plainTrip=(calls:readonly SkillCall[])=>calls.length>0 && calls.every(s=>
+      s.skill==='goto' && !s.dryRun && (!s.dimension || normalizeDimension(s.dimension)===start.dimension)
+      && firstAbsoluteGoto([s])!==null);
+    if (!plainTrip(active.steps)) return null;
+    const end=lastAbsoluteGoto(active.steps)!;
+    const origin=start.position;
+    if (Math.hypot(end.x-origin.x,end.z-origin.z)<64) return null;
+    if (tail && plainTrip(steps) && steps.every(s=>{
+      const p=firstAbsoluteGoto([s])!;
+      return Math.hypot(p.x-origin.x,p.z-origin.z)<=8
+        && ((s.skill==='goto' && s.groundY) || Math.abs(p.y-origin.y)<=6);
+    })) return `任务#${active.id} 正在远行，尚未到达。此时单排返程会越过到站后的操作。原路程继续，等终态后先办事再返回；确需空跑往返可显式 queue:"append"`;
+    if (first.skill!=='take' && first.skill!=='stow') return null;
+    if ((first.skill==='take' ? first.from==='open' : first.into==='open') || !Array.isArray(first.at)
+      || first.at.length!==3 || !first.at.every(Number.isSafeInteger)) return null;
+    const cell=targetCellOf(bot,first);
+    if (!cell || Math.hypot(end.x-cell.x,end.z-cell.z)<=64) return null;
+    if (tail) {
+      if (Math.hypot(cell.x-bot.entity.position.x,cell.z-bot.entity.position.z)>6) return null;
+      return `任务#${active.id} 正离开这处容器，排在它后面将相距超过 64 格。原路程继续；要就地存取，仍在触及范围时用 afterCheckpoint，否则到达再核对来源`;
+    }
+    // A checkpoint could be anywhere on the remaining route. Leave any
+    // plausibly on-route, loaded or relative interaction to normal dispatch.
+    const route=[bot.entity.position,...active.steps.slice(active.stepIndex).map(s=>firstAbsoluteGoto([s])!)];
+    const outside=(axis:'x'|'z')=>route.every(p=>p[axis]>cell[axis]+64)
+      || route.every(p=>p[axis]<cell[axis]-64);
+    if (!(outside('x') || outside('z')) || !unloadedApproachNote(bot,cell)) return null;
+    return `任务#${active.id} 的剩余路点均离该容器很远，且区块未加载。原路程继续，等到站后用同一单先走近再存取`;
+  }
+
   private immediateDepartureNote(steps:readonly SkillCall[],mode:QueueMode):string|null {
     const target=firstAbsoluteGoto(steps);
     if (!target || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
