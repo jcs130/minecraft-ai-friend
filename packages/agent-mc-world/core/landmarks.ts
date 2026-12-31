@@ -182,7 +182,7 @@ export function nearMarkText(
 ): string | null {
   const hit = nearestMark(list, pos, dimension);
   if (!hit) return null;
-  return `离「${hit.mark.name}」${approx ? '约 ' : ''}${Math.round(hit.distance)} 格`;
+  return `按已存路标，离「${hit.mark.name}」${approx ? '约 ' : ''}${Math.round(hit.distance)} 格（非现场目击）`;
 }
 
 /** 这一点落进了她标的哪几个危险区(带半径的才算;没标半径的危险区只是一个点) */

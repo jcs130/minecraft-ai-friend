@@ -1,5 +1,5 @@
 /** Compact inference input; the decision loop retains the complete frame for execution checks. */
-import type { CombatDecisionFrame } from '../../core/combat-decision-types.ts';
+import { nativeEngageIntent, type CombatDecisionFrame } from '../../core/combat-decision-types.ts';
 
 /** A categorical option may refer to a compatible pair. No top-N probability heuristic. */
 export function combatChoiceBindings(frame:CombatDecisionFrame,compatible=false):Record<string,number[]> {
@@ -20,6 +20,18 @@ export function combatRequest(frame: CombatDecisionFrame, config: { compatible?:
   reason: string; count: number; elapsedMs: number; dispatched: boolean; bodyIdle: boolean; ownerReviewRequested: boolean;
 } | null } = {}) {
   const b = frame.battlefield;
+  // Only fold known, repeated controller instructions in passive sampling.
+  // Each offered target and all structured inputs stay intact. No changes
+  // for live policy, authored instructions, emergencies or mixed tactics.
+  const brief = config.passiveShadow && !config.priorAbstention && !frame.program &&
+    !frame.programDeferred && !frame.policy && !b.action.emergency && frame.candidates.length > 0 &&
+    frame.candidates.every(c => {
+      if (c.kind === 'retreat') return true;
+      if (c.kind !== 'engage' || c.id !== 'engage_' + c.targetId) return false;
+      const enemy = b.actors.find(a => a.entityId === c.targetId && a.uuid === c.uuid);
+      return enemy?.relation === 'hostile' && enemy.lineOfSight &&
+        enemy.distance != null && Number.isFinite(enemy.distance) && c.intent === nativeEngageIntent(enemy);
+    });
   // Four significant digits keep tiny positive health positive; execution retains the original precision.
   const approximate = (value: number | null) => value === null ? null : Number(value.toPrecision(4));
   const health = (value: typeof b.self.health) => [approximate(value.current), approximate(value.max), value.source,
@@ -41,11 +53,15 @@ export function combatRequest(frame: CombatDecisionFrame, config: { compatible?:
       : candidate.kind === 'cast' ? ` Spell:${candidate.spell}.`
         : candidate.kind === 'method' ? ` Method:${candidate.id}.`
           : candidate.kind === 'step' ? ` Step:${candidate.id}.` : '';
-    criteria[`option_${index}`] = intent + binding;
+    const enemy = brief && candidate.kind === 'engage'
+      ? b.actors.find(a => a.entityId === candidate.targetId && a.uuid === candidate.uuid) : undefined;
+    criteria[`option_${index}`] = (enemy ? nativeEngageIntent(enemy, true) : intent) + binding;
     options[`option_${index}`] = action;
   });
   const questions: Record<string, { type: 'choice'; instructions: string; criteria: Record<string,string> }> = {
-    tactic: { type:'choice', instructions:'Choose for survival, confirmed allies, or a short safe idle stroll when offered; keep an effective action. Engage uses the equipped combat controller (melee or a ready ranged weapon); it does not mean melee-only. Track only observes and never attacks. If the body is idle with a visible hostile, observing is not combat progress. Health≈[current,max,source,ageMs]; null=unknown; blocked=cannot execute. Proximity does not establish allies.'
+    tactic: { type:'choice', instructions:brief
+      ? 'Prioritize survival and confirmed allies (not just proximity). Keep effective actions. Idle watching is not fighting. Engage uses melee or ready ranged, rechecks movement and resumes paused work. Live state wins. Health≈[current,max,source,ageMs], null unknown, blocked unavailable.'
+      : 'Choose for survival, confirmed allies, or a short safe idle stroll when offered; keep an effective action. Engage uses the equipped combat controller (melee or a ready ranged weapon); it does not mean melee-only. Track only observes and never attacks. If the body is idle with a visible hostile, observing is not combat progress. Health≈[current,max,source,ageMs]; null=unknown; blocked=cannot execute. Proximity does not establish allies.'
       + ' Live action state is authoritative; an authored tactic may contain outdated assumptions about an owned route or melee-only engage. When enemies remain but no target is visible, an offered search investigates a short checked corridor and observes again; remaining count does not reveal their positions.'
       + (frame.policy ? '\nAgent tactic: '+frame.policy.instructions : ''), criteria },
   };

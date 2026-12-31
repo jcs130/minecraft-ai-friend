@@ -947,6 +947,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const blocked = ctx.blockOpenWaterTravel?.(at);
           if (blocked) throw new SkillBlocked(blocked, [], 'local', 'water-open-sea-no-boat');
         }
+        let justLeftWaterAt: SkillContext['justLeftWaterAt'];
         const water = waterLegFor(at, goal);
         if (water) {
           // This substep never excavates or places. An actual bank landing
@@ -993,6 +994,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
                 msg: '已核实提前登岸，保留原目的地继续走陆路', data: { from: feetOf(bot), target: at } });
             }
             const actual = feetOf(bot);
+            if (water.seekBank) justLeftWaterAt = plan.from;
             waterNote = water.seekBank ? `先从水里游到 ${cellText(actual)} 并站稳` : `水路推进至 ${cellText(actual)}`;
             if (travelGoalReached(bot, goal)) return;
             if (!water.seekBank) throw new SkillBlocked(`已游至 ${cellText(actual)}，尚未满足原目标的落脚条件`);
@@ -1111,7 +1113,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               '当前起点已两次有路线但未发出移动键，已停止这段重复规划。保留目标，改从可见开口或安全侧路接近。',[], 'local','control-no-progress');
             const tentative = walk && at!==target && !recoveredLoop && !diverted && detourBudget>0 &&
               (walkProbes?.[0]?.status==='partial' || walkProbes?.[0]?.status==='timeout');
-            await gotoGoal(bot, goal, ctx,undefined,tentative?'unconfirmed-waypoint':true);
+            const travelContext = justLeftWaterAt ? { ...ctx, justLeftWaterAt } : ctx;
+            await gotoGoal(bot, goal, travelContext,undefined,tentative?'unconfirmed-waypoint':true);
             return;
           } catch (error) {
             if (error instanceof TravelLoopBlocked || diverted) throw error;
@@ -1146,6 +1149,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
                 }
                 checkWaterScope();
                 const actual = feetOf(bot);
+                justLeftWaterAt = plan.from;
                 waterNote = `在 ${cellText(actual)} 出水站稳，继续原路线`;
                 ctx.diag?.write({lane:'path',event:'goto-forward-bank',taskId:ctx.taskId,
                   msg:waterNote,data:{from:plan.from,bank:actual,target:at}});
@@ -3442,6 +3446,21 @@ export class Executor {
         || actionSemanticKey(active.steps) === semKey
         || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
         return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
+      }
+      // A replacement can only change the queue, not remove a future leg
+      // from the running task. Do not queue that entire tail a second time.
+      // Keep explicit appends (a deliberate repeat), interrupts, alternative
+      // plans, dependency changes, scripts and timed controls independent.
+      if (mode === 'replace' && active && !active.program && !active.scout
+        && !active.flag.aborted && !active.checkpointRequest && !active.resumeFrom
+        && !steps.some(s => s.skill === 'control')) {
+        const tail = actionCoreSteps(active.steps);
+        const count = actionCoreSteps(steps).length;
+        const offset = tail.length - count;
+        if (offset > active.stepIndex && count > 0 &&
+            actionSemanticKey(tail.slice(offset)) === semKey) {
+          return keep(active.id, `第 ${offset+1} 步起的相同行动已在任务#${active.id} 中，尚未执行。原任务保留，未追加副本`, true);
+        }
       }
       if (mode !== 'now') {
         const waiting = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]

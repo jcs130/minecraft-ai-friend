@@ -618,7 +618,9 @@ export class CombatSession {
   }
 
   reactionState(): { targetId: number | null; canStep: boolean; sinceHitMs: number | null; retreating: boolean } {
-    if (!this.bot || !this.alive(this.bot) || this.bodyEnded(this.bot))
+    // A finished encounter may retain its last id for late hit/death
+    // attribution. It must not be projected as a current body lock.
+    if (!this.active || !this.bot || !this.alive(this.bot) || this.bodyEnded(this.bot))
       return { targetId: null, canStep: false, sinceHitMs: null, retreating: false };
     return { targetId: this.targetId >= 0 ? this.targetId : null,
       canStep: this.fighting && !this.eating && !this.pathing && this.swingPhase === 'idle' && this.hybridWeapon === 'melee',

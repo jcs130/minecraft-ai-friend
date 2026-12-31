@@ -18,6 +18,49 @@ function board() {
   expect(recordGoalJudgment(goal.plan,1,'已在 (1,60,1) 向北探查，未见村庄',1).ok).toBe(true);
   return goal;
 }
+describe('a search with alternatives is different from an absence survey',()=>{
+  const find={do:'沿北边找到南瓜或村庄来源',judgment:'以实际看到的作物或村庄位置核验'};
+  const plan=(first=find)=>{
+    const p=parseGoalPlan([first,{do:'带回南瓜',judgment:'观察随身物资'}]);
+    if('error' in p)throw Error(p.error);
+    return p;
+  };
+  const missed='探查百余格，未发现村庄或南瓜田；附近箱子无南瓜。下一步继续探查。';
+  it.each([missed,'没能找到南瓜，村庄也没找到。','没看见村庄，后来也未见南瓜',
+    '没发现南瓜或村庄，打算继续走到找到南瓜为止','先发现了村庄，但核对后实际未发现村庄或南瓜',
+  ])('keeps an expressly unfulfilled search pending: %s',note=>{
+    const p=plan();
+    expect(recordGoalJudgment(p,1,note,2)).toMatchObject({ok:false,incomplete:true});
+    expect(goalPlanSummary(p)).toMatchObject({completed:0,next:{do:find.do}});
+  });
+  it.each(['没发现南瓜，但注意到村庄了','未发现村庄或南瓜，后来看到村庄里有南瓜田。',
+    '没发现村庄，南瓜就在 (1,2,3)','在 (1,2,3) 找到村庄，没看到南瓜',
+    '先前没看到，最后在河边找到南瓜，未找见铁矿',
+  ])('retains positive alternatives and unrelated negatives: %s',note=>{
+    expect(recordGoalJudgment(plan(),1,note,2).ok).toBe(true);
+  });
+  it('does not treat a request to investigate a possibility as a request for a positive result',()=>{
+    for(const step of [survey,{...find, judgment:'调查是否找到南瓜或村庄并记录位置'}]){
+      expect(recordGoalJudgment(plan(step),1,missed,2).ok).toBe(true);
+    }
+  });
+  it('revalidates a historical negative checkpoint without deleting later independent evidence',()=>{
+    const p=plan();
+    Object.assign(p.steps[0]!,{state:'judged',completedAt:2,evidence:{judgedAt:2,note:missed}});
+    Object.assign(p.steps[1]!,{state:'judged',completedAt:3,evidence:{judgedAt:3,note:'后来在商店收到了南瓜'}});
+    const loaded=structuredClone(p);
+    expect(judgmentNeedsReview(loaded.steps[0]!)).toBe(true);
+    expect(goalPlanSummary(loaded)).toMatchObject({completed:0,next:{do:find.do}});
+    expect(goalPlanDoneIssue(loaded)).toContain('reopen');
+    expect(loaded).toEqual(p);
+  });
+  it('handles an explicit English objective',()=>{
+    const p=plan({do:'Find a village or pumpkin',judgment:'Record the observed location'});
+    expect(recordGoalJudgment(p,1,'Did not find a pumpkin or village. Continuing east.',1).ok).toBe(false);
+    expect(recordGoalJudgment(p,1,'No pumpkin, but found a village near (2, 70, 4).',2).ok).toBe(true);
+  });
+});
+
 describe('goal evidence survives saving and restoring',()=>{
   it('credits a completed inspection but not its missing output',()=>{
     const goal=board(), plan=goal.plan;

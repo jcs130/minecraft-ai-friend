@@ -311,10 +311,59 @@ export function reportsPendingStep(note:string, number:number):boolean {
   return pending;
 }
 
+/**
+ * A location/reference and the thing requested by a discovery goal are
+ * different facts. Read a positive objective from the action as well as
+ * the criterion: "locate A or B; verify using the observed position".
+ * Decline ambiguous or open surveys. Only a contradiction can fail this
+ * check, never certify a find from prose.
+ */
+export function discoverySubjects(step:Step):string[] {
+  if (!step.judgment || step.verify?.length) return [];
+  const action=step.do.normalize('NFKC').trim().toLowerCase();
+  const criterion=step.judgment.normalize('NFKC').trim().toLowerCase();
+  const either=action+' '+criterion;
+  if (/(?:是否|有无|有没有|能否|可否|不要求|不必|无需|未见也|未找到也|允许无|无论|即使|(?:若|如果).{0,12}(?:未|没)|(?:只需|只要)(?:记录|勘察|探查)|\b(?:whether|if|optional|absence|regardless)\b)/iu.test(either)) return [];
+  if (!/(?:看到|看见|目击|位置|坐标|定位|实地|地标|实际发现|来源|采集点|补给点|\b(?:sight|sighting|spot|locat\w*|coordinates?|position|source)\b)/iu.test(criterion)) return [];
+  const match=/(?:找到|定位到|发现|找出)(?:一[处个座]|可用的?|可靠的?|新的?)?\s*([\p{Script=Han}a-z0-9_]{2,42})(?:[。.!]|$)/u.exec(action)
+    ?? /\b(?:find|locate|discover)\s+(?:an? |the )?([a-z][a-z0-9_]{1,24}(?: or (?:an? )?[a-z][a-z0-9_]{1,24})?)[.!]?$/u.exec(action);
+  if (!match || /(?:未能?|没有|没|不必|(?:拿到|获取|收集|获得).{0,18}或|(?:^| )or )$/u.test(action.slice(0,match.index))
+    || /[与且并后及再]|以及|或者说|附近|是否|然后|能否|必须|及其/u.test(match[1]!)) return [];
+  const labels=match[1]!.split(/或者?| or (?:an? )?/u).map(x=>x.replace(/(?:来源|产地|采集点|补给点)$/u,''));
+  return labels.length<=3 && labels.every(x=>x.length>=2&&x.length<=24) ? [...new Set(labels)] : [];
+}
+
+function discoveryDenied(step:Step,note:string):boolean {
+  const labels=discoverySubjects(step);
+  if (!labels.length) return false;
+  // Scope each negative/positive report to named alternatives. An exclusion
+  // of only one option, an unrelated denial, a later find, or a survey of
+  // a previously checked area must not contradict the overall result.
+  const missing=new Set<string>();
+  for (const raw of note.normalize('NFKC').toLowerCase().split(/[,。;!?\n]|但是?|不过|后来|随后|最终|\b(?:but|then|later)\b/u)) {
+    const c=raw.trim();
+    if (!c || /^(?:如果|假如|若|上次|过去|曾经|之前|此前|原本|原来|下一步|准备|打算|计划|(?:if|previously|earlier|next)\b)/u.test(c)) continue;
+    const denied=/(?:未|没(?:有)?)(?:能|曾|能成功|真正|实际)?(?:找到|发现|看到|看见|观察到|见到|见|定位到)|\b(?:(?:did not|could not|haven't|didn't|not) (?:find|see|found|seen)|no)\b/u;
+    const found=/(?:找到|发现|看到|看见|观察到|见到|定位到)|\b(?:found|saw|seen|located|discovered)\b/u;
+    for(const label of labels) {
+      const at=c.indexOf(label);
+      if(at<0)continue;
+      const before=c.slice(0,at),after=c.slice(at+label.length);
+      if(/^[a-z]/u.test(label)&&(/[a-z0-9_]$/u.test(before)||/^[a-z0-9_]/u.test(after)))continue;
+      if (denied.test(before) || /^(?:来源|产地|补给点|采集点)?(?:都|也|仍|还|暂|尚|依然|目前)*(?:未找到|未发现|没找到|没看见|未见|未能定位|\s+not (?:seen|found))/u.test(after)) {
+        missing.add(label);
+      } else if(found.test(before)&&!/(?:准备|打算|计划|可能|猜|需要|应该|待|希望|争取|试图|要|将|线索|听说)/u.test(before) ||
+        /^(?:已找到|已确认位置|已定位|已发现|就在|位于|\s+(?:found|seen|located)\b)/u.test(after)) missing.delete(label);
+    }
+  }
+  return labels.every(x=>missing.has(x));
+}
+
 /** Only a positive requirement to locate a specific supply source. An
  * absence survey can succeed, and the source of a different item is not
  * evidence either way. Look at the final explicit result for this subject. */
 export function sourceStillMissing(step:Step, note:string):boolean {
+  if(discoveryDenied(step,note))return true;
   if (!step.judgment || step.verify?.length) return false;
   const check=step.judgment.normalize('NFKC').toLowerCase();
   if (!/来源|产地|补给点|采集点/u.test(check)

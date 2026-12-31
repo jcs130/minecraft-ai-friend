@@ -2,6 +2,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import type {Bot} from 'mineflayer';
 import {Vec3} from 'vec3';
 import {planSwim,lastSwimResult,skillSwim} from '../core/swim-route.ts';
+import {bankRise,levelTravelGoal,noteGoalOwner,preferDryDeparture} from '../core/travel.ts';
 import {movementReadout} from '../core/skills-control.ts';
 import type {SkillContext} from '../core/skill-context.ts';
 import {prepareWorkRoutine} from '../core/work-routines.ts';
@@ -28,6 +29,82 @@ function openWater() {
  h.bot.entity.position=new Vec3(.5,65.3,.5);
  return h;
 }
+
+describe('routing away from a just-used water exit',()=>{
+ function shore(){
+  const h=methodHarness();fixtures.push(h);
+  const bot=h.bot as unknown as Bot,goal=levelTravelGoal(-9,-11);
+  const costs:Array<(b:{position:Vec3})=>number>=[];
+  Object.assign(bot.pathfinder,{movements:{exclusionAreasStep:costs},goal});
+  noteGoalOwner(bot,goal,'task','walk');
+  const test=(x:number,z:number,y=64)=>costs.reduce((n,f)=>n+f({position:new Vec3(x,y,z)}),0);
+  const origin=new Vec3(.4,64.19,1.3);
+  h.set(0,64,1,'water');h.set(1,64,1,'water');h.set(1,65,1,'water');h.set(-1,64,1,'water');
+  const escape={active:false};
+  const ctx={escape,aborted:()=>false,justLeftWaterAt:origin} as unknown as SkillContext;
+  return {h,bot,goal,costs,test,ctx,escape};
+ }
+ it('prices only the previous wet cell and adjacent high water on this task; releases the exact hook',()=>{
+  const {bot,goal,ctx,costs,test,escape}=shore();
+  const other=()=>0;
+  costs.push(other);
+  const release=preferDryDeparture(bot,goal,ctx);
+  expect(test(0,1)).toBeGreaterThan(0);
+  expect(test(0,1)).toBeLessThan(100);
+  expect(test(1,1)).toBeGreaterThan(0);
+  expect([test(-1,1),test(0,1,63),test(0,0),test(0,-1)]).toEqual([0,0,0,0]);
+  escape.active=true;
+  expect(test(0,1)).toBe(0);
+  escape.active=false;
+  noteGoalOwner(bot,goal,'combat','takeover');
+  expect(test(0,1)).toBe(0);
+  release?.();release?.();
+  expect(costs).toEqual([other]);
+ });
+ it('only credits dry, solid, grounded rises with real travel',()=>{
+  const {h,bot}=shore(),start={x:0,y:64,z:0};
+  bot.entity.position=new Vec3(3.5,66,.5);
+  expect(bankRise(bot,64,start)).toBe(false);
+  h.set(3,65,0,'stone');
+  expect(bankRise(bot,64,start)).toBe('grounded');
+  expect(bankRise(bot,65,start)).toBe(false);
+  expect(bankRise(bot,64,{...start,x:3})).toBe(false);
+  expect(bankRise(bot,Infinity,start)).toBe(false);
+  bot.entity.onGround=false;
+  expect(bankRise(bot,64,start)).toBe(false);
+  bot.entity.velocity.y=-.3;
+  expect(bankRise(bot,64,start)).toBe('landing');
+  bot.entity.onGround=true;
+  h.set(3,66,0,'water');
+  expect(bankRise(bot,64,start)).toBe(false);
+ });
+ it('leaves swimming, remote origins and emergency actions alone',()=>{
+  const {bot,goal,ctx,costs,escape}=shore();
+  bot.entity.onGround=false;
+  expect(preferDryDeparture(bot,goal,ctx)).toBeUndefined();
+  bot.entity.onGround=true;escape.active=true;
+  expect(preferDryDeparture(bot,goal,ctx)).toBeUndefined();
+  escape.active=false;
+  bot.entity.position.x=12;
+  expect(preferDryDeparture(bot,goal,ctx)).toBeUndefined();
+  expect(costs).toHaveLength(0);
+ });
+ it('prefers a dry departure along a spillway, but keeps still water and level streams neutral',()=>{
+  const {bot,goal,ctx,test,h}=shore();
+  delete ctx.justLeftWaterAt;
+  expect(preferDryDeparture(bot,goal,ctx)).toBeUndefined();
+  h.set(0,64,1,h.bot.registry.blocksByName.water.defaultState+1);
+  h.set(1,65,1,'air');
+  expect(preferDryDeparture(bot,goal,ctx)).toBeUndefined();
+  h.set(1,65,1,'water');
+  const release=preferDryDeparture(bot,goal,ctx);
+  expect(test(0,1)).toBeGreaterThan(0);
+  expect(test(1,1)).toBeGreaterThan(0);
+  expect(test(-1,1)).toBe(0);
+  release?.();
+  expect(test(0,1)).toBe(0);
+ });
+});
 
 describe('borrowed native swimming',()=>{
  it('previews without changing the body or replacing physical route evidence',async()=>{

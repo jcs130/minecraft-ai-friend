@@ -52,6 +52,28 @@ describe.each(['1.21.1','1.21.11'])('material evidence and movement, %s', versio
     expect(row(first.data).seenAt).toEqual([1,64,0]);
   });
 
+  const firstClick: SkillCall = {skill:'use', at:[7,65,8]};
+  const lastClick: SkillCall = {skill:'use', at:[12,60,19]};
+  it('reuses a future tail before an earlier leg has completed without claiming success', () => {
+    const r = fixture(version); r.enter(current);
+    const initial = r.exec.submitDetailed([firstClick, lastClick], 'replace');
+    expect(initial.accepted).toBe(true);
+    const again = r.exec.submitDetailed([lastClick], 'replace');
+    expect(again.accepted).toBe(false);
+    expect(again.rejection).toMatchObject({rule:'queue.pending',sameAction:true,existingTask:{id:initial.taskId,phase:'running'}});
+    expect(r.exec.status().waiting).toHaveLength(0);
+  });
+
+  it.each(['append','now','changed','extra','preview'] as const)('respects intentional tail change: %s', kind => {
+    const r=fixture(version);r.enter(current);
+    const initial=r.exec.submitDetailed([ground(current),lastClick], 'replace');
+    expect(initial.accepted).toBe(true);
+    const next:SkillCall[]=kind==='changed'?[firstClick]:kind==='extra'?[lastClick,firstClick]
+      :kind==='preview'?[{...lastClick,dryRun:true} as SkillCall]:[lastClick];
+    const again=r.exec.submitDetailed(next,kind==='now'||kind==='append'?kind:'replace');
+    expect(again.rejection?.rule).not.toBe('queue.pending');
+    expect(again.rejection?.sameAction).not.toBe(true);
+  });
   it('does not interrupt the active walk when the caller omits the known world', () => {
     const r = fixture(version);
     r.enter(current);
