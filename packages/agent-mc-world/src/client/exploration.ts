@@ -173,16 +173,21 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         const snapshot=scene??current(initial), route=snapshot?.route;
         const scope=JSON.stringify([snapshot?.identity,snapshot?.dimension,route?.generation,route?.positionEpoch,route?.worldRevision]);
         const action=initial?.decision?.state.action as {task?:unknown;queued?:number}|undefined;
-        const obstruction=!scene && route && (
-          route.windowOpen || route.cursorOccupied ? '窗口或光标被占用，先核实并处理窗口' :
-          route.fighting || route.environment || route.hold ? '身体正由自动动作占用，保留现有任务，等解除后再判断' :
-          route.task || route.waiting.length || action?.task || (action?.queued??0)>0
-            ? '已有任务进行或排队，终态会主动送达' : undefined);
+        const pendingRoute=!!(route?.task || route?.waiting.length || action?.task || (action?.queued??0)>0);
+        // A running or queued task promises a terminal event. A window, combat
+        // or a reflex may need intervention even while the same task is held.
+        const recovery=route && (route.windowOpen || route.cursorOccupied
+          ? '窗口或光标被占用，先核实并处理窗口'
+          : route.fighting || route.environment || route.hold
+            ? '身体正由自动动作占用，保留现有任务，等解除后再判断' : undefined);
+        const awaitingRoute=!scene && !!route && !recovery && pendingRoute;
+        const obstruction=recovery ?? (awaitingRoute ? '已有任务进行或排队，终态会主动送达' : undefined);
         const blocked=gate.check(scope,'explore',!!obstruction);
         if(blocked)return blocked;
         if(obstruction) {
           const outcome:ToolOutcome={failed:true,text:obstruction+'。本次未探路，无需轮询或重交。',
-            data:{status:'not_dispatched',code:'body_busy',executed:false,sent:false,retryable:false,goal_completed:false}};
+            data:{status:'not_dispatched',code:'body_busy',executed:false,sent:false,retryable:false,
+              ...(awaitingRoute?{terminal:true}:{}),goal_completed:false}};
           return {...outcome,feedback:gate.note(scope,'explore',outcome)};
         }
         if (!scene) return refused('当前身体或位置未就绪；沿用现有动作。');

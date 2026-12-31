@@ -9945,7 +9945,7 @@ export class MinecraftWorld implements World {
       const syncReflexKeys = new Set(['fallStop', 'waterTrapEscape', 'onHurt', 'fleeHealth']);
       const navKeys = new Set([
         'scaffold', 'light', 'lightWhen', 'travel', 'reserve', 'jump', 'fall',
-        'posture', 'avoidBlocks', 'avoidMobs', 'avoidMobRadius',
+        'posture', 'walkLimitSec', 'avoidBlocks', 'avoidMobs', 'avoidMobRadius',
       ]);
       if (keys.some(key => isEnvironmentReflexPolicy(key) || syncReflexKeys.has(key))) {
         this.reflexes?.syncPolicy();
@@ -13913,6 +13913,7 @@ export class MinecraftWorld implements World {
     this.observeWorldRestriction();
     for (const record of this.viewerActivity.snapshot()) publishViewerActivity(bot, record);
     this.policy.clearTemporaryFlight();
+    this.policy.clearTemporaryWalk();
     setViewerPeersDowned(bot, []);
     this.extensionSpawn(bot);
     this.diag.write({

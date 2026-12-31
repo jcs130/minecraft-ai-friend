@@ -93,6 +93,8 @@ export interface PolicySettings {
   stopMode: StopMode;
   /** 地面移动姿态：auto/walk/sneak/sprint。sneak 在陆地上保持蹲伏并禁用疾跑与跑酷。 */
   posture: MovementPosture;
+  /** Optional limit on global walk only. Zero preserves the existing durable policy. */
+  walkLimitSec?: number;
   /** 寻路额外避开的方块 ID 列表（如 sculk_sensor、sculk_shrieker）。 */
   avoidBlocks: string[];
   /** 寻路避让的可见实体 ID 列表（支持 "hostile" 匹配所有敌对生物）。 */
@@ -123,7 +125,7 @@ export function defaultPolicy(): PolicySettings {
     jump: 'gap', fall: 'survivable', retaliate: 'default',
     antiDrown: 'default', emergencyDrown: 'default', antiLava: 'default',
     fleeHealth: null, noFight: null, reportOnly: null,
-    onHurt: 'default', stopMode: 'retreat', posture: 'auto',
+    onHurt: 'default', stopMode: 'retreat', posture: 'auto', walkLimitSec: 0,
     avoidBlocks: [], avoidMobs: [], avoidMobRadius: DEFAULT_AVOID_MOB_RADIUS,
     autoEat: 'default', waterTrapEscape: 'default', fallStop: 'default',
     chatListen: 'all' };
@@ -234,7 +236,7 @@ function defaultOrNumberField(
 }
 
 function intRangeField(
-  key: 'avoidMobRadius',
+  key: 'avoidMobRadius' | 'walkLimitSec',
   min: number,
   max: number,
   description: string,
@@ -342,8 +344,11 @@ const POLICY_FIELDS: readonly PolicyField[] = [
   enumField('stopMode', STOP_MODES,
     'mc_stop 停止战斗时的行为：retreat 撤离（默认）；halt 原地收手',
     'stopMode  "retreat" | "halt"       mc_stop 停战时撤离还是原地收手。'),
+  intRangeField('walkLimitSec', 0, 3600,
+    '全局 walk 持续秒数。0 为长期，正数到期恢复 auto，不影响单步和潜行。',
+    'walkLimitSec 0..3600 仅约束全局 walk；限时步行不跨重连，默认 0（长期）。'),
   enumField('posture', MOVEMENT_POSTURES,
-    '地面移动姿态：auto（默认允许疾跑）、walk（不疾跑）、sneak（潜行并禁用疾跑与跑酷）、sprint',
+    '地面姿态：auto 日常赶路和结束潜行，walk 禁疾跑，sneak 潜行禁跑酷，sprint 疾跑。临时慢行优先在单步设 posture。',
     'posture   "auto" | "walk" | "sneak" | "sprint" 地面移动姿态；sneak 保持蹲伏不疾跑。'),
   listField('avoidBlocks',
     '寻路额外避开的方块英文 ID（如 ["sculk_sensor","sculk_shrieker"]）；[] = 不额外避开',
@@ -395,7 +400,7 @@ export const POLICY_DOC = [
   ...POLICY_FIELDS.map((f) => f.doc),
   `方块/物品与实体一律用英文 id(dirt、torch、warden、sculk_sensor)。
 料不在包里的那一条就不做,不算受阻;做过的进收工回执报数。
-回执列出当前生效的规矩，未修改项显示默认值；onHurt:flee 临时90秒，fight/fleeHealth 与反射及保底开关重启回默认，其余设置跨重启保留。`,
+回执列出当前生效的规矩，未修改项显示默认值；onHurt:flee 临时90秒，限时 walk 到期或重连回 auto，fight/fleeHealth 与反射及保底开关重启回默认，其余设置跨重启保留。`,
 ].join('\n');
 
 /**
@@ -604,7 +609,7 @@ export function renderPolicy(
       : s.reportOnly.length === 0 ? '只报不撤名单为空' : `只报不撤名单:${namesText(s.reportOnly)}`,
     ON_HURT_ZH[s.onHurt],
     STOP_MODE_ZH[s.stopMode],
-    POSTURE_ZH[s.posture],
+    POSTURE_ZH[s.posture] + (s.walkLimitSec ? '（全局 walk 最长'+s.walkLimitSec+'秒，到期或重连恢复 auto）' : ''),
     s.avoidBlocks.length === 0 ? '寻路无额外避开方块' : `寻路避开方块:${namesText(s.avoidBlocks)}`,
     s.avoidMobs.length === 0 ? '寻路无实体避让名单' : `寻路避让实体:${namesText(s.avoidMobs)}(半径${s.avoidMobRadius}格)`,
     AUTO_EAT_ZH[s.autoEat],
@@ -659,7 +664,8 @@ export function renderPolicyEnv(
   }
   if (s.onHurt !== 'default') parts.push(ON_HURT_ZH[s.onHurt]);
   if (s.stopMode !== 'retreat') parts.push(STOP_MODE_ZH[s.stopMode]);
-  if (s.posture !== 'auto') parts.push(POSTURE_ZH[s.posture]);
+  if (s.posture !== 'auto') parts.push(POSTURE_ZH[s.posture]+
+    (s.posture==='walk'&&s.walkLimitSec?'（限时'+s.walkLimitSec+'秒，随后 auto）':''));
   if (s.avoidBlocks.length > 0) parts.push(`寻路避开方块:${namesText(s.avoidBlocks)}`);
   if (s.avoidMobs.length > 0) parts.push(`寻路避让实体:${namesText(s.avoidMobs)}(半径${s.avoidMobRadius}格)`);
   else if (s.avoidMobRadius !== DEFAULT_AVOID_MOB_RADIUS) parts.push(`实体避让半径 ${s.avoidMobRadius} 格`);
@@ -724,6 +730,8 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
     const r = f.parse(v);
     if (!('why' in r)) (out as unknown as Record<string, unknown>)[f.key] = r.value;
   }
+  // Only the configured duration survives restart. Never rearm a saved walk.
+  if(out.posture==='walk' && out.walkLimitSec) out.posture='auto';
   return { settings: out, droppedFight };
 }
 
@@ -756,6 +764,9 @@ export class PolicyBook {
   // Overlay a short escape order on the durable preference. Other policy
   // updates must neither persist it nor renew the deadline.
   private fleeUntil = 0;
+  private walkUntil = 0;
+
+  clearTemporaryWalk(): void { this.walkUntil = 0; }
 
   clearTemporaryFlight(): void { this.fleeUntil = 0; }
   /** 载入时磁盘带来的非默认项至今没被动过 —— 连入播报据此点明来路 */
@@ -791,6 +802,7 @@ export class PolicyBook {
     return {
       ...this.s,
       onHurt: this.fleeUntil > Date.now() ? 'flee' : this.s.onHurt,
+      posture: this.walkUntil > Date.now() ? 'walk' : this.s.posture,
       scaffold: this.s.scaffold ? [...this.s.scaffold] : null,
       light: this.s.light ? [...this.s.light] : null,
       reserve: [...this.s.reserve],
@@ -810,6 +822,17 @@ export class PolicyBook {
       else patch.light = parsed;
       if (!Object.keys(patch).length) return;
     }
+    // A model may leave sneak by selecting walk. A time-limited walk ends in
+    // auto, never in the previous crouch. No timer competes with step overrides.
+    const seconds = patch.walkLimitSec ?? this.s.walkLimitSec ?? 0;
+    if (patch.posture !== undefined || (patch.walkLimitSec && this.s.posture === 'walk')) {
+      const timed = (patch.posture ?? this.s.posture) === 'walk' && seconds > 0;
+      this.walkUntil = timed ? Date.now() + seconds * 1000 : 0;
+      if (timed) patch = { ...patch, posture: 'auto' };
+    } else if (patch.walkLimitSec !== undefined && this.walkUntil > 0) {
+      // Changing only the bound cannot extend an existing walk.
+      this.walkUntil = Math.min(this.walkUntil, Date.now() + seconds * 1000);
+    }
     if (patch.onHurt !== undefined) this.fleeUntil = patch.onHurt === 'flee' ? Date.now() + 90_000 : 0;
     this.s = { ...this.s, ...patch, onHurt: patch.onHurt === 'flee' ? this.s.onHurt : patch.onHurt ?? this.s.onHurt };
     this.restoredFromDisk = false;
@@ -826,7 +849,9 @@ export class PolicyBook {
   }
 
   clear(): string {
-    const wasDefault = renderPolicyEnv(this.s) === '';
+    const wasDefault = renderPolicyEnv(this.get()) === '';
+    this.clearTemporaryWalk();
+    this.clearTemporaryFlight();
     this.s = defaultPolicy();
     this.restoredFromDisk = false;
     this.droppedFight = null;
