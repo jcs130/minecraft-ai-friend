@@ -127,3 +127,13 @@ it('retains observed ground, not flight, swimming, teleport or a different world
   survey.sample(bot,'another',46000,aim);
   expect(survey.read(bot,'land',46001,aim)).toBeUndefined();
 });
+
+it('warns before leaving a high ridge even without a confirmed next landing',()=>{
+  const {bot,cells}=corner();cells.clear();
+  const survey=new GroundRelief(),aim={minimumY:69};
+  survey.sample(bot,'own',1000,aim);
+  expect(survey.read(bot,'own',1100,aim)?.text).toContain('还差 5 格');
+  expect(survey.read(bot,'own',1100,aim)?.at).toBeUndefined();
+  expect(survey.read(bot,'own',1100,{minimumY:85})).toBeUndefined();
+  expect(survey.read(bot,'other',1100,aim)).toBeUndefined();
+});

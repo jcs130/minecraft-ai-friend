@@ -103,9 +103,12 @@ export class GroundRelief {
       dist(s.here,here)<=2&&s.here[1]===current&&visibleDry(bot,s.at)?[...s.at] as Cell:undefined;
     const dropped=high&&high.at[1]>=current+5?high.at:undefined;
     const flat=first&&now-first.time>=30000&&dist(first.at,here)>=40&&current<=first.at[1]+1;
-    if(!dropped&&!flat&&!at)return;
+    const gap=aim.minimumY-current;
+    const near=gap<=12&&terrain(bot,new Vec3(...here).offset(0,-1,0));
+    if(!dropped&&!flat&&!at&&!near)return;
     return {minimumY:aim.minimumY,...(at?{at}:{}),text:[
       '地势 Y'+current+'，目标下限 '+aim.minimumY+'。',
+      near?'还差 '+gap+' 格。先看周边高点，沿坡短走；长段水平探路可能下山。':'',
       dropped?'近期到过 ['+dropped+']，已下降 '+(dropped[1]-current)+' 格。':'',
       flat?'近段横走未升高。':'',
       at?'可见高处落点 ['+at+']，通路待验。':'转向找坡面，不盲走平地或指定空中高度。',

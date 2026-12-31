@@ -274,3 +274,39 @@ it('offers fresh elevated ground only to open surveys and verifies it again befo
   Object.assign(z.scene,{higherGround:undefined});
   await pending;expect(z.native).not.toHaveBeenCalled();
 });
+
+it('catches a distant Z that looks like the nearby requested Y before any decision or dispatch',async()=>{
+  for(const goal of ['找 Y≥95 的开阔坡顶','land at Y >= 95','目标海拔 95 格']){
+    const f=setup();f.scene.decisionStability.position=[-40,90,-559];f.setPick('destination');
+    const result=await f.call({explore:{at:[-45,100],goal}});
+    expect(result).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false,reason:'arguments.explore'},
+      meta:{admission:{accepted:false,dispatched:false}}});
+    expect(result.text).toContain('Z=100');expect(result.text).toContain('659');
+    expect(f.request).not.toHaveBeenCalled();expect(f.native).not.toHaveBeenCalled();
+  }
+});
+
+it('honours explicit horizontal travel, an actual 3D landing and ordinary destinations',async()=>{
+  for(const [at,goal] of [
+    [[-45,100],'找 Y≥95 的高处，去 Z=100 的山头'],[[-45,100],'向南到村庄'],[[-45,95,-550],'Y≥95'],
+    [[-45,-550],'Y≥95'],[[-45,180],'Y≥95'],[[500,95],'Y≥95'],[[-45,100],'Y≥95，按 [x,z] 长途探路']
+  ] as const){
+    const f=setup();f.scene.decisionStability.position=[-40,90,-559];f.setPick('destination');
+    await f.call({explore:{at,goal}});
+    expect(f.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at}]});
+  }
+});
+
+it('keeps the original elevation intent, supplies a verified rise and shortens only implicit directionless legs near the ridge',async()=>{
+  const f=setup(),goal='找 Y≥70 的山脊';f.setPick('uphill');
+  const rise={minimumY:70,at:[-9,68,23]};Object.assign(f.scene,{higherGround:rise});
+  await f.call({explore:{goal}});
+  expect(f.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[-9,68,23],exact:true}]});
+  const {state}=f.request.mock.calls[0]![0];expect(state.goal).toBe(goal);
+  expect(state.destinations.find((x:any)=>x.id==='east')?.at).toEqual([-3,20]);
+  for(const explicit of [{distance:32},{direction:'east' as const}]){
+    const g=setup();Object.assign(g.scene,{higherGround:rise});
+    await g.call({explore:{...explicit,goal}});
+    expect(g.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[21,20]}]});
+  }
+});
