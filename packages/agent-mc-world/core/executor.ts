@@ -192,7 +192,7 @@ import { fmtDur, serverCommandView } from './receipt.ts';
 import { inspectionDetail, merchantInspection, closedMerchantHint, indexedTradeWindowIssue } from './merchant-interaction.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
-  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
+  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, pocketExit, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
   renderRouteMenu, repeatedSilentStart, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked, forwardDetours, TravelLoopBlocked,
 } from './travel.ts';
@@ -640,6 +640,8 @@ function stalledDeparture(bot:Bot, target:{x:number;y?:number;z:number}, posture
   if(repeatedSilentStart(bot,target,now,posture))return hint + '这个出口到同一远处目标已两次有路却未起步，换任务编号也不会改变路线。先走到三格外的可达侧路或换交通方式；原目标保留。';
   const n=localStallFailureCount(bot,target,now,posture);
   if (n<2) return null;
+  const pocket=pocketExit(bot,target);
+  if(pocket)return hint+'同一方向连续受阻，未重复发出。'+pocket;
   const p=feetOf(bot);
   return hint + `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${n} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，先换方向走到可达干地，保留原目标。站位或地形改变后再续行。`;
 }
@@ -932,6 +934,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       try {
       const startedAt = Date.now();
       let sceneTarget = target;
+      const nearbyStart = Math.hypot(target.x-bot.entity.position.x,target.z-bot.entity.position.z)<=7
+        ? bot.entity.position.clone() : null;
       let note: string | null = null;
       let waterNote: string | null = null;
       let configuredLegs = 0;
@@ -1267,6 +1271,9 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           sceneTarget !== target ? levelTravelGoal(sceneTarget.x, sceneTarget.z)
             : call.groundY || call.exact ? finalGoal : undefined,
           call,
+          // Account for stationary terminal failures, never intermediate probes.
+          !!nearbyStart && sceneTarget===target && bot.entity.position.distanceTo(nearbyStart)<.35
+            && !flightState(bot).flying,
         );
       }
       const water = headInWater(bot) || bodyInWater(bot);
@@ -3266,6 +3273,7 @@ export class Executor {
         ? unsupportedLanding(botForInspection) : null, 'flight.landing-unavailable', 'correction')
       ?? refusal(this.knownEmptyLanding(task.steps[0], botForInspection), 'flight.unsupported-target', 'correction')
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
+      ?? refusal(this.expiredFleeNote(task.steps,mode), 'combat.expired-flee', 'correction')
       ?? refusal(this.immediateDepartureNote(task.steps,mode), 'navigation.stalled-departure', 'repeat')
       ?? refusal(this.impossibleDropNote(task.steps, mode), 'inventory.drop-capacity', 'correction')
       ?? this.impossibleMealNote(task.steps,mode)
@@ -3738,6 +3746,19 @@ export class Executor {
     this.storageIntents = this.storageIntents.filter((entry) => at - entry.at < 30_000);
     this.storageIntents.push(...intents);
     if (this.storageIntents.length > 32) this.storageIntents.splice(0, this.storageIntents.length - 32);
+  }
+
+  /** A solitary immediate flee must have the same threat as its first
+   * execution tick. An expired alert cannot cancel unfinished work. */
+  private expiredFleeNote(steps:readonly SkillCall[],mode:QueueMode):string|null {
+    const first=steps[0];
+    if(mode!=='now'||steps.length!==1||first?.skill!=='flee'||(first.posture&&first.posture!=='auto'))return null;
+    if(!this.task&&!this.frozen&&!this.queue.length&&!this.checkpointDrain)return null;
+    const bot=this.opts.getBot();
+    if(!bot?.entity?.position||!bot.entities||isAnyBoatEntityName(vehicleOf(bot)?.name))return null;
+    const nearest=nearestHostileTo(bot,bot.entity.position);
+    if(nearest&&nearest.d<=FLEE_THREAT_RADIUS)return null;
+    return '眼下没有满足 flee 距离的敌人，当前任务和队列保留。遇到新的近身威胁可立即避险。';
   }
 
   private duplicateEscapeNote(steps: readonly SkillCall[]): string | null {

@@ -170,6 +170,16 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         const intent=candidates(args.explore,before.position);
         if ('error' in intent) return invalidExplore(intent.error,'/explore',
           Object.keys(args).length===1 ? args.explore : undefined,before.position);
+        // Never redirect a requested destination, direction, distance or custom intention.
+        // A fresh observed slope adds one option only to an unconstrained survey.
+        const rise=initial?.higherGround;
+        if(rise&&Object.keys(args.explore as object).length===0&&Array.isArray(rise.at)&&
+          rise.at.length===3&&rise.at.every(Number.isSafeInteger)&&rise.at[1]>before.position[1]!&&
+          Number.isSafeInteger(rise.minimumY)&&rise.minimumY>before.position[1]!&&
+          Math.hypot(rise.at[0]-before.position[0]!,rise.at[1]-before.position[1]!,rise.at[2]-before.position[2]!)<=20){
+          intent.destinations.unshift({id:'uphill',at:[...rise.at],label:'登高途中可见较高落点 ['+rise.at+']，通路待验'});
+          intent.goal='探索通往 Y≥'+rise.minimumY+' 的坡面，优先升高，不推定已到达';
+        }
         const target=intent.destinations[0];
         if (target?.id==='destination' && isOrigin(target.at,before.position)) {
           const key='origin/'+target.at.join(',');
@@ -201,8 +211,10 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
           if (!choice) return refused('系统一返回了无效方向，尚未出发。');
           if (choice.choice==='hold') return refused('系统一选择暂缓；身体没有出发。',false);
           const endpoint=intent.destinations.find(d=>d.id===choice.choice)!;
-          const now=available(facts());
+          const updated=facts(), now=available(updated);
           if (signal.aborted || getHost()!==host || !now?.position || !now.route || now.dimension!==before.dimension
+            || (endpoint.id==='uphill' && (updated?.higherGround?.minimumY!==rise?.minimumY ||
+               JSON.stringify(updated?.higherGround?.at)!==JSON.stringify(endpoint.at)))
             || JSON.stringify(now.identity)!==JSON.stringify(before.identity) || now.route.generation!==before.route.generation
             || now.route.positionEpoch!==before.route.positionEpoch || now.route.worldRevision!==before.route.worldRevision
             || JSON.stringify(now.route.risks)!==JSON.stringify(before.route.risks)

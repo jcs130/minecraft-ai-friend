@@ -981,6 +981,48 @@ describe('component-aware withdrawals from real protocol windows',()=>{
     });
     return {...r,w,source,other,held,inv,ctx,clicks:()=>r.write.mock.calls.filter(([n])=>n==='window_click').map(([,p])=>p.slot)};
   }
+  it.each(['1.21.1','1.21.11'])('protects the standalone native transfer path (%s)',async version=>{
+    const r=mixed(version),{w,inv,source,held,other}=r;
+    const op=confirmContainerTransfer(r.bot,w,()=>w.withdraw(r.bot.registry.itemsByName.cod!.id,null,1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.clicks()).toEqual([15,inv+1]);
+    r.full(12,w.slots.length,{16:other,[inv]:held,[inv+1]:source});
+    await op;
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(w.selectedItem).toBeNull();
+  });
+
+  it('interrupts a repeating native prediction synchronously even if timers never run', async()=>{
+    const r=mixed('1.21.1'),{w,inv,source,held,other}=r;
+    let exited=false;
+    const op=confirmContainerTransfer(r.bot,w,async()=>{
+      try{
+        for(let i=0;i<18;i++){
+          const odd=i%2;
+          r.client.write('window_click',{windowId:12,stateId:2,mode:0,mouseButton:0,
+            slot:16,cursorItem:odd?source:other,changedSlots:[{location:16,item:odd?other:source}]});
+        }
+      }finally{exited=true}
+    });
+    const checked=expect(op).rejects.toThrow('停止点击');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.clicks()).toEqual([16,16,16,16]);expect(exited).toBe(true);
+    r.full(12,w.slots.length,{16:other,[inv]:held},source);
+    await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS+100);
+    await checked;
+    expect(r.clicks()).toHaveLength(4);
+  });
+
+  it('revalidates stack identity and capacity before picking up an item',async()=>{
+    const r=mixed('1.21.1'),{w,source,other,held,inv}=r;
+    const original=w.slots[15]!;
+    r.full(12,w.slots.length,{15:other,[inv]:held});
+    await expect(withdrawStack(r.bot,w as never,original,1,r.ctx)).rejects.toThrow('源槽');
+    const filled=Object.fromEntries(Array.from({length:w.inventoryEnd-inv},(_,k)=>[k+inv,held]));
+    r.full(12,w.slots.length,{15:source,...filled});
+    await expect(withdrawStack(r.bot,w as never,w.slots[15]!,1,r.ctx)).rejects.toThrow('capacity');
+    expect(r.clicks()).toEqual([]);
+  });
   it.each(['1.21.1','1.21.11'])('preserves all three different custom stacks without a click loop (%s)',async version=>{
     const r=mixed(version),{w,inv,source,held,other}=r;
     const op=withdrawStack(r.bot,w as never,w.slots[15]!,1,r.ctx);

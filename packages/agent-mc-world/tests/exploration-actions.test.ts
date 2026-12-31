@@ -256,3 +256,21 @@ it('keeps the stricter per-skill bounds visible when the shared count field allo
   for(const term of ['stow/toss:item+count≤64','craft:item','line锚点2个','steps非空','查箱use只填at，禁open','关箱用at勿from','never UUID','anvil combine/repair:item+with'])
     expect(wire.description).toContain(term);
 });
+
+it('offers fresh elevated ground only to open surveys and verifies it again before admission',async()=>{
+  const rise={minimumY:94,at:[-9,68,23]};
+  const f=setup();
+  Object.assign(f.scene,{higherGround:rise}); f.setPick('uphill');
+  await f.call({explore:{}});
+  expect(f.native.mock.calls[0]![0]).toMatchObject({steps:[{skill:'goto',at:rise.at,exact:true}]});
+  for(const explore of [{at:[8,13]},{direction:'east'},{distance:30},{goal:'回到河岸'}]){
+    const g=setup();Object.assign(g.scene,{higherGround:rise});g.setPick('uphill');
+    await g.call({explore});
+    expect(g.native).not.toHaveBeenCalled();
+    expect(g.request.mock.calls[0]?.[0].questions.action.criteria).not.toHaveProperty('uphill');
+  }
+  const z=setup();Object.assign(z.scene,{higherGround:rise});z.setPick('uphill');
+  const pending=z.call({explore:{}});
+  Object.assign(z.scene,{higherGround:undefined});
+  await pending;expect(z.native).not.toHaveBeenCalled();
+});

@@ -333,6 +333,49 @@ export function compactSummaryForText(summary: Record<string, unknown>): Record<
   return out;
 }
 
+/** Compact a fresh collision scan for language consumers. A free ray looking
+ * over a wall or down a shaft is not an opening along the ground. Use the
+ * actual world vector, not a pitch offset from an already tilted camera.
+ * Preserve the protocol summary, comparison key and the original frame. */
+export function presentedRaySummary(summary: Record<string,unknown>,data:Record<string,unknown>) {
+  const rows=data.rays;
+  if(!Array.isArray(rows)||!rows.length)return summary;
+  const out={...summary};
+  const level=new Set<string>();
+  let up=0,down=0,furthest:{worldBearing:string;range:number}|undefined;
+  for(const r of rows){
+    if(!r||r.first!=='clear')continue;
+    const dy=r.direction?.[1];
+    if(!Number.isFinite(dy)||!Number.isFinite(r.range))return summary;
+    // Half a block vertical error over the entire beam at most.
+    if(Math.abs(dy)*r.range>.5||Math.abs(dy)>.08||!r.worldBearing){
+      if(dy>0)up++;else down++;
+    }else{
+      level.add(r.worldBearing);
+      if(!furthest||r.range>furthest.range)furthest={worldBearing:r.worldBearing,range:r.range};
+    }
+  }
+  if(up||down){
+    if(level.size)out.clearBearings=[...level];else delete out.clearBearings;
+    if(furthest)out.furthestClear=furthest;else delete out.furthestClear;
+    out.tiltedClear={...(up?{up}:{}),...(down?{down}:{})};
+  }
+  for(const k of ['blockHits','entityHits','unknownRays','clearRays']){
+    if(out[k]===0)delete out[k];
+  }
+  for(const k of ['nearestHit','furthestHit']){
+    const hit=out[k] as Record<string,unknown>|undefined;
+    if(!hit||typeof hit.distance!=='number')continue;
+    const hitRay=rows.find(r=>r?.first===hit.kind&&r.worldBearing===hit.worldBearing&&
+      (hit.kind==='entity'?r.entity:r.terrain)?.distance===hit.distance);
+    const dy=hitRay?.direction?.[1];
+    const angle=Number.isFinite(dy)&&Math.abs(dy)>.08&&Math.abs(dy)<=1?
+      Math.round(Math.asin(dy)*180/Math.PI):undefined;
+    out[k]={...hit,...(angle?{elevationDeg:angle}:{})};
+  }
+  return out;
+}
+
 /** Compact footing object for LLM text (omits redundant `at` when directly below query_anchor). */
 export function compactFootingForText(footing: unknown, anchor: unknown): unknown {
   if (!footing || typeof footing !== 'object' || Array.isArray(footing)) return footing;

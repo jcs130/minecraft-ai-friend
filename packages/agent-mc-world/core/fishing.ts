@@ -1,6 +1,6 @@
 import type { Bot } from 'mineflayer';
 import { readWorldIdentity } from './world-scope.ts';
-import { invSnapshot } from './inventory.ts';
+import { itemCustomName } from './item-display.ts';
 import { droppedStackOf } from './terrain.ts';
 
 export const FISH_LOOT_WAIT_MS = 6_000;
@@ -8,7 +8,22 @@ export interface FishingDrop {
   entity: Bot['entity'];
   name: string;
   count: number;
+  displayName?: string;
   collectedBy: number | null;
+}
+// A server can represent unrelated loot with the same registry ID. Attribute
+// only a matching name + variant gain at reel time; this is not quest credit.
+export function fishingKey(name: string, displayName?: string | null): string {
+  return displayName ? JSON.stringify([name, displayName]) : name;
+}
+export function fishingStacks(bot: Bot) {
+  const items = new Map<string, { name: string; displayName: string | null; count: number }>();
+  for (const it of bot.inventory.items()) {
+    const displayName = itemCustomName(it);
+    const key = fishingKey(it.name, displayName);
+    items.set(key, { name: it.name, displayName, count: (items.get(key)?.count ?? 0) + it.count });
+  }
+  return items;
 }
 export interface FishingReel {
   at: number;
@@ -106,7 +121,7 @@ export function installOwnedFishing(bot: Bot): void {
       || Math.abs(packet.y - hook.position.y) > 2) return;
     if (bot.heldItem?.name !== 'fishing_rod') { cancel('Fishing cancelled: hand changed before reel'); return; }
     state.reel = { at: Date.now(), hook: { id: hook.id, x: hook.position.x, y: hook.position.y, z: hook.position.z },
-      before: invSnapshot(bot), drops: new Map() };
+      before: new Map([...fishingStacks(bot)].map(([k, it]) => [k, it.count])), drops: new Map() };
     state.task = null;
     try { bot.activateItem(); task.resolve(); } catch (error) { task.reject(error instanceof Error ? error : new Error('Fishing reel failed')); }
   };
@@ -117,13 +132,13 @@ export function installOwnedFishing(bot: Bot): void {
     const stack = droppedStackOf(entity, bot.registry.items);
     if (!stack || Math.hypot(entity.position.x - reel.hook.x, entity.position.y - reel.hook.y,
       entity.position.z - reel.hook.z) > 2.5) return;
-    reel.drops.set(entity.id, { entity, name: stack.name, count: stack.count, collectedBy: null });
+    reel.drops.set(entity.id, { entity, name: stack.name, count: stack.count, displayName: stack.displayName, collectedBy: null });
   };
   const updateDrop = (entity: Bot['entity']): void => {
     const drop = state.reel?.drops.get(entity.id);
     if (!drop || drop.entity !== entity) return;
     const stack = droppedStackOf(entity, bot.registry.items);
-    if (stack) { drop.name = stack.name; drop.count = stack.count; }
+    if (stack && stack.name !== 'item') { drop.name = stack.name; drop.count = stack.count; drop.displayName = stack.displayName; }
   };
   const collected = (collector: Bot['entity'], entity: Bot['entity']): void => {
     updateDrop(entity);

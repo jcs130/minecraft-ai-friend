@@ -72,6 +72,7 @@ export { TOOL_HELP_TOOL, GOAL_PLAN_OUTLINE, ToolHelpWindow, readToolHelp, create
 export type { ToolHelpOptions } from './tool-help.ts';
 export { createServerToolRouter, SERVER_TOOL_PORT_TOOL } from './server-tools.ts';
 export { evidenceExcerpt } from '../contracts/evidence-text.ts';
+export { consumedPreparation, type DeliveredInventory } from '../contracts/consumed-preparation.ts';
 export { classifyWake, WAKE_DEFAULT, WAKE_ACTIVE_GOAL, compactEvents, clockTime, capModelText, condenseText, compactToolSchema, compactFacts, observationDigest, terseField, type CompactFacts,
   type WakeCategory, type WakeOptions, type WakeDecision, type CompactEvent, type CompactCatalogOptions,
   MovementProgress, isIdleControlStep, type MovementProgressOptions, type MovementVerdict } from './context-budget.ts';

@@ -89,6 +89,25 @@ describe('owned fishing and observable harvest', () => {
     expect(await task).toContain('生鳕鱼×1'); expect(await task).not.toContain('生鳕鱼×3');
   });
 
+  it.each([true, false])('keeps the server display variant when matching pickups (same variant = %s)', async same => {
+    vi.useFakeTimers(); const r = rig();
+    const original = r.bot.inventory.items;
+    const cod = (customName: string) => ({ name: 'cod', count: 1, customName });
+    let gained = false;
+    r.bot.inventory.items = () => [...original(), cod('Silver'), ...(gained ? [cod(same ? 'River' : 'Silver')] : [])];
+    const task = skillFish(r.bot, { skill: 'fish', at: [3, 63, 0] }, ctx);
+    const checked = same ? expect(task).resolves.toContain('「River」（基材 cod，按实物核验）×1')
+      : expect(task).rejects.toMatchObject({ code: 'fishing-loot-unconfirmed', message: expect.stringContaining('「Silver」') });
+    await vi.advanceTimersByTimeAsync(100);
+    r.onReel(() => {
+      const item = r.drop();
+      item.stack = cod('River');
+      r.collect(item); gained = true;
+    });
+    r.bite();
+    await vi.advanceTimersByTimeAsync(FISH_LOOT_WAIT_MS + 700); await checked;
+  });
+
   it('does not count an unrelated gain before reel as a catch', async () => {
     vi.useFakeTimers(); const r = rig(); const cast = r.bot.fish(); r.bag.set('cod', 1); r.bite(); await cast;
     const checked = expect(confirmFishingLoot(r.bot, ctx)).rejects.toMatchObject({ code: 'fishing-loot-unconfirmed' });

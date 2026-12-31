@@ -85,3 +85,22 @@ it('returns current sites, rays and dense scans, and retains the current cursor 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import {presentedRaySummary} from '../core/observe-reuse.ts';
+
+it('keeps clear tilted beams out of the walking bearings without changing the native scan',()=>{
+  const summary={checked:4,clearRays:3,unknownRays:1,clearBearings:['north','east','south'],
+    furthestClear:{worldBearing:'east',range:64}};
+  const rays=[{first:'clear',direction:[0,0,-1],worldBearing:'north',range:7},
+    {first:'clear',direction:[.707,.707,0],worldBearing:'east',range:64,pitchDeg:0},
+    {first:'clear',direction:[0,-.3,.95],worldBearing:'south',range:12},
+    {first:'unknown',direction:[1,0,0],worldBearing:'east',range:32}];
+  const data={rays},before=structuredClone({summary,data});
+  expect(presentedRaySummary(summary,data)).toMatchObject({clearRays:3,clearBearings:['north'],
+    unknownRays:1,tiltedClear:{up:1,down:1},furthestClear:{worldBearing:'north',range:7}});
+  expect({summary,data}).toEqual(before);
+  const vertical=presentedRaySummary({clearRays:1,furthestClear:{worldBearing:null,range:8}},{rays:[
+    {first:'clear',direction:[0,1,0],worldBearing:null,range:8}]});
+  expect(vertical).not.toHaveProperty('furthestClear');
+  expect(vertical.tiltedClear).toEqual({up:1});
+});

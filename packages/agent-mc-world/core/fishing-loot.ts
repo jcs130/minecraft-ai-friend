@@ -1,8 +1,8 @@
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import pathfinderPkg from 'mineflayer-pathfinder';
-import { FISH_LOOT_WAIT_MS, lastFishingReel, type FishingReel } from './fishing.ts';
-import { INVENTORY_SLOTS, invSnapshot } from './inventory.ts';
+import { FISH_LOOT_WAIT_MS, fishingKey, fishingStacks, lastFishingReel, type FishingReel } from './fishing.ts';
+import { INVENTORY_SLOTS } from './inventory.ts';
 import { zhName } from './names.ts';
 import { checkAbort, sleep, SkillBlocked, type SkillContext } from './skill-context.ts';
 import { standableCell } from './placement.ts';
@@ -19,18 +19,24 @@ export async function confirmFishingLoot(bot: Bot, ctx: SkillContext): Promise<s
   if (!reel) throw new SkillBlocked('抛竿已返回，但没有本次浮标的收线证据；鱼获未确认', [], 'server', 'fishing-loot-unconfirmed');
   let stableKey = '', since = Date.now();
   let recovered = false;
-  const gained = () => [...invSnapshot(bot)].flatMap(([name, count]) => {
-    const n = count - (reel.before.get(name) ?? 0);
-    return n > 0 ? [{ name, count: n }] : [];
+  const gained = () => [...fishingStacks(bot)].flatMap(([key, { name, displayName, count }]) => {
+    const n = count - (reel.before.get(key) ?? 0);
+    if (n <= 0) return [];
+    const label = displayName
+      ? `「${displayName.replace(/[\p{C}「」]/gu, ' ').slice(0, 48)}」（基材 ${name}，按实物核验）`
+      : zhName(name);
+    return [{ key, label, count: n }];
   });
   while (Date.now() - reel.at < FISH_LOOT_WAIT_MS) {
     checkAbort(ctx);
     const self = new Map<string, number>();
-    for (const drop of reel.drops.values()) if (drop.collectedBy === bot.entity.id && drop.name !== 'item')
-      self.set(drop.name, (self.get(drop.name) ?? 0) + drop.count);
+    for (const drop of reel.drops.values()) if (drop.collectedBy === bot.entity.id && drop.name !== 'item') {
+      const id = fishingKey(drop.name, drop.displayName);
+      self.set(id, (self.get(id) ?? 0) + drop.count);
+    }
     const confirmed = gained().flatMap(item => {
-      const n = Math.min(item.count, self.get(item.name) ?? 0);
-      return n > 0 ? [`${zhName(item.name)}×${n}`] : [];
+      const n = Math.min(item.count, self.get(item.key) ?? 0);
+      return n > 0 ? [`${item.label}×${n}`] : [];
     }).sort();
     const key = JSON.stringify(confirmed);
     if (key !== stableKey) { stableKey = key; since = Date.now(); }
@@ -49,7 +55,7 @@ export async function confirmFishingLoot(bot: Bot, ctx: SkillContext): Promise<s
   checkAbort(ctx);
   const gains = gained();
   const reason = gains.length
-    ? `收线后背包净增${gains.map(x => `${zhName(x.name)}×${x.count}`).join('、')}，但未确认是本次浮标附近掉落物由本人拾取`
+    ? `收线后背包净增${gains.map(x => `${x.label}×${x.count}`).join('、')}，但未确认是本次浮标附近掉落物由本人拾取`
     : '已收到咬钩信号并收线，但未确认物品稳定入包';
   throw new SkillBlocked(`${reason}；已核对${FISH_LOOT_WAIT_MS / 1000}秒，本次鱼获未确认`, fishingLootScene(bot, reel), 'server', 'fishing-loot-unconfirmed');
 }

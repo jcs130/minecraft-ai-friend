@@ -116,6 +116,8 @@ export interface GoalProbeContext {
   boundPavingLength?(probe:PathProbe):number|undefined;
   /** Read-only, same-session traversal trace. Never substitutes for the final path check. */
   recentWalk?(probe:PathProbe):string|undefined;
+  /** A different exclusive assignment is active. Display only. */
+  otherAssignment?(goal: Readonly<import('./goal-board.ts').MinecraftGoal>):string|undefined;
   /** Read-only guidance. Not an input to verification. */
   boundTrailHint?(probe: PathProbe, blocked?: boolean): string | undefined;
   /** A step-bound observation of the body, never sourced from a tool argument. */
