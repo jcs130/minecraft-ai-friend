@@ -10,6 +10,8 @@
 | `/mycli journal history 1 --json` | `sourceSystem=contract_history` 和同一 `taskKey`，历史行按批次区分。状态为 `completed`、`cancelled` 或 `expired`。冒险委托保留最近 100 次终态，市场和生活委托仍使用各自原记录。历史未列出不能推出已完成。 |
 | 原有动态及常驻委托保存成功 | 使用紧凑回执的客户端会收到本人 `MC_GUILD_RECEIPT`，含 `contractId`、`runId`、`taskKey`、`state`、`goalCompleted`、`committed` 及原会话时序。未获交付回执时先查历史，禁止自动重放。 |
 
+委托结算和奖励入箱可分两步完成。Agent 的公会委托交付回执若含 `deliveryStatus=queued`、`destination=pending_rewards`，表示奖励已登记，尚未装入实际箱格。按 `nextSafeRead` 查询 `/mycli arena stash summary --json` 的 `pendingRewardEntries`，明细用 `/mycli arena rewards list`。入箱后再按物品查格位。旧回执无这些字段时也应先查，不重复交单。
+
 ## 本人市场委托的精确对账
 
 新服可用 `/mycli journal receipt --help --json` 探测 `MC_CLI_HELP` 的 `actionReadOnly=true`、`jsonSupported=true`、`resultPrefix=MC_JOURNAL_RECEIPT`。执行 `/mycli journal receipt <contractId> <runId> --json` 时，只接受 `tm_` 市场委托和完整小写原场次 UUID，不接收其他玩家参数。读取本人最近 50 条市场历史，沿用原记录，无新账本。[命令回包样例](engineering-receipts.example.json) 使用隔离测试编号。

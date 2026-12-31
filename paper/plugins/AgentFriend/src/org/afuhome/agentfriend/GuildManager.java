@@ -530,6 +530,9 @@ final class GuildManager implements Listener {
         return args.length == 3 || (!args[3].isEmpty() && currentToken(player).equals(activeId(player) + "|" + args[3]));
     }
     private void runReceipt(Player player, String id, String run, String state) {
+        runReceipt(player, id, run, state, false);
+    }
+    private void runReceipt(Player player, String id, String run, String state, boolean rewardsQueued) {
         if (run.isEmpty() || !player.isOnline() || !plugin.communication().compact(player)) return;
         var data = plugin.communication().envelope(player, "guild_contract");
         data.addProperty("type", "MC_GUILD_RECEIPT");
@@ -540,6 +543,11 @@ final class GuildManager implements Listener {
         data.addProperty("readOnly", false);
         data.addProperty("goalCompleted", state.equals("completed"));
         data.addProperty("committed", true);
+        if (rewardsQueued) {
+            data.addProperty("deliveryStatus", "queued");
+            data.addProperty("destination", "pending_rewards");
+            data.addProperty("nextSafeRead", PersonalStashOverview.QUERY);
+        }
         player.sendMessage("MC_GUILD_RECEIPT " + data);
     }
     private boolean validRun(Player player) {
@@ -1648,7 +1656,7 @@ final class GuildManager implements Listener {
         plugin.getConfig().set(path + ".active", null);
         plugin.saveConfig();
         plugin.archives().syncSources();
-        runReceipt(player, quest.id(), finishedRun, "completed");
+        runReceipt(player, quest.id(), finishedRun, "completed", !human);
         plugin.recordWorldLesson(player, "commission");
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().afterComplete(player, quest.id());
         if (human) {
@@ -1658,7 +1666,7 @@ final class GuildManager implements Listener {
         } else {
             player.sendMessage(ChatColor.GREEN + "委托交付成功！声望 +" + gain
                     + (dims >= 3 ? "（含三维度 +20% 加成，今日已集 " + dims + " 个维度）" : "")
-                    + "，绿宝石 ×" + emeraldGain + "及额外奖励已存入个人试炼箱。");
+                    + "，绿宝石 ×" + emeraldGain + "及额外奖励已排队，待入个人试炼箱。可用 " + PersonalStashOverview.QUERY + " 核对。");
         }
         if (plugin.worldLife() != null && plugin.worldLife().story() != null) plugin.worldLife().story().refreshNow(player);
         if (finishedTask != null && java.util.Set.of("exploration", "combat").contains(finishedTask.route()))
