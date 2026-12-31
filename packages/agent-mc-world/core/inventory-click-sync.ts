@@ -20,7 +20,7 @@ type HandSelection = { readonly requested: number; confirmed?: number };
 interface PendingClick {
   handSelection?: HandSelection;
   /** Native deposit/withdraw performs several internal clicks before returning. */
-  transfer?: { clicks: number; previousStateId?: number };
+  transfer?: { clicks: number; previousStateId?: number; recent:string[] };
   settleConflict?: (seq: number) => void;
   beforeDispatch?: () => void;
   window: Window;
@@ -391,6 +391,20 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
           packet.windowId !== pending.window.id || packet.mode !== 0 || !Array.isArray(packet.changedSlots)
           || !Number.isInteger(packet.slot) || (packet.slot as number) < 0 || packet.cursorItem === undefined)
         throw new InventoryClickSyncError('搬物期间窗口或点击类型变化，停止余下操作', 'window-replaced');
+      // The native mover awaits locally predicted clicks. A cursor swap
+      // cycle can therefore starve timers (including our regular ACK timeout).
+      // Stop before another packet in a repeated A/B loop. Count is part of
+      // the stack key, so ordinary right-click splitting still makes progress.
+      const signature=JSON.stringify([packet.slot,packet.mouseButton,stackKey(packet.cursorItem),
+        (packet.changedSlots as Array<{location:number;item:unknown}>).map(c=>[c.location,stackKey(c.item)])]);
+      const trail=pending.transfer.recent;
+      if(pending.transfer.clicks>=256||(trail.length===4&&signature===trail[0]&&
+          signature===trail[2]&&trail[1]===trail[3])){
+        record(state,'transfer-interrupted',{windowId:pending.window.id,slot:packet.slot,clicks:pending.transfer.clicks});
+        throw new InventoryClickSyncError('窗口搬物未继续推进，停止点击，等待服务端确认。','rollback');
+      }
+      if(trail.length===4)trail.shift();
+      trail.push(signature);
       const frame = state.authority.get(pending.window);
       for (const change of packet.changedSlots as Array<{ location: number; item: unknown }>) {
         if (!pending.beforeSlots.has(change.location) && frame)
@@ -677,7 +691,7 @@ async function dispatchConfirmed(bot: Bot, state: SyncState, slot: number, butto
   const pending: PendingClick = { window, sent: false, sentSeq: 0, slot, button, mode, beforeDispatch, handSelection,
     nativeSettled: false, createdSeq: state.packetSeq, expectedSlots: new Map(), beforeSlots: new Map(),
     expectedCursor: 'null', complete };
-  if (transfer) pending.transfer = { clicks: 0 };
+  if (transfer) pending.transfer = { clicks: 0, recent:[] };
   if (canUndoPlacement(bot, state, pending)) pending.localPlacement = 'inline';
   state.phase = 'pending'; state.pending = pending;
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
