@@ -231,7 +231,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -259,7 +259,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
+import { carriedJudgmentConflict, goalInventory, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -3403,6 +3403,15 @@ export class MinecraftWorld implements World {
       const preparation = idlePreparation(bot, snap, supply);
       if (preparation) idleWork = {sampledAtMs:observedAt,...idleWork,preparation};
     }
+    if (bot && !idleWork && idleAndFree && !attention.first && !attention.cue && !attention.collaboration &&
+        !attention.admissionReview && !attention.regionReviewSlots.length && !readiness.meal &&
+        !readiness.engaging && !readiness.submerged && !projects.length && !pendingBills.size &&
+        !parts.some(p=>p.key==='commitments'||p.key==='projectRecovery') && !snap.cursorItem &&
+        !bot.currentWindow && !bot.inventory?.selectedItem && snap.invSynced && inventoryReadConfirmed(bot) &&
+        readWorldIdentity(bot).key && this.goalLoadedRealm===this.realmKey()) {
+      const peers=independentBlockedPeers(this.goals().list,observedAt);
+      if (peers) idleWork={sampledAtMs:observedAt,independentWhileDeferred:peers};
+    }
     if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
         !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle || idleWork.independentWhileDeferred?.length)) {
       const item = leisureItem(this.bridge?.bot ?? undefined, snap, observedAt);
@@ -4306,6 +4315,7 @@ export class MinecraftWorld implements World {
       getChests: () => this.chestBook(),
       materialFloor: item => this.reservedGoalMaterials().find(row=>row.item===item)?.required ?? 0,
       deliveryStock: () => this.deliveryStock(),
+      transferRule: () => this.extensionTransferRule?.(Date.now()),
       missingGoalStock: () => this.missingGoalStock(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,
@@ -6083,6 +6093,11 @@ export class MinecraftWorld implements World {
 
   /** Outstanding item units from a scoped, current server receipt. No guesses from goal prose. */
   protected extensionMaterialNeeds(): readonly {item:string; need:number}[] { return []; }
+  /** Optional live inventory limits for objectives. Never change raw bag/transfer reads. */
+  protected extensionEligibleStock?(now: number): ReadonlyMap<string, number> | undefined;
+  protected extensionTransferRule?(now: number): {
+    item: string; need: number; mainOnly?: boolean; accepts: (stack: {name:string;count:number}) => boolean;
+  } | undefined;
 
   private currentAssignments(goals:MinecraftGoal[],now=Date.now()){
     return this.extensionOtherAssignment?goals.filter(g=>!this.extensionOtherAssignment?.(g,now)):goals;
@@ -6102,7 +6117,9 @@ export class MinecraftWorld implements World {
     const ctx = this.goalInventoryContext();
     if (!registry || !ctx || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return [];
     if (purpose === 'display' && this.bridge?.bot?.inventory?.selectedItem) return [];
-    return goalStockReadings(goals, registry, ctx.world.inventory(), purpose);
+    const rows = goalStockReadings(goals, registry, goalInventory(ctx), purpose);
+    for (const row of rows) if (ctx.eligibleStock?.has(row.item)) row.qualified = true;
+    return rows;
   }
 
   /** One available item per alternative group, supplied by scoped live requirements. */
@@ -6450,11 +6467,11 @@ export class MinecraftWorld implements World {
         ?? valid.find(id => stock.some(s => s.item === id && s.count > 0));
       if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
     }
-    const rows = goalMaterialRows(needs, stacks, stock);
+    const rows = goalMaterialRows(needs, stacks, stock, this.extensionEligibleStock?.(Date.now()));
     if (withStorage && !bot.currentWindow && rows.some(row=>row.slots.length && row.carried<row.required)) {
       const ctx=this.goalInventoryContext();
       for (const row of rows) {
-        if (!ctx || !row.slots.length || row.carried>=row.required) continue;
+        if (!ctx || row.qualified || !row.slots.length || row.carried>=row.required) continue;
         const reviews=row.slots.map(slot=>{
           const g=all.find(goal=>goal.slot===slot);
           return g && depositHint(g,ctx,row.item);
@@ -6464,7 +6481,7 @@ export class MinecraftWorld implements World {
     }
     if (withStorage && !bot.currentWindow && this.taskReadouts?.size) {
       for (const row of rows) {
-        if (row.slots.length!==1 || row.carried>=row.required) continue;
+        if (row.qualified || row.slots.length!==1 || row.carried>=row.required) continue;
         const change=recipeStockChange(all,row.item,row.required,row.carried,this.taskReadouts,
           worldDimensionOf(bot),Date.now(),bot.registry.itemsByName);
         if (change) row.recipeChange=change;
@@ -11052,6 +11069,7 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      eligibleStock: this.extensionEligibleStock?.(Date.now()),
       inventoryInFlight: this.executor?.inventoryInFlight?.(),
       visibleCell: (x,y,z) => observedBlock(bot, {x,y,z}),
       boatReturn: () => lastBoatReturn(bot),

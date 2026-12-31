@@ -313,6 +313,14 @@ export interface SkillContext {
   getChests?: () => ChestBook;
   /** Minimum carried units to retain for active goals, re-evaluated before transfers. */
   materialFloor?: (item:string)=>number;
+  /** A scoped objective may require a subset of same-ID stacks.
+   * The qualifier is local to this operation and never comes from tool input. */
+  transferRule?: () => {
+    item: string;
+    need: number;
+    mainOnly?: boolean;
+    accepts: (stack: {name:string;count:number}) => boolean;
+  } | undefined;
   /** Still owed in this world. Does not include project inputs or equipment. */
   deliveryStock?: () => ReadonlyMap<string, number>;
   /** Confirmed zero counts in the current goal view. Only orders an explicit bulk withdrawal. */

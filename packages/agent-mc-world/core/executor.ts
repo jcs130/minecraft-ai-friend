@@ -2695,6 +2695,7 @@ interface ExecutorOptions {
   /** A frozen world-scoped view for each precheck or operation. */
   getChests?: () => ChestBook;
   materialFloor?: SkillContext['materialFloor'];
+  transferRule?: SkillContext['transferRule'];
   deliveryStock?: SkillContext['deliveryStock'];
   missingGoalStock?: SkillContext['missingGoalStock'];
   /** Persist completed empty directional routes across World restarts. */
@@ -6926,6 +6927,7 @@ export class Executor {
       scaffolds: this.opts.scaffolds,
       getChests: this.opts.getChests,
       materialFloor: this.opts.materialFloor,
+      transferRule: this.opts.transferRule,
       deliveryStock: this.opts.deliveryStock,
       missingGoalStock: this.opts.missingGoalStock,
       probeMemo: this.probeMemo,

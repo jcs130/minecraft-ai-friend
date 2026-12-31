@@ -90,3 +90,42 @@ it('keeps recovery bounded by the host schedule and all live body holds',()=>{
   }
   expect(policy.takeIdleRecovery(facts(1500000),1500000,true,true)).toBeUndefined();
 });
+
+it('keeps a bounded independent choice on a revised errand among blocked peers, without reactivating any goal',()=>{
+  const r=methodHarness('1.21.1'), b=r.bot as unknown as Bot, w=r.world as any;
+  const detach=installWorldIdentity(b);
+  try{
+    r.bot._client.emit('login',{worldState:{name:'test:valley'}});
+    const rows=waitingBoard();
+    for (const g of rows) g.blockedSince=2000;
+    rows[3]={...rows[0],slot:5,text:'new evidence still required',revision:4,recheckHold:true};
+    const board=w.goalTable().list;
+    board.push(...rows);
+    const before=JSON.stringify(board);
+    const read=()=>r.world.requestFacts()!;
+    const f=read(),now=f.performanceActivity!.observedAt;
+    const policy=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+    for(const nowMs of [now-120000,now-110000,now-90000,now-60000])
+      policy.sample({nowMs,busy:false,ready:true,recheck:true});
+    expect(f.idleWork?.independentWhileDeferred).toEqual([2,3,4]);
+    expect(f.idleWork?.recheck).toBeUndefined();
+    expect(f.idleWork?.goal).toBeUndefined();
+    expect(f.readiness?.blockedGoalsOnly).toBeUndefined();
+    expect(policy.takeIdleRecovery({...f,readiness:{...f.readiness!,submerged:true}},now,true,true)).toBeUndefined();
+    const hint=policy.takeIdleRecovery(f,now,true,true);
+    expect(hint?.attempt).toBe(1);
+    expect(hint?.note).not.toMatch(/#5|old|new evidence|resume/);
+    expect(policy.takeIdleRecovery(f,now,true,true)).toBeUndefined();
+    expect(JSON.stringify(board)).toBe(before);
+    for (const status of ['active','paused']){
+      board[0].status=status;
+      expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+    }
+    board[0].status='blocked';
+    board[3].blueprint='pending-build';
+    expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+    board[3].blueprint=null;
+    board.splice(0,3);
+    expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+  } finally {detach();r.close();}
+});

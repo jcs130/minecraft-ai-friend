@@ -100,8 +100,28 @@ export interface GoalItemReading {
   position: PositionXYZ;
 }
 
+/** A server extension may restrict which carried stacks count toward a live
+ * objective. This projection may only subtract. Keep the physical inventory
+ * for transfer, stored items, explicit bag claims and negative assertions. */
+export function goalInventory(ctx: Pick<GoalProbeContext, 'world' | 'eligibleStock'>) {
+  const physical = ctx.world.inventory();
+  if (!ctx.eligibleStock?.size) return physical;
+  const view = new Map(physical);
+  for (const [item, limit] of ctx.eligibleStock) {
+    const count = physical.get(item);
+    if (count !== undefined) view.set(item, Math.min(count, validStockLimit(limit)));
+  }
+  return view;
+}
+
+export function validStockLimit(limit: number | undefined): number {
+  return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 ? limit : 0;
+}
+
 /** Current read facade. Every function is evaluated from the live Mineflayer state. */
 export interface GoalProbeContext {
+  /** Current scoped goal constraints, supplied by the active extension only. */
+  eligibleStock?: ReadonlyMap<string, number>;
   observedAt: number;
   connectionGeneration: number;
   realm: string;
@@ -819,7 +839,7 @@ function nextHeldReading(plan: GoalPlan, index: number, ctx: GoalProbeContext) {
   if (p?.source!=='inventory' || p.count.op!=='>=' || p.count.n<=0) return;
   const item=p.item.replace(/^minecraft:/u,'');
   if (!Object.hasOwn(ctx.inventoryRegistry,item)) return;
-  const carried=ctx.world.inventory().get(item);
+  const carried=goalInventory(ctx).get(item);
   if (carried===undefined || !Number.isSafeInteger(carried) || carried<p.count.n) return;
   return {step:index+2,item,carried,required:p.count.n};
 }
@@ -913,7 +933,17 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
       ? evidenceResult('unknown',measure.label + '未确认，等待背包或物品表同步')
       : evidenceResult(compare(measure.measured, probe.count) ? 'ok' : 'bad',
           measure.label + ' ' + measure.measured + '（要 ' + compareText(probe.count) + '）');
-    return evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
+    const raw = evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
+    // Never turn an unknown reading, a failed exact count or an actual
+    // surplus into a pass by projecting a smaller subset of stacks.
+    if (raw.verdict !== 'ok' || probe.count.op === '<=' || probe.count.n <= 0
+        || !ctx.eligibleStock?.has(probe.item)) return raw;
+    if (ctx.inventoryReady?.() === false || ctx.cursorClear?.() === false)
+      return evidenceResult('unknown', '背包或光标尚未同步，等待真实库存');
+    const usable = validStockLimit(ctx.eligibleStock.get(probe.item));
+    return usable < probe.count.n
+      ? evidenceResult('bad', probe.item + ' 当前合格数量 ' + usable + '/' + probe.count.n + '，同编号物品不一定符合条件')
+      : raw;
   }
   if (probe.source === 'blueprint') {
     const site = ctx.world.site(probe.key);
@@ -1176,7 +1206,7 @@ export function goalInventoryPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalPl
       // A longer name, a different amount or an explicit new use is not this clause.
       const delimiter = /^(?:[，,。；;]\s*|并(?:且)?|然后|and\s+)/iu.exec(tail);
       if (tail && !delimiter) continue;
-      const count = ctx.world.inventory().get(probe.item);
+      const count = goalInventory(ctx).get(probe.item);
       if (count === undefined || !Number.isSafeInteger(count) || !compare(count, probe.count)) continue;
       const remaining = tail.slice(delimiter?.[0].length ?? 0).trim() || '核实本步实际成果';
       const hint = `包内${label} ${count}（需${compareText(probe.count)}），此项已足，勿为此求料；${remaining}`;

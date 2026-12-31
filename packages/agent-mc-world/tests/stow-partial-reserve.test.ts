@@ -85,8 +85,91 @@ function rig(capacity = 44, version = '1.21.1') {
   const controller = new AbortController();
   const ctx: any = { taskId: 'partial-stow', aborted: () => false, signal: controller.signal,
     diag: { write: (note: any) => notes.push(note) } };
-  return { bot, ctx, stock, notes, opens, deposits, cursorOnClose };
+  return { bot, ctx, stock, notes, opens, deposits, cursorOnClose, full };
 }
+
+function mixedFish(version: string) {
+  const r = rig(44,version);
+  const { bot } = r;
+  const Item = mf('prismarine-item')(bot.registry);
+  const fish = (n:number, label?:string) => {
+    const item = new Item(bot.registry.itemsByName.cod.id,n);
+    if (!label) return item;
+    return Item.fromNotch({...Item.toNotch(item),addedComponentCount:1,removedComponentCount:0,removeComponents:[],
+      components:[{type:'custom_name',data:{type:'compound',value:{text:{type:'string',value:label}}}}]});
+  };
+  function stock(items:any[]) {
+    return items.filter(s=>s.name==='cod').reduce((a,s)=>{
+      a[s.components?.length ? 1 : 0] += s.count;
+      return a;
+    },[0,0]);
+  }
+  r.ctx.materialFloor = (name:string) => name==='cod' ? 3 : 0;
+  r.ctx.transferRule = () => ({item:'cod',need:3,mainOnly:true,accepts:(it:any)=>!it.components?.length});
+  return {...r,fish,stock};
+}
+
+it.each(['1.21.1','1.21.11'])('stows six variant stacks without losing the two eligible units on %s',async version=>{
+  const {bot,ctx,full,fish,stock,cursorOnClose}=mixedFish(version);
+  bot.inventory.updateSlot(10,fish(1,'first'));
+  bot.inventory.updateSlot(16,fish(2));
+  for (const i of [17,19,23,28,31,35]) bot.inventory.updateSlot(i,fish(1,'v'+i));
+  full(bot.inventory);
+  expect(stock(bot.inventory.items())).toEqual([2,7]);
+  const win=await bot.openContainer({position:new Vec3(2,64,0)});
+  await skillStow(bot,{skill:'stow',item:'cod',count:6,into:'open'},ctx);
+  expect(stock(win.containerItems())).toEqual([0,6]);
+  expect(stock(win.items())).toEqual([2,1]);
+  expect(cursorOnClose).toEqual([]);
+  expect(win.selectedItem).toBeNull();
+});
+
+it.each(['1.21.1','1.21.11'])('withdraws only eligible stacks despite earlier equal IDs in the %s window',async version=>{
+  const {bot,ctx,fish,full,stock}=mixedFish(version);
+  const win=await bot.openContainer({position:new Vec3(2,64,0)});
+  win.updateSlot(0,fish(1,'first'));
+  win.updateSlot(1,fish(2));
+  full(win);
+  await skillTake(bot,{skill:'take',item:'cod',count:2,from:'open'},ctx);
+  expect(stock(win.containerItems())).toEqual([0,1]);
+  expect(stock(win.items())).toEqual([2,0]);
+  expect(win.selectedItem).toBeNull();
+});
+
+it.each(['1.21.1','1.21.11'])('does not use the hotbar as proof of sufficient main stock on %s',async version=>{
+  const {bot,ctx,fish,full,stock}=mixedFish(version);
+  bot.inventory.updateSlot(16,fish(3));
+  bot.inventory.updateSlot(36,fish(3));
+  full(bot.inventory);
+  await skillStow(bot,{skill:'stow',item:'cod',count:3,at:[2,64,0]},ctx);
+  expect(stock(bot.inventory.items())).toEqual([3,0]);
+  expect(bot.inventory.slots[16]?.count).toBe(3);
+  expect(bot.inventory.slots[36]).toBeNull();
+});
+
+it.each(['1.21.1','1.21.11'])('withdraws the qualified slot from a named %s chest',async version=>{
+  const {bot,ctx,fish,full,stock}=mixedFish(version);
+  const open=bot.openContainer;
+  bot.openContainer=async (block:any)=>{
+    const win=await open(block);
+    win.updateSlot(0,fish(1,'first'));
+    win.updateSlot(1,fish(2));
+    full(win);
+    return win;
+  };
+  await skillTake(bot,{skill:'take',item:'cod',count:2,at:[2,64,0]},ctx);
+  expect(stock(bot.inventory.items())).toEqual([2,0]);
+});
+
+it.each(['1.21.1','1.21.11'])('keeps a live qualifying reserve in the %s direct stow lane',async version=>{
+  const {bot,ctx,fish,full,stock,cursorOnClose}=mixedFish(version);
+  bot.inventory.updateSlot(12,fish(3));
+  for (const i of [18,19,20]) bot.inventory.updateSlot(i,fish(1,'v'+i));
+  full(bot.inventory);
+  await skillStow(bot,{skill:'stow',item:'cod',count:3,at:[2,64,0]},ctx);
+  expect(stock(bot.inventory.items())).toEqual([3,0]);
+  expect(cursorOnClose).toEqual([]);
+});
 
 it.each(['stow', 'organize'] as const)('preserves the explicit reserve through %s after a partially committed full destination', async mode => {
   const r = rig();

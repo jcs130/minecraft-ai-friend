@@ -16,11 +16,13 @@ function stackIdentity(item: Stack): unknown {
 
 /** Mineflayer withdraw rejects every full inventory, including stacks with merge capacity. */
 export async function withdrawStack(
-  bot: Bot, window: Container, item: Stack, count: number, ctx: SkillContext,
+  bot: Bot, window: Container, item: Stack, count: number, ctx: SkillContext, exact=false,
 ): Promise<void> {
   // Restrict component-sensitive moves to the requested slot, including the
   // source side. A type-wide withdraw can pick a different named variant or
   // keep swapping with a stack which looks compatible only by its type id.
+  if (exact && (window!==bot.currentWindow || typeof bot.clickWindow!=='function'))
+    throw new Error('无法逐槽确认目标要求的同类物品，未取物。');
   if(window===bot.currentWindow&&typeof bot.clickWindow==='function'){
     const key=inventoryOrganizationKey(item);
     const source=window.slots[item.slot];
@@ -31,7 +33,7 @@ export async function withdrawStack(
     const limit=inventoryOrganizationLimit(source);
     const mixed=window.slots.some(s=>s&&s.type===source.type&&s.metadata===source.metadata&&
       inventoryOrganizationKey(s)!==key);
-    if(mixed||limit!==source.stackSize){
+    if(exact||mixed||limit!==source.stackSize){
       if(stationBagRoom(window,item.slot)<count)
         throw new Error('Unable to withdraw, Bot inventory is full. No compatible stack capacity.');
       await transferInventoryStackConfirmed(bot,window,item.slot,window.inventoryStart,window.inventoryEnd,count,ctx);
