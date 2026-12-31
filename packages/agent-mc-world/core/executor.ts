@@ -2679,6 +2679,7 @@ interface ExecutorOptions {
   blockOpenWaterTravel?: SkillContext['blockOpenWaterTravel'];
   /** 服务端声明过的方块保护区范围说明；区外返回 null。只用于受理刻试算提示。 */
   protectedRegion?: (cell: { x: number; y: number; z: number }) => string | null;
+  allowPlacementHint?: SkillContext['allowPlacementHint'];
   /** 目标点分诊(探路误诊断的另一半) */
   probeTarget?: SkillContext['probeTarget'];
   /** 挖掘失败退避账的取用面(桥持有);不接 = 这个部署没有退避(台架) */
@@ -6910,6 +6911,7 @@ export class Executor {
       permitResourcePlacement: this.opts.permitResourcePlacement,
       inventorySynced: this.opts.inventorySynced,
       previewResourcePlacement: this.opts.previewResourcePlacement,
+      allowPlacementHint: (cell,item) => !this.opts.protectedRegion?.(cell) && this.opts.allowPlacementHint?.(cell,item)!==false,
       reserveHits: [],
       probeRoutes: this.opts.probeRoutes,
       probeRoutesAsync: this.opts.probeRoutesAsync,

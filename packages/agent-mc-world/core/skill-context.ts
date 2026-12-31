@@ -205,6 +205,8 @@ export type ResourcePlacementGate = (item: string, intent?: BlueprintPlacementIn
 export type ResourcePlacementPreview = (item: string) => { ok: boolean; reason?: string };
 
 export interface SkillContext {
+  /** A server pack can narrow suggested alternatives. Never grants permission. */
+  allowPlacementHint?: (cell: {x:number;y:number;z:number}, material:string) => boolean;
   /** Wet origin only for the continuation after a verified dry exit. */
   justLeftWaterAt?: { x: number; y: number; z: number };
   /** Immediately before a resolved recipe's first attempt, never a proof of output. */

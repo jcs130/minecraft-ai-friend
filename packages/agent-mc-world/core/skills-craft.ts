@@ -817,10 +817,10 @@ async function clearMealTarget(bot: Bot, checkActive?: () => void): Promise<void
   // A sign can accept a right-click even where its collision shape is empty.
   // Treat just this cell as unsafe for eating, never as solid for walking.
   const sign = (name: string) => name === 'sign' || name?.endsWith('_sign');
-  const blocked = (pitch: number) => {
+  const blocked = (pitch: number, yaw = body.yaw) => {
     const eye = body.position.offset(0, currentEyeHeight(bot), 0);
     const c = Math.cos(pitch);
-    const direction = new Vec3(-Math.sin(body.yaw) * c, Math.sin(pitch), -Math.cos(body.yaw) * c);
+    const direction = new Vec3(-Math.sin(yaw) * c, Math.sin(pitch), -Math.cos(yaw) * c);
     const hit = bot.world.raycast(eye, direction, 5,
       (block, ray?: { intersect(shapes: typeof block.shapes, at: Vec3): unknown }) =>
         sign(block.name) || (ray ? ray.intersect(block.shapes, block.position) != null : block.shapes.length > 0));
@@ -830,10 +830,18 @@ async function clearMealTarget(bot: Bot, checkActive?: () => void): Promise<void
     return typeof name === 'string' && (sign(name) || isGroundedFacilityBlock(name));
   };
   if (!blocked(body.pitch)) return;
-  const pitch = [0.18, 0.5, 0.95, -0.7].find(p => !blocked(p));
+  // A stack of chests may occupy every pitch along the current heading.
+  // Probe alternatives before looking, so this still uses at most one turn.
+  let yaw = body.yaw;
+  let pitch: number | undefined;
+  for (const delta of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+    yaw = body.yaw + delta;
+    pitch = [0.18, 0.5, 0.95, -0.7].find(p => !blocked(p, yaw));
+    if (pitch !== undefined) break;
+  }
   if (pitch === undefined) throw new SkillBlocked('准星对着交互方块，先看向空处或走开另一格再吃，未使用物品', [], 'local', 'target-not-ready');
   checkActive?.();
-  await bot.look(body.yaw, pitch, true);
+  await bot.look(yaw, pitch, true);
   await sleep(60);
   checkActive?.();
   if (body !== bot.entity || bot.currentWindow || blocked(body.pitch)) {
