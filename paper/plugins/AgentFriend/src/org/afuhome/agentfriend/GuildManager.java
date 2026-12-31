@@ -1023,14 +1023,20 @@ final class GuildManager implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTorchPlace(org.bukkit.event.block.BlockPlaceEvent event) {
+        if (!event.canBuild() || !isLanternPlacement(event.getBlockPlaced().getType())) return;
         Player player = event.getPlayer();
         Contract quest = active(player);
-        if (quest == null || quest.goal() != Goal.LANTERNS) return;
-        Material type = event.getBlockPlaced().getType();
-        if (type == Material.TORCH || type == Material.SOUL_TORCH || type == Material.REDSTONE_TORCH
-                || type == Material.LANTERN || type == Material.SOUL_LANTERN
-                || type == Material.SEA_LANTERN || type == Material.GLOWSTONE
-                || type == Material.SHROOMLIGHT || type == Material.JACK_O_LANTERN) advance(player, quest);
+        if (quest != null && quest.goal() == Goal.LANTERNS) advance(player, quest);
+    }
+
+    // A single torch item becomes a different block when attached to a wall.
+    static boolean isLanternPlacement(Material type) {
+        return switch (type) {
+            case TORCH, WALL_TORCH, SOUL_TORCH, SOUL_WALL_TORCH,
+                    REDSTONE_TORCH, REDSTONE_WALL_TORCH, LANTERN, SOUL_LANTERN,
+                    SEA_LANTERN, GLOWSTONE, SHROOMLIGHT, JACK_O_LANTERN -> true;
+            default -> false;
+        };
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

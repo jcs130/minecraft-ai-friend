@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 /** Exercises the guidance against every goal and the actual operator task files. */
@@ -17,6 +18,15 @@ public final class TaskProgressGuidanceTest {
         return new GuildManager.Contract("test", "测试阶段", "冻结原条件", null, goal, 5, 3, 0, 1, 1, null, 1, "WHEAT");
     }
     public static void main(String[] args) throws Exception {
+        var lights = Set.of(Material.TORCH, Material.WALL_TORCH, Material.SOUL_TORCH,
+                Material.SOUL_WALL_TORCH, Material.REDSTONE_TORCH, Material.REDSTONE_WALL_TORCH,
+                Material.LANTERN, Material.SOUL_LANTERN, Material.SEA_LANTERN, Material.GLOWSTONE,
+                Material.SHROOMLIGHT, Material.JACK_O_LANTERN);
+        for (Material block : Material.values()) {
+            check("lantern placement " + block.name(), GuildManager.isLanternPlacement(block) == lights.contains(block));
+        }
+        var lighting = TaskProgressGuidance.guide(contract(GuildManager.Goal.LANTERNS), 3, null, "", new JsonObject());
+        check("lantern guidance mentions both surfaces", lighting.get("nextAction").getAsString().contains("地面或墙面"));
         for (var goal : GuildManager.Goal.values()) {
             var q=contract(goal);var g=TaskProgressGuidance.guide(q,2,null,"",new JsonObject());
             check(goal+" retains count",g.get("current").getAsInt()==2&&g.get("remaining").getAsInt()==3);

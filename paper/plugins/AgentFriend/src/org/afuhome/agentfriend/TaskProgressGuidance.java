@@ -146,7 +146,7 @@ final class TaskProgressGuidance {
             case REPLANT -> "在本单要求的位置实际补种；收获和补种分别计数，查询不会代种。";
             case FISH -> "用鱼竿实际钓起本单要求的渔获；取用已有鱼不算钓鱼。";
             case TRADE -> "与本单指定商人实际完成交易，任意村民不能代替；/mycli world shops 查看真实集市位置，核对商人和收购项。打开交易页或看报价不算成交。";
-            case LANTERNS -> "在获准位置实际放置本单指定火把或灯笼；受保护的入口、台阶和路灯要保留。";
+            case LANTERNS -> "在获准的地面或墙面放火把，也可以放灯笼。请保留受保护的入口、台阶和路灯。";
             case PHOTO -> TaskGuidance.photo();
             case PHOTO_HANG -> "先取回本人的成片，再按本单要求实际挂展；照片在奖励箱中或仅打开相册不等于挂展。";
             case SITE_CLEAR -> "进入本单指定野外地下城并按参战规则清场；试炼场楼层战报不能代替该场地记录。";
