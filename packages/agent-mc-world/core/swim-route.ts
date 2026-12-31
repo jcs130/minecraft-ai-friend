@@ -131,6 +131,15 @@ function waterGeometry(bot: Bot) {
       }
       return true;
     },
+    // Flowing water can be a block below its source. Only bridge this
+    // height transition when the entire rise is open on both sides.
+    surfaceRise(from: Cell, to: Cell, start?: Point): boolean {
+      const [x,y,z] = from;
+      return y + 1 === to[1] && cell(x,y+2,z)?.open === true
+        && cell(to[0],y,to[2])?.wet === true
+        && this.lateral(from,to,start)
+        && this.lateral([x,y+1,z],to,start && {...start,y:y+1});
+    },
     point(at: Cell): { breathe: boolean; wet: boolean } | null {
       const [x,y,z] = at, feet=cell(x,y,z), head=cell(x,y+1,z);
       if (!feet?.open || !head?.open) return null;
@@ -157,7 +166,7 @@ function pop(heap: Node[]): Node {
 }
 
 export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: () => boolean = () => false,
-  options: { seekBank?: boolean; excludedEdges?: ReadonlySet<string> } = {}): Promise<SwimPlan> {
+  options: { seekBank?: boolean; forwardBank?: boolean; excludedEdges?: ReadonlySet<string> } = {}): Promise<SwimPlan> {
   const started=Date.now(), p=bot.entity?.position;
   if(!p || !finite(p))throw new SkillBlocked('还没进入世界，不能规划水路');
   const from={x:p.x,y:p.y,z:p.z}, movement=movementReadout(bot),breathingMs=remainingWaterBreathingMs(bot);
@@ -169,7 +178,11 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
   if(movement.bodyWet===null || movement.headWet===null)return finish('water_state_unknown');
   const waterline = movement.bodyWet ? null : swimWaterlineCell(bot);
   if(movement.vehicleAttached || (!movement.bodyWet && !waterline))return finish(movement.vehicleAttached?'vehicle_attached':'not_in_water');
-  const seekBank=options.seekBank===true, range=seekBank?12:SWIM_RANGE;
+  const seekBank=options.seekBank===true, forward=seekBank && options.forwardBank===true;
+  const range=forward ? 5 : seekBank ? 12 : SWIM_RANGE;
+  // This is an internal, surface-only exit for a stalled walk. It must
+  // not turn a rescue/dive/regular bank search into a journey constraint.
+  if (forward && movement.headWet!==false) return finish('not_on_surface');
   const distance=p.distanceTo(target(at));
   if(!seekBank && distance>range){
     const measured=distance.toFixed(2)===range.toFixed(2) ? String(distance) : distance.toFixed(2);
@@ -208,8 +221,13 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
       if(Math.hypot(next[0]-start[0],next[1]-start[1],next[2]-start[2])>range)continue;
       if(options.excludedEdges?.has(edgeKey(node.at,next)))continue;
       const landing=seekBank&&(dx!==0||dz!==0)&&geometry.bank(node.at,next);
-      const terrain=landing?{breathe:true,wet:false}:dy===1&&(dx!==0||dz!==0)?null:geometry.point(next);
+      if(forward && landing && Math.hypot(at[0]-next[0],at[2]-next[2]) >
+        Math.hypot(at[0]-start[0],at[2]-start[2])-.25)continue;
+      const rise=dy===1&&(dx!==0||dz!==0);
+      if(!landing && rise && (!forward || !geometry.surfaceRise(node.at,next,node.parent?undefined:from)))continue;
+      const terrain=landing?{breathe:true,wet:false}:geometry.point(next);
       if(!terrain || (seekBank && !landing && !terrain.wet))continue;
+      if(forward && (!terrain.breathe || dy<0 || next[1]>start[1]+1))continue;
       // Ledges use the separate support/rise check and physical dry settlement.
       if(!landing&&(dx!==0||dz!==0)&&!geometry.lateral(node.at,next,node.parent?undefined:from))continue;
       const ms=dy?VERTICAL_MS:HORIZONTAL_MS, cost=node.cost+ms;
@@ -243,7 +261,7 @@ function swimBlockCode(reason: string | null): SkillBlocked['code'] {
   }
 }
 
-export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;maxDurationMs?:number;dryRun?:boolean;seekBank?:boolean}, ctx:BodyInputContext,
+export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;maxDurationMs?:number;dryRun?:boolean;seekBank?:boolean;forwardBank?:boolean}, ctx:BodyInputContext,
   initialPlan?: SwimPlan): Promise<string> {
   checkAbort(ctx);
   const reserve=call.reserveOxygen??6,started=Date.now(),deadline=started+(call.maxDurationMs??45000);
@@ -263,7 +281,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     results.set(bot,result);return result;
   };
   try {
-    plan=initialPlan??await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank});
+    plan=initialPlan??await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,forwardBank:call.forwardBank});
     checkAbort(ctx);
     if(call.dryRun)return JSON.stringify(plan);
     if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`, [], 'local', swimBlockCode(reason));}
@@ -379,7 +397,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
           excludedEdges.add(edgeKey(sampledCell,waypoint.at));
         if(replans>=MAX_REPLANS) {reason='no_progress';break;}
         owner.surface=undefined;
-        replans++;plan=await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,excludedEdges});checkAbort(ctx);
+        replans++;plan=await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,forwardBank:call.forwardBank,excludedEdges});checkAbort(ctx);
         if(!plan.complete) {reason=plan.reason;break;}
         index=0;stalled=0;bestDistance=Infinity;
       }

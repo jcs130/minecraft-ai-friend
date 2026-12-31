@@ -17,12 +17,20 @@ export function consumesOpenWindow(call: SkillCall | undefined): boolean {
     || call?.skill === 'menu_close';
 }
 
+// A plugin may use an ordinary chest wire type and an arbitrary title for
+// buttons. Bind only the window object we actually saw, never its reusable ID.
+const entityMenus = new WeakSet<object>();
+export function markEntityMenu(window: object): void { entityMenus.add(window); }
+export function isEntityMenu(window?: object | null): boolean {
+  return !!window && entityMenus.has(window);
+}
+
 /** A container needs both container slots and player slots; selection menus are excluded. */
 export function storageWindow(window: {
   inventoryStart: number; inventoryEnd: number; title?: unknown;
 } | null | undefined): boolean {
   return !!window && window.inventoryStart > 0 && window.inventoryEnd > window.inventoryStart
-    && selectionMenuTitle(window.title) === null;
+    && selectionMenuTitle(window.title, window) === null;
 }
 
 export function entityStorageKind(name?: string): 'chest' | 'hopper' | undefined {
@@ -52,8 +60,9 @@ export function viewOnlyWindow(title: unknown): boolean {
 export const VIEW_ONLY_NOTE = '窗口标明仅查看，展示物品不计可用库存，未取放。请换可存取的容器或其他来源。';
 
 /** Explicit menu titles identify button GUIs; a chest name alone does not decide writability. */
-export function selectionMenuTitle(title: unknown): string | null {
+export function selectionMenuTitle(title: unknown, window?: object): string | null {
   const text = minecraftTextComponent(title).trim();
+  if (isEntityMenu(window)) return text || '交互菜单';
   return /技能罗盘|(?:^|\s)(?:skill|spell|ability)\s*(?:menu|compass)(?:\s|$)|菜单|選單|menu/i.test(text)
     ? text : null;
 }

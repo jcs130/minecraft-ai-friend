@@ -62,8 +62,10 @@ import { DRINKABLES, maxDurabilityOf } from './item-facts.ts';
 import { itemMatchesPick } from './item-pick.ts';
 import { itemCustomName } from './item-display.ts';
 import { windowSnapshot } from './viewer-state.ts';
+import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
+import { watchMerchantQuotes } from './merchant-observation.ts';
 import { minecraftTextComponent } from './text-component.ts';
-import { consumesOpenWindow, consumesStorageWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { consumesOpenWindow, consumesStorageWindow, entityStorageKind, markEntityMenu, selectionMenuTitle, storageWindow } from './window-semantics.ts';
 import { openEntityStorageWindow } from './storage-window.ts';
 import { checkBoatBoardingSpace, clearHandForBlockInteraction, needsBareHandToInteract, safeEmptyHand, withPreparedInteractionHand } from './hand-interaction.ts';
 import { farmingClickCell, floodedCropSpace } from './farming-target.ts';
@@ -1274,12 +1276,16 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const beforeInv = invSnapshot(bot);
     const probe = useProbeOn(bot, held, call.target, entity);
     const beforeWindow = bot.currentWindow;
-    await useOn(entity, tameTarget ? () => {
-      if (!readTamedBy(bot, entity)) return true;
-      throw new SkillBlocked('右键前已读到驯服归属，未继续投喂');
-    } : undefined);
-    await sleep(USE_SETTLE_MS);
-    checkAbort(ctx);
+    const explicitPlayer = call.target === 'player' && entity.type === 'player' && call.entityId === entity.id;
+    const quotes = explicitPlayer ? watchMerchantQuotes(bot) : undefined;
+    try {
+      await useOn(entity, tameTarget ? () => {
+        if (!readTamedBy(bot, entity)) return true;
+        throw new SkillBlocked('右键前已读到驯服归属，未继续投喂');
+      } : undefined);
+      await sleep(USE_SETTLE_MS);
+      checkAbort(ctx);
+    } finally { quotes?.release(); }
     const customName = entityCustomName(bot, entity);
     const head = `${label}右键了${customName ? `「${customName}」（${zhEntity(call.target)}，entityId=${entity.id}）` : zhEntity(call.target)}`;
     // The generic chest wire type also carries NPC button menus. Only vanilla
@@ -1291,13 +1297,20 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       const knownStorage = (ename === 'chest_minecart' || ename === 'hopper_minecart' || isChestBoatEntityName(ename))
         && storageWindow(win);
       const title = minecraftTextComponent(win.title).slice(0, 160) || String(win.type);
+      if (explicitPlayer && !knownStorage && (call.times ?? 1) === 1 && !call.item && !probe && !tagName
+        && entity.isValid && bot.entities[entity.id] === entity && !consumesStorageWindow(ctx.batch?.steps[ctx.batch.index + 1])) {
+        markEntityMenu(win);
+        ctx.holdWindow?.(win);
+        const view = renderWindowReadout(readOpenWindow(bot), 1200);
+        return head+'。交互菜单已打开，未交易、未取得图标物品。mc_window 核对当前窗口，按权限操作，用完 menu_close。\n'+view;
+      }
       boxNote = knownStorage
         ? `。开出了它的箱子窗口,里面:${contentsText(containerStacks(win as never, bot.registry as never).items, true)};窗口已关,要取东西用 take`
         : `。打开了界面「${title}」；这是交互界面，槽位图标尚未确认是可取物品，不能据此记成实体背包或已获得装备；窗口已关，请查询服务端该界面的控制/装备入口`;
       bot.closeWindow(win);
     } else if (win && win !== beforeWindow && String(win.type) === 'minecraft:merchant') {
       const title = minecraftTextComponent(win.title).slice(0, 160) || '交易界面';
-      boxNote = `。打开了交易界面「${title}」；窗口已关，请通过服务端或对应交易入口核对报价后再交易。本次只查看，没有提交交易，勿把报价号当菜单槽位。`;
+      boxNote = `。打开了交易界面「${title}」${quotes?.preview(win) ?? ''}；窗口已关，请通过服务端或对应交易入口核对报价后再交易。本次只查看，没有提交交易，勿把报价号当菜单槽位。`;
       bot.closeWindow(win);
       ctx.recordObservation?.({kind:'merchant-window',entityId:entity.id,action:'inspect',tradeSubmitted:false});
       onInspection?.();
@@ -1643,7 +1656,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
   }
   if (bot.currentWindow && bot.currentWindow !== beforeWindow) {
     const opened = windowSnapshot(bot.currentWindow as unknown as Parameters<typeof windowSnapshot>[0]);
-    const menu = selectionMenuTitle(bot.currentWindow.title);
+    const menu = selectionMenuTitle(bot.currentWindow.title, bot.currentWindow);
     const occupied = opened?.slots.slice(0, opened.containerCount)
       .filter((item): item is NonNullable<typeof item> => item !== null) ?? [];
     const contents = occupied

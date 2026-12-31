@@ -37,6 +37,26 @@ function rig() {
 }
 
 describe('P2-A cross-turn blocked-target loop breaker & goal pivot', () => {
+  it('ignores both forms of interrupted navigation without clearing actual terrain failures', () => {
+    const { exec } = rig();
+    try {
+      const path = [{ skill: 'goto', at: [41, 62, 58] }] as const;
+      const ledger = exec as any;
+      const fail = () => ledger.recordSpatialOutcome(path, true, 'no passable exit');
+      const check = () => ledger.repeatedBlockedTargetNote(path, Date.now());
+      fail();
+      fail();
+      for (const change of ['navigation-location-changed', 'execution-context-changed']) {
+        ledger.recordSpatialOutcome(path, true, 'correction', change);
+        expect(check()).toBeNull();
+      }
+      fail();
+      expect(check()).toContain('连续受阻 3 次');
+      ledger.recordSpatialOutcome(path, false, '');
+      expect(check()).toBeNull();
+    } finally { exec.shutdown(); }
+  });
+
   it('measures a horizontal destination in XZ and keeps real Y=0 routes independent', () => {
     const { exec, bot } = rig();
     try {

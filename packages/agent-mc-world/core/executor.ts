@@ -217,7 +217,7 @@ import {
 } from './placement.ts';
 import { contentsText } from './receipt.ts';
 import { itemCustomName } from './item-display.ts';
-import { consumesOpenWindow, consumesStorageWindow, selectionMenuTitle, storageWindow, viewOnlyWindow, VIEW_ONLY_NOTE } from './window-semantics.ts';
+import { consumesOpenWindow, consumesStorageWindow, isEntityMenu, selectionMenuTitle, storageWindow, viewOnlyWindow, VIEW_ONLY_NOTE } from './window-semantics.ts';
 import {
   UNTIL_DIG_RADIUS, UNTIL_TRAVEL_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote,
 } from './until.ts';
@@ -234,6 +234,7 @@ import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
 import { observedBlock } from './perception-sight.ts';
 import { skillExcavate, skillTunnel } from './skills-dig.ts';
 import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
+import { floatingBoatUnderfoot } from './boat-entities.ts';
 import { reachCell, sneakDeparture, sneakEdgeHint, withMovementPosture } from './travel.ts';
 import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, containerStacks, findContainers, findStationCell,
@@ -845,6 +846,16 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         if (waterTarget && travelGoalReached(bot, goal)) return null;
         return { at: [at.x, at.y, at.z] as [number, number, number], seekBank: !waterTarget, submerged: movement.headWet === true };
       };
+      const planWaterLeg = async (water:NonNullable<ReturnType<typeof waterLegFor>>) => {
+        if (water.seekBank && !water.submerged && !ctx.escape?.active && !sneakDeparture(bot) && !floatingBoatUnderfoot(bot)) {
+          // A cheap breathable exit towards the destination wins over
+          // climbing the ledge we just left. Never forbid a rescue exit.
+          const forward = await planSwim(bot,water.at,undefined,ctx.aborted,{seekBank:true,forwardBank:true});
+          checkAbort(ctx);
+          if (forward.complete) return {plan:forward, forwardBank:true};
+        }
+        return {plan:await planSwim(bot,water.at,undefined,ctx.aborted,water), forwardBank:false};
+      };
       const dryBankFallback = (at: Cell, goal: InstanceType<typeof goals.Goal>, plan: Awaited<ReturnType<typeof planSwim>>) =>
         !(goal instanceof goals.GoalNearXZ) && !plan.complete
         && (plan.reason === 'oxygen_unknown' || plan.reason === 'low_oxygen' || plan.reason === 'no_route')
@@ -885,7 +896,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       if (call.dryRun) {
         const water = waterLegFor(target, finalGoal);
         if (water) {
-          const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
+          const {plan} = await planWaterLeg(water);
           checkAbort(ctx);
           if (water.submerged && dryBankFallback(target, finalGoal, plan)) {
             const probes = await probe(target, dryBankGoal(target), ['walk']);
@@ -925,6 +936,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let waterNote: string | null = null;
       let configuredLegs = 0;
       let dryBankPathAttempted = false;
+      let triedSurfaceExit = false;
       let sceneProbes: RouteProbe[] | null = null;
       let detourBudget = 3;
       let recoveredLoop = false;
@@ -935,12 +947,18 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const blocked = ctx.blockOpenWaterTravel?.(at);
           if (blocked) throw new SkillBlocked(blocked, [], 'local', 'water-open-sea-no-boat');
         }
+        let justLeftWaterAt: SkillContext['justLeftWaterAt'];
         const water = waterLegFor(at, goal);
         if (water) {
           // This substep never excavates or places. An actual bank landing
           // is a checkpoint; the requested destination remains the goal.
-          const plan = await planSwim(bot, water.at, undefined, ctx.aborted, water);
+          const priorWorld=readWorldIdentity(bot);
+          const {plan,forwardBank} = await planWaterLeg(water);
           checkAbort(ctx);
+          const afterPlan=readWorldIdentity(bot);
+          if (priorWorld.key!==afterPlan.key || priorWorld.revision!==afterPlan.revision) {
+            throw new SkillBlocked('出水试算时所在世界改变，按当前位置重算', [], 'server', 'navigation-location-changed');
+          }
           if (water.submerged && dryBankFallback(at, goal, plan)) {
             // Native pathfinder may resolve a proximity goal while still in
             // water. Target the confirmed dry cell and check live footing.
@@ -961,7 +979,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           if (plan.complete || water.submerged) {
             const swimWorld = readWorldIdentity(bot);
             try {
-              await skillSwim(bot, { ...water, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
+              await skillSwim(bot, { ...water, forwardBank, maxDurationMs: water.seekBank ? 18_000 : 45_000 }, ctx, plan);
             } catch (error) {
               if (!water.seekBank || !(error instanceof SkillBlocked)
                 || (error.code !== 'control-left-water' && error.code !== 'swim-left-water')) throw error;
@@ -976,6 +994,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
                 msg: '已核实提前登岸，保留原目的地继续走陆路', data: { from: feetOf(bot), target: at } });
             }
             const actual = feetOf(bot);
+            if (water.seekBank) justLeftWaterAt = plan.from;
             waterNote = water.seekBank ? `先从水里游到 ${cellText(actual)} 并站稳` : `水路推进至 ${cellText(actual)}`;
             if (travelGoalReached(bot, goal)) return;
             if (!water.seekBank) throw new SkillBlocked(`已游至 ${cellText(actual)}，尚未满足原目标的落脚条件`);
@@ -1094,11 +1113,52 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               '当前起点已两次有路线但未发出移动键，已停止这段重复规划。保留目标，改从可见开口或安全侧路接近。',[], 'local','control-no-progress');
             const tentative = walk && at!==target && !recoveredLoop && !diverted && detourBudget>0 &&
               (walkProbes?.[0]?.status==='partial' || walkProbes?.[0]?.status==='timeout');
-            await gotoGoal(bot, goal, ctx,undefined,tentative?'unconfirmed-waypoint':true);
+            const travelContext = justLeftWaterAt ? { ...ctx, justLeftWaterAt } : ctx;
+            await gotoGoal(bot, goal, travelContext,undefined,tentative?'unconfirmed-waypoint':true);
             return;
           } catch (error) {
             if (error instanceof TravelLoopBlocked || diverted) throw error;
             if (error instanceof SkillBlocked && error.code === 'control-no-progress' && !flightState(bot).flying) {
+              if (bodyInWater(bot) && !ctx.escape?.active && bot.physicsEnabled === true && !sneakDeparture(bot)
+                && !movementReadout(bot).vehicleAttached && !floatingBoatUnderfoot(bot)
+                && (goal instanceof goals.GoalNearXZ || !WATER_BLOCKS.has(blockAtCell(bot,at)?.name ?? ''))) {
+                if (triedSurfaceExit || movementReadout(bot).headWet !== false) throw error;
+                triedSurfaceExit = true;
+                const direction = [at.x,at.y,at.z] as [number,number,number];
+                const route = {at:direction,seekBank:true,forwardBank:true,maxDurationMs:5_000};
+                const initial = readWorldIdentity(bot);
+                const checkWaterScope = () => {
+                  checkAbort(ctx);
+                  const world = readWorldIdentity(bot);
+                  if (initial.key !== world.key || initial.revision !== world.revision) {
+                    throw new SkillBlocked('出水时所在世界改变，须按新位置重新选择路线', [], 'server', 'navigation-location-changed');
+                  }
+                };
+                const plan = await planSwim(bot,direction,undefined,ctx.aborted,route);
+                checkWaterScope();
+                if (!plan.complete) throw error;
+                const p = bot.entity.position;
+                if (Math.hypot(p.x-plan.from.x,p.y-plan.from.y,p.z-plan.from.z) > .75) {
+                  throw new SkillBlocked('出水计划的起点已变化，按实际位置重算', [], 'server', 'navigation-location-changed');
+                }
+                try {
+                  await skillSwim(bot,route,ctx,plan);
+                } catch (exit) {
+                  if (!(exit instanceof SkillBlocked) || !['control-left-water','swim-left-water'].includes(exit.code ?? '')
+                    || !await stableDryFooting(bot,ctx)) throw exit;
+                }
+                checkWaterScope();
+                const actual = feetOf(bot);
+                justLeftWaterAt = plan.from;
+                waterNote = `在 ${cellText(actual)} 出水站稳，继续原路线`;
+                ctx.diag?.write({lane:'path',event:'goto-forward-bank',taskId:ctx.taskId,
+                  msg:waterNote,data:{from:plan.from,bank:actual,target:at}});
+                if (travelGoalReached(bot,goal)) return;
+                configuredProbes = undefined;
+                walkProbes = await probe(at,goal,['walk']);
+                sceneProbes = walkProbes;
+                continue;
+              }
               const fails = recordLocalStall(bot, at);
               if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw error;
               if (!stagingTried && fails === 1) {
@@ -1191,6 +1251,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       } catch (err) {
         if (err instanceof SkillBlocked && (err.code === 'navigation-location-changed'
           || err.code === 'shore-boat-prep-required' || err.code === 'water-open-sea-no-boat')) throw err;
+        if (sceneTarget !== target) {
+          ctx.recordObservation?.({kind:'navigation-leg', destinationChecked:false,
+            waypoint:[sceneTarget.x, sceneTarget.y, sceneTarget.z]});
+        }
         // 长途失败只试算当前短段，避免再次用远处终点耗尽寻路预算。
         throw withRouteScene(
           bot, { ...ctx, probeRoutes: () => sceneProbes }, err, sceneTarget,
@@ -1585,7 +1649,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let windowNote = '';
       if (needsWindow) {
         const win = bot.currentWindow !== beforeWindow ? bot.currentWindow : null;
-        const menu = win && selectionMenuTitle(win.title);
+        const menu = win && selectionMenuTitle(win.title, win);
         if (win && viewOnlyWindow(win.title)) windowNote = '。' + VIEW_ONLY_NOTE;
         else if (menu) windowNote = `；服务端打开的是${menu}选择菜单，不能当储物箱`;
         else if (win) {
@@ -1650,6 +1714,12 @@ interface AbortFlag {
 }
 
 /** 已落地步骤的终态；供未运行 finish 的取消路径通过 reportCancelled 回报各步结果。 */
+/** The old plan ended because its inputs changed. Preserve the blocked
+ * receipt, but do not learn that either the old or the new terrain is bad. */
+function planInvalidated(code?: SkillBlocked['code']): boolean {
+  return code === 'navigation-location-changed' || code === 'execution-context-changed';
+}
+
 interface StepLanding {
   rideEvidence?: RideEvidence;
   siteCheck?:RecoveryInput['site'];
@@ -3141,7 +3211,7 @@ export class Executor {
       ? null : this.navigationBurstNote(task.steps, at);
     const botForInspection = this.opts.getBot();
     const inspectionHold = botForInspection
-      ? this.inspections.block(task.steps, normalizeDimension(dimensionOf(botForInspection)), at) : null;
+      ? this.inspections.block(task.steps, worldDimensionOf(botForInspection), at) : null;
     const farmingHold = this.localFarmFailureNote(task.steps, at);
     // 对当前已加载且不会被前置步骤改变的土格，试算已有确定的否定结论。
     // 直接拒收，避免把一次已知必败的锄地+种地拆成两条零秒失败，再驱动快速重试。
@@ -3377,6 +3447,21 @@ export class Executor {
         || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
         return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
       }
+      // Repeating the tail of the sole running task would schedule it twice.
+      // A nonempty replacement queue is a real plan change (e.g. replan
+      // after a tunnel opens). Preserve existing replace/cancel semantics.
+      if (mode === 'replace' && active && !this.queue.length && !this.frozen && !this.checkpointDrain
+        && !active.program && !active.scout
+        && !active.flag.aborted && !active.checkpointRequest && !active.resumeFrom
+        && !steps.some(s => s.skill === 'control')) {
+        const tail = actionCoreSteps(active.steps);
+        const count = actionCoreSteps(steps).length;
+        const offset = tail.length - count;
+        if (offset > active.stepIndex && count > 0 &&
+            actionSemanticKey(tail.slice(offset)) === semKey) {
+          return keep(active.id, `第 ${offset+1} 步起的相同行动已在任务#${active.id} 中，尚未执行。原任务保留，未追加副本`, true);
+        }
+      }
       if (mode !== 'now') {
         const waiting = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
           .find(t => t && !t.program && ((groundKey && t.groundWalkKey === groundKey)
@@ -3447,7 +3532,7 @@ export class Executor {
       if (now - entry.times.at(-1)! > NAVIGATION_BURST_WINDOW_MS) this.navigationBursts.delete(key);
     }
     const key = navigationIntentKey(steps);
-    const dimension = dimensionOf(bot);
+    const dimension = worldDimensionOf(bot);
     let entry = this.navigationBursts.get(key);
     if (!entry || entry.dimension !== dimension
       || Math.hypot(pos.x - entry.from.x, pos.y - entry.from.y, pos.z - entry.from.z) >= NAVIGATION_BURST_RESET_DISTANCE) {
@@ -3486,7 +3571,7 @@ export class Executor {
     if (!from) return null;
     const recent = this.directionalSweeps.recent(now, DIRECTIONAL_SWEEP_HOLD_MS);
     const nearby = recent.filter((entry) =>
-      entry.dimension === dimensionOf(bot)
+      entry.dimension === worldDimensionOf(bot)
       && entry.target === find.target.trim().toLowerCase()
       && Math.hypot(from.x - entry.from.x, from.z - entry.from.z) <= DIRECTIONAL_SWEEP_EVIDENCE_RADIUS);
     if (nearby.length === 0) return null;
@@ -3519,7 +3604,7 @@ export class Executor {
       if (step?.skill !== 'find' || !step.direction || !from || landed.outcome !== 'ok'
         || !landed.line.includes('走满了') || !landed.line.includes('一路没看见')) continue;
       this.directionalSweeps.record({
-        at: now, dimension: dimensionOf(bot), target: step.target.trim().toLowerCase(),
+        at: now, dimension: worldDimensionOf(bot), target: step.target.trim().toLowerCase(),
         direction: step.direction, from, distance: step.distance,
       }, now, DIRECTIONAL_SWEEP_HOLD_MS);
     }
@@ -3530,7 +3615,7 @@ export class Executor {
     const bot = this.opts.getBot();
     const pos = bot?.entity?.position;
     if (!find || !bot || !pos) return null;
-    const key = this.emptyFindKey(find.target, dimensionOf(bot));
+    const key = this.emptyFindKey(find.target, worldDimensionOf(bot));
     const entry = this.emptyFinds.get(key);
     if (!entry || entry.until <= now) return null;
     const outside = (point: { x: number; y: number; z: number }): boolean =>
@@ -3551,7 +3636,7 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot?.entity?.position) return;
     const now = Date.now();
-    const dimension = dimensionOf(bot);
+    const dimension = worldDimensionOf(bot);
     for (const landed of task.stepLog) {
       const stepIndex = landed.step - 1;
       const step = task.steps[stepIndex];
@@ -4209,14 +4294,14 @@ export class Executor {
     const i = steps.findIndex((step) => step.skill === 'find' && step.direction !== undefined);
     if (i < 0) return null;
     const find = steps[i] as Extract<SkillCall, { skill: 'find' }>;
-    const prior = this.unmovedFindHits.get(this.unmovedFindKey(find, dimensionOf(bot)));
+    const prior = this.unmovedFindHits.get(this.unmovedFindKey(find, worldDimensionOf(bot)));
     if (!prior || Math.hypot(pos.x - prior.from.x, pos.z - prior.from.z) > 4
       || Math.abs(pos.y - prior.from.y) > 3) return null;
     // 前序移动可能改变观察现场；只有已满足实际到达条件的 goto 才能当成原地重找。
     if (steps.slice(0, i).some((step) => {
       if (step.skill === 'server_travel') return true;
       if (step.skill !== 'goto' || step.dryRun
-        || (step.dimension && normalizeDimension(dimensionOf(bot)) !== normalizeDimension(step.dimension))) return false;
+        || (step.dimension && worldDimensionOf(bot) !== normalizeDimension(step.dimension))) return false;
       const resolved = resolveAnchors([step.at], { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) });
       return Array.isArray(resolved) && !travelGoalReached(bot, gotoArrivalGoal(step, resolved[0]));
     })) return null;
@@ -4231,8 +4316,8 @@ export class Executor {
       const step = task.steps[landed.step - 1];
       if (step?.skill !== 'find' || !step.direction || landed.outcome !== 'ok'
         || !landed.line.includes('行军尚未发生')) continue;
-      this.unmovedFindHits.set(this.unmovedFindKey(step, dimensionOf(bot)), {
-        at: Date.now(), dimension: dimensionOf(bot),
+      this.unmovedFindHits.set(this.unmovedFindKey(step, worldDimensionOf(bot)), {
+        at: Date.now(), dimension: worldDimensionOf(bot),
         from: { x: pos.x, y: pos.y, z: pos.z },
       });
     }
@@ -4257,7 +4342,7 @@ export class Executor {
   }
 
   private immatureFindKey(bot: Bot, step: Extract<SkillCall, { skill: 'find' }>): string {
-    return `${dimensionOf(bot)}/${step.target}/${Math.min(step.distance ?? FIND_STATIC_MAX, FIND_STATIC_MAX)}`;
+    return `${worldDimensionOf(bot)}/${step.target}/${Math.min(step.distance ?? FIND_STATIC_MAX, FIND_STATIC_MAX)}`;
   }
 
   private immatureFindNote(steps: readonly SkillCall[], now: number): string | null {
@@ -4501,7 +4586,7 @@ export class Executor {
     const here = bot?.entity?.position;
     // 取当前打开的服务端容器取不到东西，换站位不会让同一窗口凭空添货。
     const windowTake = Boolean(namedTake) || steps.some((step) => step.skill === 'take' && step.from === 'open');
-    if (!windowTake && entry.from && here && (entry.from.dimension !== dimensionOf(bot!)
+    if (!windowTake && entry.from && here && (entry.from.dimension !== worldDimensionOf(bot!)
       || Math.hypot(here.x - entry.from.x, here.y - entry.from.y, here.z - entry.from.z) >= EXACT_FAILURE_RETRY_DISTANCE)) {
       this.exactFailures.delete(key);
       return null;
@@ -4521,7 +4606,7 @@ export class Executor {
     if (!bot?.entity) return null;
     for (const call of steps) {
       if (call.skill !== 'collect') continue;
-      const key = `${dimensionOf(bot)}/${call.block}`;
+      const key = `${worldDimensionOf(bot)}/${call.block}`;
       const miss = this.unseenCollects.get(key);
       if (!miss || miss.count < 2 || now - miss.at >= 90_000) continue;
       const here = feetOf(bot);
@@ -4541,7 +4626,7 @@ export class Executor {
   }
 
   private noteUnseenCollect(block: string, bot: Bot): void {
-    const key = `${dimensionOf(bot)}/${block}`;
+    const key = `${worldDimensionOf(bot)}/${block}`;
     const now = Date.now();
     const from = feetOf(bot);
     const previous = this.unseenCollects.get(key);
@@ -4551,7 +4636,7 @@ export class Executor {
   }
 
   private clearUnseenCollect(block: string, bot: Bot): void {
-    this.unseenCollects.delete(`${dimensionOf(bot)}/${block}`);
+    this.unseenCollects.delete(`${worldDimensionOf(bot)}/${block}`);
   }
 
   private immatureCollectNote(steps: readonly SkillCall[], now: number): string | null {
@@ -4565,7 +4650,7 @@ export class Executor {
     }
     for (const step of steps) {
       if (step.skill !== 'collect' || (!step.mature && CROP_MAX_AGE[step.block] === undefined)) continue;
-      const key = `${dimensionOf(bot)}/${step.block}`;
+      const key = `${worldDimensionOf(bot)}/${step.block}`;
       const destination = lastAbsoluteGoto(steps) ?? bot.entity.position;
       const prior = this.immatureCollects.get(key)?.find((entry) =>
         Math.hypot(destination.x - entry.from.x, destination.z - entry.from.z) <= 32);
@@ -4593,7 +4678,7 @@ export class Executor {
   }
 
   private noteImmatureCollect(block: string, bot: Bot): void {
-    const key = `${dimensionOf(bot)}/${block}`;
+    const key = `${worldDimensionOf(bot)}/${block}`;
     const from = feetOf(bot);
     const entries = (this.immatureCollects.get(key) ?? []).filter((entry) =>
       Math.hypot(from.x - entry.from.x, from.z - entry.from.z) > 32);
@@ -4801,7 +4886,7 @@ export class Executor {
     const step = steps[index];
     if (!bot || !pos || step.skill !== 'use' || !step.at || !step.item) return null;
     this.localFarmFailures = this.localFarmFailures.filter((entry) => now - entry.at < LOCAL_FARM_FAILURE_WINDOW_MS);
-    const nearby = this.localFarmFailures.filter((entry) => entry.from.dimension === dimensionOf(bot)
+    const nearby = this.localFarmFailures.filter((entry) => entry.from.dimension === worldDimensionOf(bot)
       && Math.hypot(pos.x - entry.from.x, pos.y - entry.from.y, pos.z - entry.from.z) < LOCAL_FARM_FAILURE_DISTANCE);
     if (nearby.length < 3) return null;
     // 新目标在已加载区块里确实具备种植条件，就让执行层现场核验；不靠倒计时妨碍纠错。
@@ -4829,11 +4914,11 @@ export class Executor {
       if (step?.skill !== 'use' || !step.at || !step.item
         || (!isHoeUseItem(step.item) && !SEED_CROP[step.item] && step.item !== 'nether_wart')) continue;
       if (landing.outcome === 'ok') {
-        this.localFarmFailures = this.localFarmFailures.filter((entry) => entry.from.dimension !== dimensionOf(bot)
+        this.localFarmFailures = this.localFarmFailures.filter((entry) => entry.from.dimension !== worldDimensionOf(bot)
           || Math.hypot(pos.x - entry.from.x, pos.y - entry.from.y, pos.z - entry.from.z) >= LOCAL_FARM_FAILURE_DISTANCE);
       } else if (landing.outcome === 'fail') {
         this.localFarmFailures.push({ at: now, why: maskCoords(landing.why ?? '没说清为什么').slice(0, 180),
-          from: { x: pos.x, y: pos.y, z: pos.z, dimension: dimensionOf(bot) } });
+          from: { x: pos.x, y: pos.y, z: pos.z, dimension: worldDimensionOf(bot) } });
       }
     }
   }
@@ -4845,11 +4930,11 @@ export class Executor {
     const target = firstAbsoluteGoto(steps) ?? (bot ? firstRouteAfterOpenDoors(steps, bot) : null);
     const pos = bot?.entity?.position;
     if (!target || !bot || !pos) return null;
-    const dim = dimensionOf(bot);
+    const dim = worldDimensionOf(bot);
     const storageRoute = recentStorageRouteFailure(bot, target);
     if (storageRoute) return `这处容器刚才寻路失败，这是旧路线回执，本次仍须重新核验。上次卡在:${storageRoute}`;
     this.spatialFailures = this.spatialFailures.filter((entry) => now - entry.at < EXACT_FAILURE_WINDOW_MS);
-    const occupied = this.spatialFailures.find((entry) => entry.dimension === dim
+    const occupied = this.spatialFailures.find((entry) => normalizeDimension(entry.dimension) === dim
       && entry.why.includes('目标那一格站不进人')
       && entry.target.x === target.x && entry.target.y === target.y && entry.target.z === target.z);
     if (occupied) {
@@ -4862,7 +4947,7 @@ export class Executor {
     // A different horizontal departure needs a fresh route assessment.
     const samePinnedDeparture = (entry: (typeof this.spatialFailures)[number]): boolean =>
       Math.hypot(pos.x - entry.from.x, pos.z - entry.from.z) < EXACT_FAILURE_RETRY_DISTANCE;
-    const targetFailures = this.spatialFailures.filter((entry) => entry.dimension === dim
+    const targetFailures = this.spatialFailures.filter((entry) => normalizeDimension(entry.dimension) === dim
       && /走不过去|找不到可行路线|钉在原地|没有接近目标/.test(entry.why)
       && (!entry.why.includes('钉在原地') || samePinnedDeparture(entry))
       && Math.hypot(target.x - entry.target.x, target.y - entry.target.y, target.z - entry.target.z) <= PROVEN_TARGET_DISTANCE);
@@ -4873,7 +4958,7 @@ export class Executor {
         : '本次路线仍按实际现场核验。';
       return `目标格 (${target.x},${target.y},${target.z}) 已连续走不通 ${targetAttempts} 次；${exhausted}上次卡在:${targetFailures.at(-1)!.why}${this.nearbyRouteHint(bot, target)}`;
     }
-    const pinned = this.spatialFailures.find((entry) => entry.dimension === dim
+    const pinned = this.spatialFailures.find((entry) => normalizeDimension(entry.dimension) === dim
       && entry.why.includes('钉在原地')
       && samePinnedDeparture(entry)
       && entry.target.x === target.x && entry.target.y === target.y && entry.target.z === target.z
@@ -4881,7 +4966,7 @@ export class Executor {
       && Math.hypot(pos.x - target.x, pos.y - target.y, pos.z - target.z)
         >= Math.hypot(entry.from.x - target.x, entry.from.y - target.y, entry.from.z - target.z) - 1);
     if (pinned) return `刚才走向同一目标时人被钉在原地，此后也没有接近目标；这是旧位置与执行记录，新的路线仍可尝试。上次卡在:${pinned.why}`;
-    const stalled = this.spatialFailures.find((entry) => entry.count >= 2 && entry.dimension === dim
+    const stalled = this.spatialFailures.find((entry) => entry.count >= 2 && normalizeDimension(entry.dimension) === dim
       && Math.hypot(target.x - entry.target.x, target.y - entry.target.y, target.z - entry.target.z) <= NEARBY_GOAL_DISTANCE
       && Math.hypot(pos.x - entry.from.x, pos.y - entry.from.y, pos.z - entry.from.z) < EXACT_FAILURE_RETRY_DISTANCE);
     if (!stalled) return null;
@@ -5107,7 +5192,7 @@ export class Executor {
     this.pruneTargetClusterFailures(now);
     // The parser stores [x,z] as [x,0,z] + groundY. That zero is not a requested height.
     const groundY = first.skill === 'goto' && !!first.groundY;
-    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target, groundY ? false : undefined, groundY);
+    const entry = this.findTargetClusterEntry(worldDimensionOf(bot), skill, target, groundY ? false : undefined, groundY);
     const closeRange = Math.hypot(target.x - pos.x, groundY ? 0 : target.y - pos.y, target.z - pos.z) < 10;
     const limit = closeRange ? TARGET_CLUSTER_REFUSE_COUNT + 2 : TARGET_CLUSTER_REFUSE_COUNT;
     if (!entry || entry.count < limit) return null;
@@ -5117,12 +5202,13 @@ export class Executor {
   }
 
   private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string, code?: StepLanding['code']): void {
+    if (planInvalidated(code)) return;
     const target = lastAbsoluteGoto(steps);
     const bot = this.opts.getBot();
     const pos = bot?.entity?.position;
     if (!target || !bot || !pos) return;
     const now = Date.now();
-    const dim = dimensionOf(bot);
+    const dim = worldDimensionOf(bot);
     const step = [...steps].reverse().find(s => s.skill === 'goto' && !s.dryRun);
     // Crouch-specific start failures already have a local retry budget. They
     // give no evidence that a nearby destination is unreachable on foot.
@@ -5135,7 +5221,7 @@ export class Executor {
       && /精确落脚格(?:的身体空间被|被占用)/u.test(why)) return;
     this.recordTargetClusterOutcome('goto', target, dim, failed, why, now, step?.skill === 'goto' && !!step.groundY);
     const occupied = why.includes('目标那一格站不进人');
-    const near = (entry: (typeof this.spatialFailures)[number]): boolean => entry.dimension === dim
+    const near = (entry: (typeof this.spatialFailures)[number]): boolean => normalizeDimension(entry.dimension) === dim
       && (occupied || entry.why.includes('目标那一格站不进人')
         ? entry.target.x === target.x && entry.target.y === target.y && entry.target.z === target.z
         : Math.hypot(target.x - entry.target.x, target.y - entry.target.y, target.z - entry.target.z) <= NEARBY_GOAL_DISTANCE
@@ -5146,7 +5232,7 @@ export class Executor {
       // Keep the short-lived request keyed by its starting cell so another
       // identical goto from that cell is refused; real movement naturally
       // changes the next request's key.
-      this.spatialFailures = this.spatialFailures.filter((entry) => entry.dimension !== dim
+      this.spatialFailures = this.spatialFailures.filter((entry) => normalizeDimension(entry.dimension) !== dim
         || Math.hypot(target.x - entry.target.x, target.y - entry.target.y, target.z - entry.target.z) > PROVEN_TARGET_DISTANCE);
       return;
     }
@@ -5163,7 +5249,7 @@ export class Executor {
   }
 
   private clearSpatialFailuresForChangedBlock(cell: Cell, dimension: string): void {
-    this.spatialFailures = this.spatialFailures.filter((entry) => entry.dimension !== dimension
+    this.spatialFailures = this.spatialFailures.filter((entry) => normalizeDimension(entry.dimension) !== dimension
       || (Math.hypot(cell.x - entry.from.x, cell.y - entry.from.y, cell.z - entry.from.z) > 5
         && Math.hypot(cell.x - entry.target.x, cell.y - entry.target.y, cell.z - entry.target.z) > PROVEN_TARGET_DISTANCE));
     for (const [key, entry] of this.exactFailures) {
@@ -5220,7 +5306,7 @@ export class Executor {
     const inventoryStamp = steps.some((step) => step.skill === 'craft')
       ? this.retryInventoryStamp(bot) : null;
     const at = bot?.entity?.position;
-    const from = at && bot ? { x: at.x, y: at.y, z: at.z, dimension: dimensionOf(bot) } : null;
+    const from = at && bot ? { x: at.x, y: at.y, z: at.z, dimension: worldDimensionOf(bot) } : null;
     const windowTake = Boolean(namedKey) || steps.some((step) => step.skill === 'take' && step.from === 'open');
     const samePlace = windowTake || !prior?.from || !from || (prior.from.dimension === from.dimension
       && Math.hypot(from.x - prior.from.x, from.y - prior.from.y, from.z - prior.from.z) < EXACT_FAILURE_RETRY_DISTANCE);
@@ -5304,7 +5390,7 @@ export class Executor {
         return near ? `${head},走满时${near}(${spawnNote})` : `${head},${spawnNote}`;
       }
       if (anchor.dimension
-        && normalizeDimension(anchor.dimension) !== normalizeDimension(dimensionOf(bot!))) {
+        && normalizeDimension(anchor.dimension) !== worldDimensionOf(bot)) {
         return `${head},重生点在${zhDimension(anchor.dimension)},不和当前维度计算直线距离${near ? `;走满时${near}` : ''}`;
       }
       const away = Math.round(Math.hypot(end.x - anchor.x, end.z - anchor.z));
@@ -5398,7 +5484,7 @@ export class Executor {
     const position = bot?.entity?.position;
     if (!bot || !position || ![position.x, position.y, position.z].every(Number.isFinite)) return null;
     const from = { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) };
-    return JSON.stringify([normalizeDimension(dimensionOf(bot)), from, exactTaskKey(steps)]);
+    return JSON.stringify([worldDimensionOf(bot), from, exactTaskKey(steps)]);
   }
 
   private priorNote(task: QueuedTask, now: number, round: RoundaboutSnapshot | null): string | null {
@@ -5451,7 +5537,7 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot?.entity) return null;
     if (anchor.dimension
-      && normalizeDimension(anchor.dimension) !== normalizeDimension(dimensionOf(bot))) return null;
+      && normalizeDimension(anchor.dimension) !== worldDimensionOf(bot)) return null;
     const guard = spawnGuardCells(bot, anchor);
     const at = cellText(guard[0]);
     for (let i = 0; i < steps.length; i++) {
@@ -6906,7 +6992,7 @@ export class Executor {
       // Spatial reads already have typed coverage; never copy their bulk payload.
       const detail = outcome === 'partial' && steps[i].skill === 'craft' && decision?.unit === 'items' && result
         ? result : why ?? inspectionDetail(steps[i].skill, outcome, observation, result)
-          ?? (observation && observation.kind !== 'build' ? undefined : result);
+          ?? (observation && observation.kind !== 'build' && observation.kind !== 'merchant-trade' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
         reason: typeof observation.partial_reason === 'string' ? observation.partial_reason : null,
@@ -7604,7 +7690,7 @@ export class Executor {
               ? { name: afterBlock.name, stateId: afterBlock.stateId, open: blockProp(afterBlock, 'open') }
               : null;
             if (useChangeMayClearRouteFailure(useBlockBefore, after)) {
-              this.clearSpatialFailuresForChangedBlock(useCell, dimensionOf(bot));
+              this.clearSpatialFailuresForChangedBlock(useCell, worldDimensionOf(bot));
             }
           }
           if (gap) partialSteps.push(line);
@@ -7726,7 +7812,8 @@ export class Executor {
           ctx.progress = undefined;
           const outcome = outcomes[i];
           const keepInteractiveMenu = (outcome === 'ok' || outcome === 'noop') && !ctx.aborted()
-            && steps[i + 1] === undefined && (call.skill === 'menu_click' || call.skill === 'swap_hands');
+            && steps[i + 1] === undefined && (call.skill === 'menu_click' || call.skill === 'swap_hands'
+              || (call.skill === 'use' && isEntityMenu(bot.currentWindow) && bot.currentWindow !== windowBaseline));
           if (keepInteractiveMenu) windows.releaseForInteractiveGrace();
           else if (outcome === 'fail' || outcome === 'noop' || ctx.aborted()
             || !consumesOpenWindow(steps[i + 1])) closeHeldWindow();
@@ -7759,13 +7846,24 @@ export class Executor {
     if (blockedSteps.length === 0 && partialSteps.length === 0) this.noEffectPlans.record({
       key: this.noEffectKey(steps), taskId: task.id, context: this.noEffectContext(steps), progress: measured,
     });
-    this.notePriorOutcome(task, kind, firstWhy ?? '没说清为什么', finishedAt);
-    const repeatFailure = this.noteRepeatOutcome(task, kind, finishedAt);
-    this.recordExactOutcome(steps, kind === 'blocked' || kind === 'noop', firstWhy ?? '没说清为什么');
+    const failures = task.stepLog.filter(step => step.outcome === 'fail');
+    const invalidated = failures.length > 0 && failures.every(step => planInvalidated(step.code));
+    const reason = failures.find(step => !planInvalidated(step.code))?.why ?? firstWhy ?? '没说清为什么';
+    if (!invalidated) this.notePriorOutcome(task, kind, reason, finishedAt);
+    // A failed approach followed by a successful arrival is still a
+    // mixed receipt. Do not carry the approach failure over to the final
+    // destination. A skipped, simulated or failed action is not arrival.
+    const last = task.stepLog.at(-1);
+    const destination = last && steps[last.step - 1];
+    const recovered = last?.outcome === 'ok' && destination?.skill === 'goto'
+      && !destination.dryRun && last.step === steps.length
+      && steps.every(s => s.skill === 'goto' || s.skill === 'swim');
+    const repeatFailure = invalidated ? undefined : this.noteRepeatOutcome(task, kind, finishedAt, recovered);
+    if (!invalidated) this.recordExactOutcome(steps, kind === 'blocked' || kind === 'noop', reason);
     if (steps.length > 1) {
       for (const landing of task.stepLog) {
         const call = steps[landing.step - 1];
-        if (call?.skill !== 'take' || !call.at) continue;
+        if (call?.skill !== 'take' || !call.at || planInvalidated(landing.code)) continue;
         if (landing.outcome === 'fail') this.recordExactOutcome([call], true, landing.why ?? '没说清为什么');
         else if (landing.outcome === 'ok' || landing.outcome === 'partial') {
           this.recordExactOutcome([call], false, '');
@@ -7780,12 +7878,17 @@ export class Executor {
     this.recordTunnelSupportStop(steps, task.stepLog);
     this.recordEmptyProbeReads(steps, task.stepLog);
     this.recordLocalFarmOutcome(steps, task.stepLog);
-    if (kind === null) this.inspections.record(steps, normalizeDimension(dimensionOf(bot)), task.stepLog, Date.now());
+    if (kind === null) this.inspections.record(steps, worldDimensionOf(bot), task.stepLog, Date.now());
     for (let i = 0; i < steps.length; i++) {
       const call = steps[i];
       const stepLanding = task.stepLog.find((landing) => landing.step === i + 1);
-      if (!stepLanding) continue;
+      if (!stepLanding || (stepLanding.outcome !== 'ok' && stepLanding.outcome !== 'fail')
+        || planInvalidated(stepLanding.code) || ('dryRun' in call && call.dryRun)) continue;
       if (call.skill === 'goto') {
+        // A failed intermediate leg still goes through exact retry and burst
+        // accounting. Never blacklist its distant, untested destination.
+        if (stepLanding.observation?.kind === 'navigation-leg'
+          && stepLanding.observation.destinationChecked === false) continue;
         this.recordSpatialOutcome([call], stepLanding.outcome === 'fail',
           stepLanding.why ?? firstWhy ?? '没说清为什么', stepLanding.code);
       } else if (call.skill === 'tunnel') {
@@ -7798,10 +7901,10 @@ export class Executor {
             target = feetOf(bot);
           }
         }
-        this.recordTargetClusterOutcome('tunnel', target, dimensionOf(bot), stepLanding.outcome === 'fail',
+        this.recordTargetClusterOutcome('tunnel', target, worldDimensionOf(bot), stepLanding.outcome === 'fail',
           stepLanding.why ?? firstWhy ?? '隧道受阻', finishedAt);
       } else if ((call.skill === 'build' || call.skill === 'collect' || call.skill === 'excavate') && stepLanding.outcome === 'ok') {
-        this.clearTargetClusterNear(feetOf(bot), dimensionOf(bot), 16);
+        this.clearTargetClusterNear(feetOf(bot), worldDimensionOf(bot), 16);
       }
     }
     // 终态四分。没做成 > 做了一部分 > 完成:一单里最重的那个结局说了算。
@@ -7854,7 +7957,7 @@ export class Executor {
 
   private noEffectKey(steps: readonly SkillCall[]): string {
     const bot = this.opts.getBot();
-    return JSON.stringify([bot ? normalizeDimension(dimensionOf(bot)) : null, exactTaskKey(steps)]);
+    return JSON.stringify([bot ? worldDimensionOf(bot) : null, exactTaskKey(steps)]);
   }
 
   /** Comparable pickup context only: other backend/action coverage stays unknown.
@@ -7885,7 +7988,7 @@ export class Executor {
         return b ? [at.x, at.y, at.z, b.name, b.stateId] : null;
       });
       if (targets.some(t => t === null)) return null;
-      return JSON.stringify({ dimension: normalizeDimension(dimensionOf(bot)), position: sample.position.map(n => Math.round(n * 10) / 10),
+      return JSON.stringify({ dimension: worldDimensionOf(bot), position: sample.position.map(n => Math.round(n * 10) / 10),
         inventory: Object.fromEntries(Object.entries(sample.inventory).sort(([a], [b]) => a.localeCompare(b))),
         window: sample.window, targets, drops: drops.sort((a, b) => a.id - b.id) });
     } catch { return null; }
@@ -7894,7 +7997,7 @@ export class Executor {
   private observeTask(steps: readonly SkillCall[]): TaskObservation | null {
     const bot = this.opts.getBot();
     if (!bot) return null;
-    const dimension = dimensionOf(bot);
+    const dimension = worldDimensionOf(bot);
     const orientationOnly = steps.length > 0 && steps.every((step) => step.skill === 'look');
     // A look target is a viewing direction, not a block to modify. Keep its history
     // separate, and in mixed batches observe the actual interaction target.
@@ -7947,7 +8050,7 @@ export class Executor {
     return false;
   }
 
-  private noteRepeatOutcome(task: QueuedTask, kind: PriorOutcome['kind'] | null, at: number): TaskReport['repeatFailure'] {
+  private noteRepeatOutcome(task: QueuedTask, kind: PriorOutcome['kind'] | null, at: number, recovered = false): TaskReport['repeatFailure'] {
     // Inspection leaves physical observations unchanged by contract and must not
     // join or clear the progress history of an actual action at the same target.
     if (task.steps.every(step => 'dryRun' in step && step.dryRun === true)) return undefined;
@@ -7961,6 +8064,7 @@ export class Executor {
     }
     // 动作显示完成却未改变这些采样读数，只对同一空间目标提示复盘；
     // 没有坐标的成功动作可能在未采样的外部状态上已经奏效。
+    if (recovered && changed === true) { this.unresolvedIntents.delete(key); return undefined; }
     const unfinishedTarget = before?.scope === 'target' && kind !== null;
     // A failed spatial task can move, toggle a gate or collect items while its
     // final target remains unmet. Preserve that outcome alongside the changes.

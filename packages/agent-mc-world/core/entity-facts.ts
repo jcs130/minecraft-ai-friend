@@ -1,6 +1,7 @@
 /** 实体元数据字段位置取自 registry.entitiesByName 的 metadataKeys。 */
 import type { Bot } from 'mineflayer';
 import { matchBlockIds } from './travel.ts';
+import { tradingProfession } from '../src/contracts/villager-profession.ts';
 import { zhName } from './names.ts';
 import { metaOf, type FactBot, type FactEntity } from './animal-state.ts';
 export * from './animal-state.ts';
@@ -27,6 +28,8 @@ export function readSheepColor(bot: FactBot, entity: FactEntity): string | null 
 /** 可攻击目标名限定为实体类型 ID 或在线玩家名。 */
 /** use.target 只接受活物；无效目标的回执说明可接受类型及改用 at 的方块写法。 */
 export function unknownUseTargetText(bot: Bot, target: string): string {
+  const job=tradingProfession(target);
+  if(job)return `${job.id} 是村民职业（${job.label}）。用 {"skill":"find","target":"${job.id}"} 查可见的对应村民，再用 use target:"villager" 和当场 entityId 核对报价。不要点击坐标或猜交易序号。`;
   const head = `use 的 target 只认活物(生物、玩家),「${target}」不是活物`;
   const ids = matchBlockIds(bot, target);
   if (ids.length === 0) return `${head};要右键一格方块的话写 {"skill":"use","at":[x,y,z]}`;

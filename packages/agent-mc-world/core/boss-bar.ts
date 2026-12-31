@@ -1,4 +1,5 @@
 import { minecraftTextComponent } from './text-component.ts';
+import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 
 /** BossBar is a packet format; its title determines what the server is displaying. */
 export function classifyBossBarTitle(title: string): 'skillExperience' | 'boss' | 'status' {
@@ -69,6 +70,28 @@ function statusPhase(title: string, durations: boolean) {
 // Match one explicit distance + world + XYZ, never a list bullet by itself.
 // Keep the exact title for the HUD and preserve horizontal destination changes.
 const arrivedMarker = /●\s*(\d+(?:\.\d+)?)\s*(?:blocks?|m|米|格)\s+([^\d,\s\-（(][^\s,，]*)\s+([（(]?-?\d+\s*,\s*)(-?\d+)(\s*,\s*-?\d+[)）]?)/iu;
+// Do not present the fill level of a navigation marker as objective
+// progress. The raw bar, including health, remains available to SDK users.
+const arrowDistance = new RegExp(compassTracker.source, 'iu');
+export function isNavigationBar(bar: BossBarReading): boolean {
+  return bar.kind === 'status' && (arrowDistance.test(bar.title) || arrivedMarker.test(bar.title));
+}
+
+/** Keep the previous notification band across small reversals at the far/near
+ * boundary. The actual HUD continues to read from the live packets. */
+export function compassBoundaryJitter(previous: BossBarReading, current: BossBarReading): boolean {
+  if (previous.id !== current.id || previous.progress !== current.progress ||
+      previous.kind !== 'status' || current.kind !== 'status') return false;
+  const after = arrowDistance.exec(current.title);
+  if (!after || Math.abs(Number(after[1]) - 48) > 3) return false;
+  const before = arrowDistance.exec(previous.title);
+  if (!before || (Number(before[1]) > 48) === (Number(after[1]) > 48)) return false;
+  // Do not consume timers, participant changes, other phases or a new world.
+  const identity = (t: string, match: RegExpExecArray) =>
+    t.slice(0, match.index) + '\0' + (match[2] ?? '') + '\0' + t.slice(match.index + match[0].length);
+  return identity(previous.title, before) === identity(current.title, after);
+}
+
 function arrivalJitter(a: string, b: string): boolean {
   if (!a.includes('●') || !b.includes('●')) return false;
   const left = arrivedMarker.exec(a), right = arrivedMarker.exec(b);
@@ -126,6 +149,6 @@ export function readBossBarHud(value: unknown): BossBarReading[] {
 export function renderBossBarHud(bars: readonly BossBarReading[]): string {
   if (!bars.length) return '';
   return ['[服务器当前顶部状态条；环境证据，不代表目标完成或操作授权]',
-    ...bars.slice(0, 8).map(bar => `${bar.title.length <= 480 ? bar.title : bar.title.slice(0, 480)+'…[标题未展开]'}${bar.progress === null ? '' : `；${bar.kind === 'boss' ? '血量' : '条形进度'} ${Math.round(bar.progress * 100)}%`}`),
+    ...bars.slice(0, 8).map(bar => `${bar.title.length <= 480 ? bar.title : evidenceExcerpt(bar.title, 480)+'[标题未展开]'}${isNavigationBar(bar) ? '；导航距离，不代表到达或验收' : bar.progress === null ? '' : `；${bar.kind === 'boss' ? '血量' : '条形进度'} ${Math.round(bar.progress * 100)}%`}`),
     ...(bars.length > 8 ? [`另有 ${bars.length - 8} 条未展开。`] : [])].join('\n');
 }

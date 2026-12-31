@@ -12,8 +12,9 @@ export type CombatCandidate = { id: string; intent: string } & (
   | ({ kind: 'method' } & CombatRoutine)
 );
 // Keep the sampling key and the displayed native action on the same definition.
-export function nativeEngageIntent(enemy: Pick<Battlefield['actors'][number], 'type' | 'distance'>): string {
-  return `Attack visible hostile ${enemy.type ?? 'entity'} at ${enemy.distance} blocks now using the equipped combat controller (melee or a ready ranged weapon), resuming paused work afterwards. This is not a melee-only approach; the controller chooses range and rechecks movement.`;
+export function nativeEngageIntent(enemy: Pick<Battlefield['actors'][number], 'type' | 'distance'>, brief = false): string {
+  const action = `Attack visible hostile ${enemy.type ?? 'entity'} at ${enemy.distance} blocks now`;
+  return brief ? action + '.' : action + ' using the equipped combat controller (melee or a ready ranged weapon), resuming paused work afterwards. This is not a melee-only approach; the controller chooses range and rechecks movement.';
 }
 
 export interface CombatDecisionFrame {

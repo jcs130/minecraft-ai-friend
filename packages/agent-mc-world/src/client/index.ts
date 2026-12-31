@@ -30,6 +30,7 @@ export type { NumenBattlefieldSample } from './numen-battlefield.ts';
 export { JavaClientWorld, validateJavaClientConfiguration, JAVA_CLIENT_ENVIRONMENT } from './java-client.ts';
 export type { JavaClientServices } from './java-memory.ts';
 export * from '../contracts/java-client.ts';
+export { villagerProfessions, tradingProfession } from '../contracts/villager-profession.ts';
 export { offlineUuid, buildClientLaunch } from '../../core/client-launch.ts';
 /** Transport/authentication hooks for hosts retaining an existing Mineflayer body. */
 export { installConfigurationPhaseGuard, installConfigurationRoundCleanup, configurationTransportReady } from '../../core/configuration-round.ts';
@@ -70,6 +71,7 @@ export { EXPLORATION_ACTION_OUTLINE } from './exploration.ts';
 export { TOOL_HELP_TOOL, GOAL_PLAN_OUTLINE, ToolHelpWindow, readToolHelp, createToolHelpTool, deferToolParameters, withToolHelp, mapToolRecovery } from './tool-help.ts';
 export type { ToolHelpOptions } from './tool-help.ts';
 export { createServerToolRouter, SERVER_TOOL_PORT_TOOL } from './server-tools.ts';
+export { evidenceExcerpt } from '../contracts/evidence-text.ts';
 export { classifyWake, WAKE_DEFAULT, WAKE_ACTIVE_GOAL, compactEvents, clockTime, capModelText, condenseText, compactToolSchema, compactFacts, observationDigest, terseField, type CompactFacts,
   type WakeCategory, type WakeOptions, type WakeDecision, type CompactEvent, type CompactCatalogOptions,
   MovementProgress, isIdleControlStep, type MovementProgressOptions, type MovementVerdict } from './context-budget.ts';

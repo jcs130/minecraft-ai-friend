@@ -1,3 +1,4 @@
+import { villagerProfessions } from '../src/contracts/villager-profession.ts';
 import { onConnectionEnd } from './connection-end.ts';
 import { viewerServerJoin, type ViewerServerJoin } from './viewer-server-join.ts';
 import { declareDecodedChannels } from './decoded-channels.ts';
@@ -485,7 +486,7 @@ export function ownEntity(bot: mineflayer.Bot, remoteTextures = false, localSkin
 }
 
 const VILLAGER_TYPES = ['desert', 'jungle', 'plains', 'savanna', 'snow', 'swamp', 'taiga'];
-const VILLAGER_PROFESSIONS = ['none', 'armorer', 'butcher', 'cartographer', 'cleric', 'farmer', 'fisherman', 'fletcher', 'leatherworker', 'librarian', 'mason', 'nitwit', 'shepherd', 'toolsmith', 'weaponsmith'];
+const VILLAGER_PROFESSIONS = villagerProfessions.map(p=>p.id);
 const VILLAGER_LEVELS = ['none', 'stone', 'iron', 'gold', 'emerald', 'diamond'];
 
 function villagerAppearance(value: unknown): Record<string, unknown> | null {

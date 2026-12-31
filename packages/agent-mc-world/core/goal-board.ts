@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
+import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
   GOAL_PLAN_SCHEMA, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
@@ -146,7 +147,7 @@ function goalBody(g: MinecraftGoal): string {
   const plan = goalPlanSummary(g.plan);
   const missingProof = roadPlanIssue(g.text,g.plan) ?? planEvidenceIssue(g.plan,g.text);
   const compactReason = g.blockerReason
-    ? (g.blockerReason.length > 48 ? `${g.blockerReason.slice(0, 48)}…` : g.blockerReason)
+    ? evidenceExcerpt(g.blockerReason,48)
     : '';
   const statusTag = g.status === 'blocked'
     ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
@@ -1366,7 +1367,7 @@ export function applyGoal(
       const {next}=goalPlanSummary(hit.plan);
       const step=next ? hit.plan.steps.indexOf(next)+1 : 0;
       const guidance=step && next?.judgment && !next.blocker && !hit.plan.steps.some(judgmentNeedsReview)
-        ? ' 对照「'+next.judgment.slice(0,72)+'」核实，有实证再用 mc_goal milestone(slot='+op.slot+',step='+step+',judgment) 登记，勿重复执行已完成动作。'
+        ? ' 对照「'+evidenceExcerpt(next.judgment,72)+'」核实，有实证再用 mc_goal milestone(slot='+op.slot+',step='+step+',judgment) 登记，勿重复执行已完成动作。'
         : '';
       return '#'+op.slot+' 还不能结案：'+issue+'。'+(blockHint || guidance);
     }
@@ -1450,7 +1451,7 @@ export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number,
   if (!top) return intro + '现有目标暂无可执行步骤。用 mc_goal 核对待验或受阻原因，有新证据才恢复。';
   const step = goalPlanSummary(top.plan).next!;
   const next = step.do.replace(/\s+/gu, ' ').trim();
-  const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
+  const brief = evidenceExcerpt(next,72);
   const cue = step.verify ? '按登记条件自动核验' : '有实证用 milestone 登记';
   return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。mc_goal ${cue}，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
 }

@@ -449,7 +449,7 @@ export function rememberWindow(
     const shown = containerStacks(win, bot.registry as never).items;
     return '。' + VIEW_ONLY_NOTE + (shown.length ? '展示内容 ' + contentsText(shown.slice(0, 6), true).slice(0, 200) : '');
   }
-  const menu = selectionMenuTitle(win.title);
+  const menu = selectionMenuTitle(win.title, win);
   if (menu) {
     if (CONTAINER_FIND.includes(blockName)) rememberNonStorageMenu(bot, cell);
     return `。打开的是${menu}选择菜单，不能当储物箱存东西`;

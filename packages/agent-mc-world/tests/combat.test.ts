@@ -401,6 +401,19 @@ describe('combat death and respawn boundary', () => {
     }finally{session.stop();}
   });
 
+  it('clears projected targets on a live body as soon as an encounter ends',async()=>{
+    const {bot}=combatRigBot([foe(7,'zombie',2.5)]);
+    const {session}=rig(bot);
+    try{
+      session.onHurtBy(7,'zombie');
+      await drive(bot,250);
+      expect(session.reactionState().targetId).toBe(7);
+      expect(session.standDown()).not.toBeNull();
+      expect(session.active).toBe(false);
+      expect(session.reactionState()).toEqual({targetId:null,canStep:false,sinceHitMs:null,retreating:false});
+    }finally{session.stop();}
+  });
+
   it.each(['requestStop','standDown'] as const)('does not acknowledge %s as a retreat on a terminal body',method=>{
     const {bot}=combatRigBot([foe(7,'zombie',2.5)]),b=bot as any;
     const {session,combatReports,calls,events}=rig(bot);

@@ -1511,6 +1511,79 @@ function silentWaypoint(bot:Bot,goal:InstanceType<typeof goals.Goal>,path:unknow
     ||Math.abs(waypoint.y-origin.y)>1)return;
   return {origin,target,waypoint};
 }
+/** Horizontal goals do not price altitude. Credit a physical, higher
+ * landing, never bobbing, jumping in place, flying, or open water. */
+export function bankRise(bot:Bot,wetY:number,start:{x:number;y:number;z:number}) {
+  const p=bot.entity.position;
+  if (!Number.isFinite(wetY) || Math.floor(p.y)<Math.max(wetY+2,Math.floor(start.y)+1)
+    || Math.hypot(p.x-start.x,p.z-start.z)<2 || flightState(bot).flying) return false;
+  const landing = new Vec3(p.x,p.y,p.z).floored();
+  if (!dryLanding(bot,landing)) return false;
+  if (bot.entity.onGround && p.y-landing.y<.08) return 'grounded';
+  // A physics tick can place feet right over the ledge but the ground
+  // bit arrives on the next tick. This alone earns no progress credit.
+  return !bot.entity.onGround && bot.entity.velocity?.y<0 && p.y-landing.y<.55 ? 'landing' : false;
+}
+
+/** Do not bounce off a confirmed exit straight back into the same current.
+ * Also recognize a dry start immediately on a spillway: shallow flowing
+ * water fed by an adjacent falling column. Still water stays neutral.
+ * Only a cost on the current walk. A mandatory crossing remains possible. */
+export function preferDryDeparture(bot:Bot,goal:InstanceType<typeof goals.Goal>,ctx:SkillContext) {
+  const p=ctx.justLeftWaterAt, movements=bot.pathfinder.movements;
+  if ((!p && !(goal instanceof goals.GoalNearXZ)) || ctx.escape?.active ||
+      !Array.isArray(movements?.exclusionAreasStep) || !bot.entity.onGround || typeof bot.blockAt!=='function' || bodyInWater(bot)) return;
+  const feet=bot.entity.position;
+  const wet=(at:Vec3)=>WATER_BLOCKS.has(bot.blockAt(at,false)?.name??'');
+  const cells:Vec3[]=[];
+  const around=[[0,-1],[0,1],[-1,0],[1,0]] as const;
+  const rising=(cell:Vec3)=>{
+    const above:Vec3[]=[];
+    for (const [dx,dz] of around) {
+      const n=cell.offset(dx,0,dz);
+      if(wet(n)&&wet(n.offset(0,1,0)))above.push(n);
+    }
+    return above;
+  };
+  if (p && [p.x,p.y,p.z].every(Number.isFinite)) {
+    const cell=new Vec3(p.x,p.y,p.z).floored();
+    if (feet.distanceTo(cell.offset(.5,0,.5))<=7 && wet(cell))cells.push(cell,...rising(cell));
+  }
+  if (goal instanceof goals.GoalNearXZ) {
+    // Follow a short, strictly uphill chain through shallow flow only.
+    // A flat canal is not evidence of a cascade. Use a bounded sampling
+    // radius, even if there is a stream crossing the entire chunk.
+    const seen=new Map<string,number>();
+    const upstream=(at:Vec3,max:number,left:number)=>{
+      for (const [dx,dz] of around) {
+        const n=at.offset(dx,0,dz);
+        if ((seen.get(n.toString())??0)>=left)continue;
+        const b=bot.blockAt(n,false);
+        if(b?.name!=='water'&&b?.name!=='flowing_water')continue;
+        const level=Number((b.getProperties?.() as Record<string, unknown>)?.level??b.metadata);
+        if (!(level>0 && level<max))continue;
+        seen.set(n.toString(),left);
+        const deep=rising(n);
+        if(deep.length)cells.push(n,...deep);
+        else if (left>1)upstream(n,level,left-1);
+      }
+    };
+    upstream(feet.floored(),8,3);
+  }
+  if(!cells.length)return;
+  const list=movements.exclusionAreasStep;
+  const cost=(block:{position?:{x:number;y:number;z:number}})=>{
+    const at=block?.position;
+    return at&&cells.some(c=>at.x===c.x&&at.y===c.y&&at.z===c.z)
+      &&bot.pathfinder.goal===goal&&goalOwnerKind(bot)==='task'&&!ctx.escape?.active?16:0;
+  };
+  list.push(cost);
+  return ()=>{
+    const index=list.indexOf(cost);
+    if(index>=0)list.splice(index,1);
+  };
+}
+
 function penalizeSilentStarts(bot:Bot,goal:InstanceType<typeof goals.Goal>,ctx:SkillContext){
   const movements=bot.pathfinder.movements, target=goalCell(goal);
   if(!target||!movements||!noDigLeases.has(movements)||ctx.escape?.active||!silentStarts.has(bot)
@@ -1859,6 +1932,10 @@ export async function gotoGoal(
       }
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       if (initialHull && floatingBoatUnderfoot(bot)?.entity === initialHull.entity) throw stallBlocked(bot, err.stall, 0);
+      // A staged goto has a water-aware recovery. Dry-corridor probes and
+      // a parkour retry cannot resolve a swimmer wedged under an overhang.
+      if (stagedDeparture && !initialHull && bodyInWater(bot) && !flightState(bot).flying
+        && !sneakDeparture(bot) && !floatingBoatUnderfoot(bot)) throw stallBlocked(bot, err.stall, null);
       unwedged = await unwedgeBody(bot, ctx);
       if (unwedged < UNWEDGE_MOVED) {
         const clearedFoliage = await clearBlockingFoliageForUnwedge(bot, ctx);
@@ -2091,6 +2168,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     // 上一次看到"正在挖/搭"的时刻:两段挖之间 isMining 会闪断一拍,
     // 不留观察期的话攒了一阵的账龄会把 10s 闸当场引爆
     let lastWorkAt = 0;
+    let lowWaterY=Infinity, bankCredited=false;
     let zeroControlSince: number | null = null;
     let zeroControlPos: { x: number; y: number; z: number } | null = null;
     while (!done) {
@@ -2124,11 +2202,28 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       const pathfinder = bot.pathfinder as Bot['pathfinder'] & { isUsingBlock?: () => boolean };
       const working = Boolean(pathfinder?.isMining?.() || (pathfinder?.isBuilding?.() && !pathfinder.isUsingBlock?.()));
       const motion = navigationMotionEvidence(bot);
+      let settling=false;
       if (loop) {
         if (resting > 0 || working || ctx.escape?.active || bot.pathfinder.goal !== goal
-            || goalOwnerKind(bot) !== 'task' || bodyInWater(bot) || (bot as Bot & {vehicle?:unknown}).vehicle
-            || bot.entity.vehicle || boundaryBlocked()) loop.reset();
-        else {
+            || goalOwnerKind(bot) !== 'task' || (bot as Bot & {vehicle?:unknown}).vehicle
+            || bot.entity.vehicle || boundaryBlocked()) {
+          loop.reset();
+          lowWaterY = Infinity;
+        } else if (bodyInWater(bot)) {
+          loop.reset();
+          lowWaterY = Math.min(lowWaterY, Math.floor(here.y));
+        } else {
+          const rise=!bankCredited && goal instanceof goals.GoalNearXZ && motion===true
+            && bankRise(bot,lowWaterY,bestPos);
+          settling=rise==='landing';
+          if (rise==='grounded') {
+            // Once per leg, grant at most 1.5 s to turn away from a high
+            // bank. Do not reset loop detection, zero-control or the deadline.
+            bankCredited=true;
+            bestAt=Math.min(now,bestAt+1_500);
+            ctx.diag?.write({lane:'path',event:'goto-bank-rise',taskId:ctx.taskId,
+              msg:'已在较高岸边落脚，保留原路段转向',data:{fromY:lowWaterY,bank:feetOf(bot)}});
+          }
           const returned = loop.sample(here,dist,now);
           const drift = !!waypoint && lastPathStatus!=='success' && bot.entity.onGround &&
             goalOwnerOf(bot)?.goal===goal && !flightState(bot).flying && loop.diverging(waypoint,now);
@@ -2173,7 +2268,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       const zeroControlStalled = zeroControlSince !== null && (silent!==undefined||zeroControlMs >= GOTO_ZERO_CONTROL_STALL_MS);
       const idleLimitMs = motionSinceProgress === false
         ? ((noPathEmpty || emptyPartial) ? 1_200 : GOTO_PLANNING_STALL_MS)
-        : GOTO_STALL_MS;
+        : GOTO_STALL_MS + (settling ? 250 : 0);
       if (best !== Infinity && (working
         ? now - bestAt > GOTO_WORK_STALL_MS
         : (now - bestAt > idleLimitMs || zeroControlStalled) && now - lastWorkAt > 4_000)) {
@@ -2205,7 +2300,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     for (;;) {
       try {
         const release=watchTravel?penalizeSilentStarts(bot,goal,ctx):undefined;
-        try {await navigateWithCheckpoints(bot, goal, ctx);} finally {release?.();}
+        const dry=watchTravel?preferDryDeparture(bot,goal,ctx):undefined;
+        try {await navigateWithCheckpoints(bot, goal, ctx);} finally {dry?.();release?.();}
         break;
       } catch (err) {
         // A* 在 thinkTimeout 内没算到目标时,寻路器手里有一段朝目标最好的路且正照着走,

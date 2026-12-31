@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CombatDecisionLoop, assessCombatDecisionScene, type CombatDecisionFrame, type CombatCandidate, type CombatDecisionConfig } from '../src/decisions/combat-decision.ts';
 import { combatRequest } from '../src/decisions/combat-request.ts';
+import { nativeEngageIntent } from '../core/combat-decision-types.ts';
 import { COMBAT_DECISION_DEFAULTS } from '../src/decisions/defaults.ts';
 import { combatReactions } from '../core/combat-reactions.ts';
 import { combatSearchControl } from '../core/combat-search.ts';
@@ -56,6 +57,26 @@ function rig(attentionInShadow=false) {
 afterEach(() => vi.useRealTimers());
 
 describe('independent asynchronous combat choices', () => {
+  it('folds repeated controller rules only for passive, unmodified choices',()=>{
+    const f=frame();
+    const actor=f.battlefield.actors[0]!;
+    f.battlefield.actors.push({...actor,entityId:6,uuid:'other',distance:9});
+    f.candidates=f.battlefield.actors.filter(a=>a.relation==='hostile').map(a=>({
+      kind:'engage' as const,id:'engage_'+a.entityId,intent:nativeEngageIntent(a),targetId:a.entityId,uuid:a.uuid,
+    }));
+    const full=combatRequest(f), compact=combatRequest(f,{passiveShadow:true});
+    expect(compact.state).toEqual(full.state);
+    expect(compact.questions.tactic!.criteria.option_0).toContain('3 blocks now. Target entityId:3.');
+    expect(compact.questions.tactic!.criteria.option_1).toContain('9 blocks now. Target entityId:6.');
+    expect(compact.questions.tactic!.instructions).toContain('melee or ready ranged');
+    expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length-450);
+    for (const override of [{policy:{name:'custom',instructions:'Do not chase',sourceHash:'a'}},
+        {battlefield:{...f.battlefield,action:{...f.battlefield.action,emergency:true}}}]) {
+      expect(combatRequest({...f,...override},{passiveShadow:true})).toEqual(combatRequest({...f,...override}));
+    }
+    f.candidates[0]!.intent='Defend a companion and hold position.';
+    expect(combatRequest(f,{passiveShadow:true})).toEqual(combatRequest(f));
+  });
   it('omits only explicitly unconfigured, unoffered skills from passive evaluation',()=>{
     const f=frame(), sample=f.skills[0];
     sample.configured=false; // an offered cast always keeps its evidence

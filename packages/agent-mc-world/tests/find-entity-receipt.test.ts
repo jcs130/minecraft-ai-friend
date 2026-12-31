@@ -2,6 +2,49 @@ import { describe, expect, it, vi } from 'vitest';
 import { methodHarness } from './method-harness.ts';
 import { resolveFindTarget, skillFind, findBlockObservation, findObservedSummary } from '../core/skills-gather.ts';
 import { zhName } from '../core/names.ts';
+import { unknownUseTargetText, isKnownTarget } from '../core/entity-facts.ts';
+import { FindObservationCache } from '../core/search-observation.ts';
+import { tradingProfession } from '../src/client/index.ts';
+import { Vec3 } from 'vec3';
+
+it.each(['1.21.1','1.21.11'])('filters find by visible adult vanilla profession, preserving actual identity (%s)', async version=>{
+  const r=methodHarness(version);
+  try{
+    const bot=r.bot as never;
+    const ctx={aborted:()=>false,search:{history:new FindObservationCache(),
+      scope:()=>({realm:'fixture',dimension:'overworld',connectionGeneration:1})}} as never;
+    const merchant=(id:number,x:number,role:number)=>{
+      const metadata:unknown[]=[];
+      metadata[18]={villagerProfession:role};
+      return {id,name:'villager',type:'mob',isValid:true,position:new Vec3(x,64,2),metadata};
+    };
+    const adult=merchant(301,4,4),other=merchant(302,1,5),child=merchant(303,2,4),old=merchant(304,2,4);
+    child.metadata[16]=true;
+    old.isValid=false;
+    Object.assign(r.bot.entities,{301:adult,302:other,303:child,304:old});
+    Object.assign(r.bot.world,{raycast:()=>null});
+    expect(tradingProfession('mortician')).toBeUndefined();
+    expect(tradingProfession('custom:cleric')).toBeUndefined();
+    for (const target of ['cleric','牧师','minecraft:cleric']) {
+      expect(resolveFindTarget(bot,target)).toMatchObject({entityName:'villager',profession:'牧师'});
+      const hint=unknownUseTargetText(bot,target);
+      expect(hint).toContain('villager');
+      expect(hint).not.toContain('"at"');
+      for(const direction of [undefined,'east'] as const){
+        const text=await skillFind(bot,target,direction,24,ctx);
+        expect(text).toMatch(/牧师.*entityId=301.*use target:"villager"/u);
+        expect(text).not.toMatch(/entityId=30[234]/u);
+      }
+    }
+    Object.assign(r.bot.world,{raycast:()=>({})});
+    expect(await skillFind(bot,'farmer',undefined,24,ctx)).not.toContain('entityId=302');
+    Object.assign(r.bot.players,{cleric:{}});
+    expect(isKnownTarget(bot,'cleric')).toBe(true);
+    const modded={registry:{entitiesByName:{farmer:{},villager:{}},blocksByName:{}}} as never;
+    expect(resolveFindTarget(modded,'farmer')).toEqual({ids:[],entityName:'farmer'});
+  }finally{r.close();}
+});
+
 
 
 it('find maps crop item queries to planted blocks when the registry omits their drops',()=>{

@@ -205,6 +205,8 @@ export type ResourcePlacementGate = (item: string, intent?: BlueprintPlacementIn
 export type ResourcePlacementPreview = (item: string) => { ok: boolean; reason?: string };
 
 export interface SkillContext {
+  /** Wet origin only for the continuation after a verified dry exit. */
+  justLeftWaterAt?: { x: number; y: number; z: number };
   /** Immediately before a resolved recipe's first attempt, never a proof of output. */
   noteCraftAttempt?: (item: string, before: number) => void;
   /** Step-local only, never persisted as a building permission. */

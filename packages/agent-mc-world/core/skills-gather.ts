@@ -24,6 +24,7 @@ import {
   INVENTORY_SLOTS, PICKUP_SETTLE_MS, dropNamesOf, invCount, invGains, invSnapshot,
 } from './inventory.ts';
 import { Upkeep, canInventoryAcceptDrops, dropCapacityIssue, pushPocketLine, standableCell } from './placement.ts';
+import { tradingProfession } from '../src/contracts/villager-profession.ts';
 import { zhEntity, zhName } from './names.ts';
 import { entityCustomName, metaOf } from './entity-facts.ts';
 import { equipToolFor, harvestFact, miningToolPlan } from './tools.ts';
@@ -45,7 +46,8 @@ import { cancelOwnedFishing, ownedFishingBobber, recentMissedCasts, nearCast, no
 import { confirmFishingLoot } from './fishing-loot.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { minecraftTextComponent } from './text-component.ts';
-import { consumesOpenWindow } from './window-semantics.ts';
+import { consumesOpenWindow, markEntityMenu } from './window-semantics.ts';
+import { tradeSettlement } from './merchant-observation.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { beginTemporaryScaffold, closeTemporaryScaffold, isTemporaryScaffoldBlock, reclaimTemporaryScaffold,
   type TemporaryScaffoldScope } from './temporary-scaffold.ts';
@@ -668,7 +670,9 @@ export async function skillCollect(
           }
           if (immature > 0) {
             throw new SkillBlocked(
-              `48 格内的${zhName(block)}都还没长成(看得见 ${immature} 格,最高 age ${bestAge!.value}/${bestAge!.max}),没动它们`,
+              exact
+                ? `${cellText(exact)} 的${zhName(block)}未成熟 (age ${bestAge!.value}/${bestAge!.max})，本次只核对指定格，未采收。先找其他已成熟作物或核对库存，别立即折返这格。`
+                : `48 格内可见且可采的${zhName(block)}都还没长成(看见 ${immature} 格,最高 age ${bestAge!.value}/${bestAge!.max})，未采收`,
               [], 'local', 'target-not-ready',
             );
           }
@@ -1107,7 +1111,7 @@ export function matchEntityName(bot: Bot, name: string): string | null {
   return entities?.[n] ? n : null;
 }
 
-export function resolveFindTarget(bot: Bot, target: string): { ids: number[]; entityName: string | null } {
+export function resolveFindTarget(bot: Bot, target: string): { ids: number[]; entityName: string | null; profession?: string } {
   target = registryTargetName(bot, target);
   if (target.startsWith('#')) return { ids: untilBlockIds(bot, [target]).ids, entityName: null };
   const entity = matchEntityName(bot, target);
@@ -1115,6 +1119,11 @@ export function resolveFindTarget(bot: Bot, target: string): { ids: number[]; en
   // 若本身也是精确方块名，仍按方块找，避免改变 find tnt 的含义。
   const exactBlock = (bot.registry.blocksByName as Record<string, unknown>)[target] !== undefined;
   if (entity && !exactBlock) return { ids: [], entityName: entity };
+  // Exact registry entries take precedence over a profession alias. This is
+  // a read-only selector, never a licence to buy from the nearest villager.
+  const exactItem = (bot.registry.itemsByName as Record<string, unknown> | undefined)?.[target] !== undefined;
+  const job = !exactBlock && !exactItem && tradingProfession(target);
+  if (job && matchEntityName(bot, 'villager')) return { ids: [], entityName: 'villager', profession: job.label };
   // Some registries omit age-dependent crop drops. Search planted blocks
   // without changing harvest permissions, recipes or the reported inventory.
   if (!exactBlock && (target==='beetroot'||target==='potato'||target==='carrot') &&
@@ -1150,7 +1159,7 @@ export async function skillFind(
   until?: readonly string[],
 ): Promise<string> {
   target = registryTargetName(bot, target);
-  const { ids, entityName } = resolveFindTarget(bot, target);
+  const { ids, entityName, profession } = resolveFindTarget(bot, target);
   if (ids.length === 0 && entityName === null) {
     throw new SkillBlocked((target.startsWith('#') ? `本服没有可观察的方块匹配类别 ${target.slice(0,80)}。已知类别 ${UNTIL_CATEGORY_DOC}；也可以给出具体方块 ID。` : null) ?? `不认识「${target.slice(0, 80)}」这种方块或实体；用 mc_help {skills:["find"]} 核对 target，用 mc_knowledge {action:"search",kind:"block",query:"log"} 查询方块英文 ID；实体请用当前连接的具体实体 ID（如 zombie），不支持 hostile/tree 类别`);
   }
@@ -1231,6 +1240,7 @@ export async function skillFind(
   const startDimension = worldDimensionOf(bot);
   const finish = (text: string, hit: ExploreHit | null): string => {
     if (hit) {
+      if (profession) text += '。看报价用 use target:"villager"+当场 entityId，勿点坐标。';
       const here = ctx.search.scope();
       if (here.realm === originScope.realm && here.connectionGeneration === originScope.connectionGeneration
         && here.dimension === originScope.dimension && readWorldIdentity(bot).revision === startWorld.revision
@@ -1243,7 +1253,7 @@ export async function skillFind(
   // 定向搜索在出发点因一棵未成熟作物立刻宣称找到可采集目标。
   const harvestSearch = direction !== undefined && CROP_MAX_AGE[target] !== undefined;
   // find resolves exact entity IDs before item names (chicken is also food).
-  const targetName = entityName ? zhEntity(entityName) : zhThing(target);
+  const targetName = profession ? '村民（'+profession+'）' : entityName ? zhEntity(entityName) : zhThing(target);
   const searchedName = harvestSearch ? `成熟${targetName}` : targetName;
   const noFindText = (): string => retainedCane ? '没找到可留根采收的甘蔗' : failedTree ? `没看见其他符合采集条件的${searchedName}`
     : treeSearch ? `没看见符合天然树采集条件的${searchedName}`
@@ -1260,9 +1270,10 @@ export async function skillFind(
       for (const key of Object.keys(bot.entities)) {
         const e = bot.entities[key];
         if (!e?.position || e === bot.entity) continue;
-        if ((e.name ?? '').toLowerCase() !== entityName) continue;
+        if (e.isValid===false || (e.name ?? '').toLowerCase() !== entityName) continue;
         const d = e.position.distanceTo(bot.entity.position);
         if (d < bestD && canSeeEntity(bot, e)) {
+          if (profession && villagerNote(e) !== profession) continue;
           bestD = d;
           const note = entityObservationNote(bot as never, e as never);
           best = {
@@ -1297,9 +1308,10 @@ export async function skillFind(
       for (const key of Object.keys(bot.entities)) {
         const e = bot.entities[key];
         if (!e?.position || e === bot.entity) continue;
-        if ((e.name ?? '').toLowerCase() !== entityName) continue;
+        if (e.isValid===false || (e.name ?? '').toLowerCase() !== entityName) continue;
         if (e.position.distanceTo(bot.entity.position) > radius) continue;
         if (!canSeeEntity(bot, e)) continue;
+        if (profession && villagerNote(e) !== profession) continue;
         const note = entityObservationNote(bot as never, e as never);
         out.push({
           x: Math.round(e.position.x), y: Math.round(e.position.y), z: Math.round(e.position.z),
@@ -1332,7 +1344,17 @@ export async function skillFind(
     const capped = (distance > FIND_STATIC_MAX
       ? `(站着最远只看得到 ${FIND_STATIC_MAX} 格;要更远得给 direction 走过去)`
       : '') + idle;
-    const hits = await scanAll(radius);
+    let hits = await scanAll(radius);
+    // Keep distance order within each group, but never let the first eight
+    // seedlings hide a visible mature crop from either the text or hit.
+    if (CROP_MAX_AGE[target] !== undefined && !entityName && hits.length > 1) {
+      const ripe: ExploreHit[] = [], rest: ExploreHit[] = [];
+      for (const hit of hits) {
+        const age = cropAgeAt(bot, new Vec3(hit.x, hit.y, hit.z));
+        (age && age.value >= age.max ? ripe : rest).push(hit);
+      }
+      if (ripe.length) hits = ripe.concat(rest);
+    }
     if (hits.length === 0) {
       const kind = findKind(null, entityName);
       return finish(
@@ -2086,7 +2108,7 @@ export function tradeLine(t: NonNullable<VillagerWindow['trades']>[number], i: n
  */
 export async function skillTrade(
   bot: Bot,
-  call: { target: string; entityId?: number; index?: number; times?: number },
+  call: { target: string; entityId?: number; index?: number; times?: number; item?: string },
   ctx: SkillContext,
 ): Promise<string> {
   checkAbort(ctx);
@@ -2107,6 +2129,9 @@ export async function skillTrade(
       if (direct && direct !== bot.entity && direct.position && direct.isValid !== false) {
         const dist = Math.round(direct.position.distanceTo(me) * 10) / 10;
         if (dist <= TRADE_FIND_R) {
+          if (!canSeeEntity(bot, direct)) {
+            throw new SkillBlocked(`${zhEntity(call.target)} entityId=${call.entityId} 距离 ${dist} 格但当前被遮挡；先靠近或换角度再交易`);
+          }
           if (direct.name !== call.target) {
             const actualType = direct.type === 'player' ? 'player' : (direct.name || direct.type || 'unknown');
             const displayName = (direct.type === 'player' ? direct.username : null) || entityCustomName(bot, direct);
@@ -2114,9 +2139,6 @@ export async function skillTrade(
               `entityId=${call.entityId}${displayName ? `（${displayName}）` : ''} 距离 ${dist} 格，实际实体类型为 ${actualType}，不是${zhEntity(call.target)}，无法用 trade 打开原版村民交易；`
               + `若为插件 NPC 商店或交互界面，改用 {"skill":"use","target":"${actualType}","entityId":${call.entityId}}`,
             );
-          }
-          if (!canSeeEntity(bot, direct)) {
-            throw new SkillBlocked(`${zhEntity(call.target)} entityId=${call.entityId} 距离 ${dist} 格但当前被遮挡；先靠近或换角度再交易`);
           }
         }
       }
@@ -2195,6 +2217,7 @@ export async function skillTrade(
       // its slots are valid. Keep it available to mc_window/menu_click rather
       // than destroying the result and forcing another identical right-click.
       if (kind !== 'minecraft:villager' && kind !== 'minecraft:merchant') {
+        markEntityMenu(opened);
         const note = `右键${who}已打开${title ? `「${title}」` : '一个界面'}(${kind})；这是插件交互界面，不是原版村民报价。窗口保留，未成交、未取得图标物品；用 mc_window 读最新格子，按服务端说明选择 menu_click，用完 menu_close。`;
         if (call.index !== undefined) throw new SkillBlocked(`${note} 原版交易 index=${call.index} 不会自动当作菜单槽位点击。`,
           [], 'server', undefined, { next_safe_read: { tool: 'mc_window', arguments: {} }, retryable: false });
@@ -2215,7 +2238,7 @@ export async function skillTrade(
     throw new SkillBlocked(`右键了${who}(在 ${cellText({ x: Math.round(entity.position.x), y: Math.round(entity.position.y), z: Math.round(entity.position.z) })}),等了 ${TRADE_OPEN_MS / 1000} 秒交易窗没开出来:${why}`);
   }
 
-  const close = (): void => { bot.closeWindow(win as never); };
+  const close = (): void => { if (bot.currentWindow === (win as unknown)) bot.closeWindow(win as never); };
   const trades = win.trades;
   if (!trades || trades.length === 0) {
     close();
@@ -2234,12 +2257,26 @@ export async function skillTrade(
     throw new SkillBlocked(`报价只有 ${trades.length} 条,没有 ${call.index} 号`);
   }
   const t = trades[idx];
+  if (call.item && ![t.inputItem1.name, t.hasItem2 && t.inputItem2?.name].includes(call.item.replace(/^minecraft:/, ''))) {
+    close();
+    throw new SkillBlocked(`报价 ${tradeLine(t,idx)} 不收指定的 ${call.item}；未发起交易。先读该实体的实际报价，勿照搬其他商人编号。`);
+  }
   const left = t.maximumNbTradeUses - t.nbTradeUses;
   if (t.tradeDisabled || left <= 0) {
     close();
     throw new SkillBlocked(`${call.index} 号报价(${tradeLine(t, idx)})锁死了,卖断货,换一条或等它补货`);
   }
   const times = Math.min(call.times ?? 1, left);
+  // Merchants can despawn, move behind a wall or be reassigned while the
+  // menu opens. No quote from a closed/replaced window authorizes payment.
+  const current = bot.entities[entity.id];
+  if (ctx.aborted() || bot.currentWindow !== (win as unknown) || !current || current !== entity || current.isValid === false ||
+    current.position.distanceTo(bot.entity.position) > 4.5 || !canSeeEntity(bot,current)) {
+    close();
+    throw new SkillBlocked('商人、距离、视线或交易窗已变化，未付款。重新核对同一实体的最新报价');
+  }
+  const quoted = { ...t, inputItem1: {...t.inputItem1}, inputItem2:t.inputItem2 ? {...t.inputItem2}:null,
+    outputItem:{...t.outputItem} };
   try {
     await win.trade(idx, times);
   } catch (err) {
@@ -2251,7 +2288,12 @@ export async function skillTrade(
     if (/trade blocked/i.test(msg)) {
       throw new SkillBlocked(`${call.index} 号报价锁死了,卖断货`);
     }
-    throw new SkillBlocked(`没成交: ${zhErrorText(msg)}`);
+    const unknown = `交易调用中断，成交状态未确认。先核对库存与服务端回执，不要重复付款。(${zhErrorText(msg).slice(0,120)})`;
+    ctx.recordObservation?.({kind:'merchant-trade',entityId:entity.id,merchant:call.target,profession:note,
+      offer:call.index,times,tradeSubmitted:null,matched:false});
+    ctx.partial?.(unknown);
+    if (!ctx.partial) throw new SkillBlocked(unknown);
+    return unknown;
   }
   close();
   // 开窗期间 bot.inventory 是旧账,关窗灌回后差分才作数
@@ -2265,8 +2307,17 @@ export async function skillTrade(
     if (d > 0) gains.push(`${zhName(name)}×${d}`);
     else if (d < 0) paid.push(`${zhName(name)}×${-d}`);
   }
+  const settlement = tradeSettlement(quoted,times,before,after);
+  ctx.recordObservation?.({kind:'merchant-trade',entityId:entity.id,merchant:call.target,
+    profession:note,offer:call.index,times,tradeSubmitted:true,...settlement});
+  if (!settlement.matched) {
+    const pending = `已提交 ${call.index} 号交易，库存未和报价对上，成交次数待核对。先查背包和服务器回执，勿直接重发。`;
+    ctx.partial?.(pending);
+    if (!ctx.partial) throw new SkillBlocked(pending);
+    return pending;
+  }
   const clamp = times < (call.times ?? 1) ? `(额度只剩 ${left} 次,按 ${times} 次成交)` : '';
-  return `按 ${call.index} 号成交 ${times} 次${clamp}:付出${paid.length > 0 ? paid.join('、') : '?(账上没见少)'},` +
+  return `${who} entityId=${entity.id} 按 ${call.index} 号成交 ${times} 次${clamp}:付出${paid.length > 0 ? paid.join('、') : '?(账上没见少)'},` +
     `进账${gains.length > 0 ? gains.join('、') : '?(账上没见多)'}`;
 }
 

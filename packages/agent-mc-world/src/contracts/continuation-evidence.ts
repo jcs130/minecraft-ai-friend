@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { evidenceExcerpt } from './evidence-text.ts';
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const parse = (v: unknown): unknown => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return v; } };
@@ -23,9 +24,9 @@ export function compactWorkExecutionEvidence(value: unknown): Record<string, unk
   return {format:'agent-mc/compact-execution-evidence/v1',
     ...(typeof value.outcome==='string'?{outcome:value.outcome.slice(0,80)}:{}),
     steps:selected.map(step=>({step:scalar(step.step,'step'),
-      ...pick(step,['skill','what']),outcome:scalar(step.outcome,'outcome'),why:typeof step.why==='string'?step.why.slice(0,600):null,
+      ...pick(step,['skill','what']),outcome:scalar(step.outcome,'outcome'),why:typeof step.why==='string'?evidenceExcerpt(step.why,600):null,
       ...(object(step.detail)&&typeof step.detail.text==='string'?{detail:{
-        text:step.detail.text.slice(0,600),
+        text:evidenceExcerpt(step.detail.text,600),
         chars:Number.isSafeInteger(step.detail.chars)&&Number(step.detail.chars)>=step.detail.text.length?Number(step.detail.chars):step.detail.text.length,
         truncated:step.detail.truncated===true||step.detail.text.length>600,
       }}:{}),

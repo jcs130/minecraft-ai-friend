@@ -1,4 +1,5 @@
 import type { MinecraftGoal } from './goal-board.ts';
+import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
 import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
@@ -119,7 +120,7 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
 
 function clip(value: string, size: number) {
   const s = value.replace(/\s+/gu, ' ').trim();
-  return s.length > size ? s.slice(0, size - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…' : s;
+  return evidenceExcerpt(s,size);
 }
 
 /** Put the actionable step, versioned index and any hold before the host's

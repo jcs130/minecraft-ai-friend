@@ -16,6 +16,18 @@ function call(table: GoalTable, args: Record<string, unknown>, map = world) {
   if ('error' in op) throw Error(op.error);
   return applyGoal(table, op, { at: 100, realTime: '2026-01-01T00:00:00Z', day: null }, undefined, undefined, map);
 }
+it('records a sighting for a multi-step discovery without asserting success, or using a different world',()=>{
+  const table:GoalTable={list:[]};
+  call(table,{add:{text:'旅行调研',plan:[{do:'在河边找到南瓜或村庄来源',judgment:'以实际看到的作物或村庄位置核验'},
+    {do:'继续出行',judgment:'离开驻地'}]}});
+  const goal=table.list[0]!;
+  const [observation]=recordExploration(goal,[{...seen,label:'pumpkin'}]);
+  expect(observation).toMatchObject({source:'visible-block',world,step:1,label:'pumpkin'});
+  expect(goalSnapshotLine(table.list,undefined,world)).toContain(observation!.id);
+  expect(goalSnapshotLine(table.list,undefined,other)).not.toContain(observation!.id);
+  expect(goal.plan.steps[0]!.state).not.toBe('judged');
+});
+
 function fixture() {
   const table: GoalTable = { list: [] };
   call(table, add);

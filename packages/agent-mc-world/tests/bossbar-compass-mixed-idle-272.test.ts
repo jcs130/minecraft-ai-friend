@@ -10,6 +10,36 @@ import { actionStateText } from '../core/action-feedback.ts';
 import { methodHarness } from './method-harness.ts';
 
 describe('272 Fix 4: compass/tracker BossBar jitter suppression', () => {
+  it('keeps a full tracking bar out of progress and suppresses boundary jitter until a real crossing', () => {
+    const r = methodHarness('1.21.1');
+    try {
+      const emit = vi.spyOn(r.world as never as { emit(...args: unknown[]): unknown }, 'emit').mockImplementation(() => undefined);
+      (r.world as never as { hookBotEvents(bot: unknown): void }).hookBotEvents(r.bot);
+      const marker = (distance: number, name = '客商') => `${name} ↑ ${distance}格 维度(world) -30, 44, -135`;
+      const raw = { entityUUID: 'compass', title: { text: marker(80) }, health: 1 };
+      Object.assign(r.bot, { bossBars: { tracker: raw } });
+      r.bot.emit('bossBarCreated', raw);
+      for (const distance of [49, 48, 47, 50, 47]) {
+        raw.title.text = marker(distance);
+        r.bot.emit('bossBarUpdated', raw);
+      }
+      expect(emit).toHaveBeenCalledTimes(1);
+      const hud = r.world.requestFacts()!.parts?.find(p => p.key === 'hud')?.text ?? '';
+      expect(hud).toContain(marker(47));
+      expect(hud).not.toContain('100%');
+      expect(readBossBarHud({ tracker: raw })[0].progress).toBe(1);
+      for (const title of [marker(43), marker(49, '铁匠'), marker(12,'铁匠')]) {
+        raw.title.text = title;
+        r.bot.emit('bossBarUpdated', raw);
+      }
+      expect(emit).toHaveBeenCalledTimes(4);
+      for (const [,text] of emit.mock.calls) {
+        expect(text).toContain('导航');
+        expect(text).not.toContain('100%');
+      }
+    } finally { r.close(); }
+  });
+
   const bar = (title: string, id = 'tracker-1', progress = 1): BossBarReading => ({
     id,
     title,
