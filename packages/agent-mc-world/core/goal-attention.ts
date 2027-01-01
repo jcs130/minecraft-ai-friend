@@ -288,13 +288,20 @@ export function daytimeNocturnalGoalCue(
 /** Read the stored board only after stronger checks (stock, project, team)
  * had no result. An unrelated revision cannot make the other blocked rows
  * disappear. Never expose the revision itself or authorize a retry. */
-export function independentBlockedPeers(board:readonly MinecraftGoal[], now:number) {
+export function independentBlockedPeers(board:readonly MinecraftGoal[], now:number,
+    local?: { world: string; excluded?: ReadonlySet<number> }) {
   if (board.length<2 || !board.every(g=>g.status==='blocked' && !g.blueprint && !g.projectId &&
       !g.siteId && !g.structureId && !g.delivery && g.blockedSince && g.blockedSince<=now)) return;
   const pending=board.filter(g=>g.recheckHold);
-  if (pending.length!==1 || pending[0].recheckHold!==true || pending[0].evidenceScope ||
-      pending[0].blockerKind!=='other' || (pending[0].revision??1)<2) return;
-  return board.filter(g=>!g.recheckHold).map(g=>g.slot).sort((a,b)=>a-b);
+  if (!pending.length || pending.some(g=>g.recheckHold!==true || g.blockerKind!=='other' ||
+      !Number.isSafeInteger(g.revision) || (g.revision??1)<2)) return;
+  // Mixed boards include an explicit pause. Do not arbitrate overlapping holds
+  // there. On a fully blocked board the world has already checked higher
+  // priority work: only an ordinary, local, unbound peer may supply a hint.
+  if (!local && (pending.length!==1 || pending[0].evidenceScope)) return;
+  const peers=board.filter(g=>!g.recheckHold && (!local || (!g.evidenceScope &&
+    !local.excluded?.has(g.slot) && !goalRegionIssue(g.plan,local.world))));
+  if (peers.length) return peers.map(g=>g.slot).sort((a,b)=>a-b);
 }
 
 /** Classify stored rows, never turn a reservation into a runnable goal.

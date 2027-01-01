@@ -175,3 +175,50 @@ it.each(['1.21.1','1.21.11'])('keeps a paused slot and a revised blocker out of 
     }
   } finally {detach();r.close();}
 });
+
+it.each(['1.21.1','1.21.11'])('does not lose an unbound prerequisite behind multiple held revisions on %s',version=>{
+  const r=methodHarness(version), b=r.bot as unknown as Bot, w=r.world as any;
+  const detach=installWorldIdentity(b);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:valley'}});
+    const board=w.goalTable().list;
+    const row=waitingBoard()[0];
+    board.push(...[1,2,3,4].map(slot=>({...row,slot,text:'errand '+slot,blockedSince:1000+slot,revision:slot+1,
+      ...([2,4].includes(slot)?{evidenceScope:'job:'+slot}:{}),
+      ...(slot<=2?{recheckHold:true}:{}),blockerReason:'saved wait '+slot})));
+    // A server may reject old assignments at admission. It never promotes
+    // other rows, even when the remaining slot is unbound and in this world.
+    const read=()=>r.world.requestFacts()!;
+    const before=JSON.stringify(board);
+    expect(read().idleWork?.independentWhileDeferred).toEqual([3]);
+    w.goalConflict=(_:unknown,_owners:unknown,slot:number)=>[1,4].includes(slot)?'outdated terms':null;
+    board.reverse();
+    const f=read(),now=f.performanceActivity!.observedAt;
+    expect(f.idleWork?.independentWhileDeferred).toEqual([3]);
+    expect(f.idleWork?.goal).toBeUndefined();
+    expect(f.idleWork?.recheck).toBeUndefined();
+    const policy=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+    for (const nowMs of [now-120000, now-110000, now-90000, now-60000])
+      policy.sample({nowMs,busy:false,ready:true,recheck:true});
+    for (const guard of [{engaging:true},{windowId:0},{submerged:true},{collaboration:{phase:'wait'}}])
+      expect(policy.takeIdleRecovery({...f,readiness:{...f.readiness!,...guard}} as any,now,true,true)).toBeUndefined();
+    const hint=policy.takeIdleRecovery(f,now,true,true);
+    expect(hint?.note).toContain('保留暂缓事项');
+    expect(hint?.note).not.toMatch(/#1|#2|#4|saved wait|resume/);
+    expect(policy.takeIdleRecovery(f,now,true,true)).toBeUndefined();
+    board.reverse();
+    expect(JSON.stringify(board)).toBe(before);
+
+    w.goalConflict=(_:unknown,_owners:unknown,slot:number)=>slot===3?'conflict':null;
+    expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+    w.goalConflict=()=>null;
+    for(const [index,patch] of [[2,{recheckHold:true}],[2,{evidenceScope:'job:3'}],
+      [0,{status:'active'}],[0,{recheckHold:'yes'}],[1,{revision:1}],[1,{blueprint:'site'}],
+      [1,{blockerKind:'dependency'}],[1,{blockedSince:now+86400000}]] as const) {
+      const original=board[index];
+      board[index]={...original,...patch};
+      expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+      board[index]=original;
+    }
+  } finally {detach();r.close();}
+});

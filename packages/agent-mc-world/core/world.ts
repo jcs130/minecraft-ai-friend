@@ -3407,7 +3407,9 @@ export class MinecraftWorld implements World {
         !parts.some(p=>p.key==='commitments'||p.key==='projectRecovery') && !snap.cursorItem &&
         !bot.currentWindow && !bot.inventory?.selectedItem && snap.invSynced && inventoryReadConfirmed(bot) &&
         readWorldIdentity(bot).key && this.goalLoadedRealm===this.realmKey()) {
-      const peers=independentBlockedPeers(this.goals().list,observedAt);
+      const peers=worldKeyForGoals && !attention.adjustment && independentBlockedPeers(this.goals().list,observedAt,{
+        world:worldKeyForGoals, excluded:attention.excludedSlots,
+      });
       if (peers) idleWork={sampledAtMs:observedAt,independentWhileDeferred:peers};
     }
     if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
