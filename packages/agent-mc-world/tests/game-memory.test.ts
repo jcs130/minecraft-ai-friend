@@ -27,6 +27,58 @@ it('reuses identical attributed notes across restarts without refreshing evidenc
   expect(readFileSync(file, 'utf8')).toBe(before);
 });
 
+it('inherits only indexing metadata for an attributed text revision and keeps the expiry fixed', () => {
+  const dir = directory();
+  let now = Date.parse('2026-05-19T10:00:00Z');
+  const book = new GameMemoryBook(dir, () => now);
+  const first = entry(book.execute({ ...note, kind: 'task', ttlClass: 'session', source: {kind:'agent_note'} }, ctx));
+  const original = book.execute({action:'get', id:first.id},ctx).entry as { expiresAt: string };
+  expect(Date.parse(original.expiresAt)).toBeGreaterThan(now);
+  now += 3000;
+  const edit = Object.freeze({ action:'revise', id:first.id, expectedRevision:1, ttlClass:'session',
+    summary:'Checked the channel', content:'One crossing remains', source:{kind:'agent_note',reference:'log:2'} });
+  const saved = book.execute(edit,ctx);
+  expect(entry(saved)).toMatchObject({kind:'task',revision:2,tags:note.tags,
+    expiresAt:original.expiresAt,source:edit.source,content:edit.content});
+  expect(edit).not.toHaveProperty('kind');
+  const reload = new GameMemoryBook(dir, () => now);
+  expect(reload.execute({action:'search',tags:[note.tags[0]]},ctx)).toMatchObject({entries:[{id:first.id,revision:2}]});
+  expect(() => reload.execute(edit,ctx)).toThrow(/Revision conflict/);
+  expect(entry(reload.execute({action:'get', id:first.id, revision:1},ctx)).content).toBe(note.content);
+  now = Date.parse(original.expiresAt);
+  expect(() => reload.execute({...edit, expectedRevision:2, content:'too late'},ctx)).toThrow(/INCOMPLETE_MEMORY_REVISION/);
+});
+
+it('keeps a resource scoped to its actual world and never inherits a source or accepts a scope change', () => {
+  const book = new GameMemoryBook(directory());
+  const first = entry(book.execute({...note,kind:'resource',source:{kind:'agent_note'}},ctx));
+  const edit = {action:'revise', id:first.id, expectedRevision:1, summary:'New count', content:'Recounted',source:{kind:'agent_note'}};
+  const other = {...ctx,dimension:'minecraft:other',dimensionType:ctx.dimension};
+  expect(() => book.execute(edit,other)).toThrow(/INCOMPLETE_MEMORY_REVISION/);
+  expect(() => book.execute(edit,{...ctx,scope:{...ctx.scope,agent:'other'}})).toThrow();
+  for (const extra of [{dimension:null},{tags:[]},{expiresAt:null},{source:undefined},{source:{kind:'hypothesis'}},
+    {kind:''},{kind:null},{verifiedAt:'2026-01-01T00:00:00Z'}]) {
+    expect(() => book.execute({...edit,...extra},ctx)).toThrow();
+  }
+  expect(entry(book.execute(edit,ctx))).toMatchObject({revision:2,kind:'resource',dimension:ctx.dimension,tags:note.tags});
+  // An explicit complete replacement may clear old tags.
+  expect(entry(book.execute({...edit,expectedRevision:2,kind:'resource',tags:[]},ctx))).toMatchObject({revision:3,tags:[]});
+});
+
+it('requires an explicit replacement for linked, attributed, archived and personal memories', () => {
+  const book = new GameMemoryBook(directory());
+  for (const extra of [{kind:'relationship'},{kind:'method'},{kind:'lesson'},{claimKey:'road:span'},
+    {verifiedAt:'2026-01-01T00:00:00Z'},{source:{kind:'hypothesis'}},{tags:['player:fixture']}]) {
+    const first=entry(book.execute({...note,kind:'note',source:{kind:'agent_note'},...extra},ctx));
+    expect(() => book.execute({action:'revise', id:first.id, expectedRevision:1,
+      summary:'update',content:'new details',source:{kind:'agent_note'}},ctx)).toThrow(/INCOMPLETE_MEMORY_REVISION/);
+  }
+  const first=entry(book.execute({...note,kind:'note',source:{kind:'agent_note'}},ctx));
+  book.execute({action:'archive',id:first.id,expectedRevision:1},ctx);
+  expect(() => book.execute({action:'revise',id:first.id,expectedRevision:2,summary:'update',content:'new details',
+    source:{kind:'agent_note'}},ctx)).toThrow();
+});
+
 it('reports all missing revision fields and permits one attributed correction without losing history',()=>{
   const book=new GameMemoryBook(directory()),first=entry(book.execute(note,ctx));
   const draft={action:'revise',id:first.id,expectedRevision:1,summary:'Second observation',content:'Rechecked at task:2'};

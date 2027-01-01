@@ -1,7 +1,9 @@
 import {afterEach,expect,it} from 'vitest';
 import {Vec3} from 'vec3';
 import type {Bot} from 'mineflayer';
-import {pocketExit, recordLocalStall, localStallFailureCount, withRouteScene} from '../core/travel.ts';
+import {installWorldIdentity} from '../core/world-scope.ts';
+import type {RouteProbe} from '../core/skill-context.ts';
+import {repeatedBlockedOrigin,routeNote,pocketExit, recordLocalStall, localStallFailureCount, withRouteScene} from '../core/travel.ts';
 import {SkillBlocked,type SkillContext} from '../core/skill-context.ts';
 import {parseGoal,applyGoal,type GoalTable} from '../core/goal-board.ts';
 import type {GoalProbeContext} from '../core/goal-plan.ts';
@@ -31,7 +33,7 @@ function corner(){
     return Object.assign(block,{name,type:type.id,stateId:type.defaultState,boundingBox:solid?'block':'empty',
       shapes:solid?[[0,0,0,1,1,1]]:[]});
   };
-  return {bot,cells};
+  return {bot,cells,exec:h.exec};
 }
 const target={x:-3,y:64,z:1};
 it('locates the one safe level exit without moving or treating the structure as reached',()=>{
@@ -136,4 +138,73 @@ it('warns before leaving a high ridge even without a confirmed next landing',()=
   expect(survey.read(bot,'own',1100,aim)?.at).toBeUndefined();
   expect(survey.read(bot,'own',1100,{minimumY:85})).toBeUndefined();
   expect(survey.read(bot,'other',1100,aim)).toBeUndefined();
+});
+
+function stranded(){
+  const {bot,cells,exec}=corner();
+  installWorldIdentity(bot);
+  const enter=(name:string)=>bot._client.emit('respawn',{worldState:{name}});
+  enter('minecraft:overworld');
+  const probes:RouteProbe[]=([ 'style','dig','walk' ] as const).map(profile=>({
+    profile,status:'noPath',visited:1,steps:0,place:0,breaks:0,endDist:14,
+  }));
+  const far={x:20,y:64,z:1};
+  const fail=(at=far, rows=probes, still=true, escaping=false, code:SkillBlocked['code']='pathfinder-no-path')=>{
+    const ctx={probeRoutes:()=>rows,escape:{active:escaping}} as unknown as SkillContext;
+    const note=routeNote(bot,ctx,at);
+    return withRouteScene(bot,ctx,new SkillBlocked('failed',[],'local',code),at,note?[note]:[],
+      undefined,{},still) as SkillBlocked;
+  };
+  return {bot,cells,exec,fail,enter,probes,far};
+}
+
+it('distinguishes a blocked origin across headings from an unreachable destination and keeps the escape route open',()=>{
+  const {bot,fail,far}=stranded();
+  const first=fail();
+  expect(first.message).toContain('起点');
+  expect(first.scene.join(' ').match(/一步都迈不出去/g)).toHaveLength(3);
+  expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  fail({x:1,y:66,z:-7});
+  const last=Date.now();
+  expect(repeatedBlockedOrigin(bot,{x:-38,z:3},last+18000)).toContain('原目标');
+  expect(repeatedBlockedOrigin(bot,{x:2,z:0},last+18000)).toBeNull();
+  expect(repeatedBlockedOrigin(bot,far,last+20001)).toBeNull();
+  expect(localStallFailureCount(bot,far)).toBe(0);
+});
+
+it('requires all three distinct probes, a final owned noPath, a stationary body and a known neighborhood',()=>{
+  const {bot,fail,far,probes,cells}=stranded();
+  fail();
+  for(const sample of [{status:'timeout' as const},{visited:0},{visited:2},{visited:undefined},
+    {steps:1},{profile:'dig' as const}]) {
+    fail(far,[{...probes[0]!,...sample},...probes.slice(1)]);
+  }
+  fail(far,probes.slice(0,1));
+  fail(far,probes,false);
+  fail(far,probes,true,true);
+  fail(far,probes,true,false,'noStand');
+  expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  cells.set('1,64,0','unknown');
+  fail();fail();
+  expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+});
+
+it('drops origin evidence on escape, terrain edit, capability change or world switch',()=>{
+  const {bot,fail,far,cells,enter}=stranded();
+  const arm=()=>{ fail();fail();expect(repeatedBlockedOrigin(bot,far)).toBeTruthy(); };
+  arm(); cells.delete('-1,64,0'); expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  arm(); bot.entity.position.x+=.5;expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  arm(); bot.inventory.items=()=>[{type:1,count:1}] as ReturnType<typeof bot.inventory.items>; expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  arm(); enter('example:second'); expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+  arm(); expect(repeatedBlockedOrigin(bot,far,Date.now(),'sneak')).toBeNull();
+  arm(); bot.entity.isInWater=true;expect(repeatedBlockedOrigin(bot,far)).toBeNull();
+});
+
+it('rejects another long planar walk at admission without dispatch, but admits a short local exit',()=>{
+  const {exec,fail}=stranded();
+  fail();fail({x:-6,y:64,z:-18});
+  const denied=exec.submitDetailed([{skill:'goto',at:[22,0,-15],groundY:true}],'append');
+  expect(denied.accepted).toBe(false);
+  expect(JSON.stringify(denied)).toContain('navigation.stalled-departure');
+  expect(exec.submitDetailed([{skill:'goto',at:[3,64,0]}],'append').accepted).toBe(true);
 });

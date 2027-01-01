@@ -35,7 +35,7 @@ import { navigationInteractionFailureOf } from './hand-interaction.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
 import { headWaterObservation, waterAtPoint } from './water-observation.ts';
 import type { MovementPosture } from './policy.ts';
-import { readWorldIdentity } from './world-scope.ts';
+import { nativeWorldEpoch, readWorldIdentity } from './world-scope.ts';
 import { recentLanding } from './escape-landing.ts';
 import { withFloatingHullCollision, floatingBoatUnderfoot, type FloatingSupport, groundedBoatHulls, isChestBoatEntityName, overlapsBoatHull } from './boat-entities.ts';
 
@@ -706,6 +706,8 @@ export function placementExitRisk(bot: Bot, cell: Cell): string | null {
   return null;
 }
 
+const PRE_ROUTE_HEAD = '出发前按三种走法的试算:';
+
 /** 试算菜单渲染:goto 的 dryRun、走不到的受阻现场、代价偏高时的完成回执共用同一份文本 */
 export function renderRouteMenu(
   probes: RouteProbe[],
@@ -808,7 +810,7 @@ export function withRouteScene(
   extra: string[] = [],
   /** 这一趟实际下达的目标;水平行军必须递进来,否则试算判的是另一个目标 */
   goal?: InstanceType<typeof goals.Goal>,
-  goto?: { walkOnly?: boolean },
+  goto?: { walkOnly?: boolean; posture?: MovementPosture },
   stationary = false,
 ): unknown {
   if (!(err instanceof SkillBlocked)) return err;
@@ -833,6 +835,11 @@ export function withRouteScene(
       ? Math.hypot(me.x - target.x, me.z - target.z)
       : Math.hypot(me.x - target.x, me.y - target.y, me.z - target.z);
     const menu = renderRouteMenu(probes, target, { startDist, diag });
+    // A final noPath can reuse the exact preflight. Keep one copy with the
+    // target coordinates. Never elide a revised probe or a changed diagnosis.
+    const prior = scene.some(line => line.startsWith(PRE_ROUTE_HEAD))
+      ? scene.indexOf(renderRouteMenu(probes, target, {startDist, diag, head: PRE_ROUTE_HEAD})) : -1;
+    if (prior >= 0) scene.splice(prior, 1);
     if (!err.message.includes(menu) && !err.scene.includes(menu)) scene.push(menu);
   }
   const lead = diagText(diag, goto && !goal ? target : undefined);
@@ -847,7 +854,10 @@ export function withRouteScene(
   if(stationary&&pocket)recordLocalStall(bot,target,Date.now(),true);
   const rise = goto && !waterNote && (diag?.kind === 'noSupport' || diag?.kind === 'noStand')
     ? ascentAlternative(bot,target) : undefined;
-  const parts = [exit, pocket, rise, lead, enclosed, err.message].filter((s): s is string => Boolean(s));
+  const origin = stationary && goto && !ctx.escape?.active && !waterNote
+    && err.source === 'local' && err.code === 'pathfinder-no-path'
+    ? recordBlockedOrigin(bot, probes, goto.posture) : null;
+  const parts = [exit, pocket, origin, rise, lead, enclosed, err.message].filter((s): s is string => Boolean(s));
   const message = parts.reduce((acc, part) => (acc.includes(part) ? acc : acc ? `${acc};${part}` : part), '');
   return new SkillBlocked(message, [...err.scene, ...scene], err.source, err.code ?? routeFailureCode(diag), err.decision);
 }
@@ -903,7 +913,7 @@ export function routeNote(bot: Bot, ctx: SkillContext, target: { x: number; y: n
     throw new SkillBlocked(enclosed ? `${enclosed}\n${menu}` : menu, [], 'local', routeFailureCode(diag));
   }
   if (!routeCostly(style, startDist)) return waterNote;
-  return [waterNote, renderRouteMenu(probes, target, { startDist, diag, head: '出发前按三种走法的试算:' })].filter(Boolean).join('\n');
+  return [waterNote, renderRouteMenu(probes, target, { startDist, diag, head: PRE_ROUTE_HEAD })].filter(Boolean).join('\n');
 }
 
 export interface PathSupportFailure {
@@ -1428,6 +1438,64 @@ function localStallTerrainDigest(bot: Bot, cell: Cell): string {
     }
   }
   return parts.join('|');
+}
+
+// A* can exhaust its open set before leaving the start node. Changing a
+// distant goal cannot add neighbors. Do not use a directional stall or a
+// timeout as proof of this condition, and never count a refused submission.
+interface BlockedOrigin {
+  key: string;
+  at: number;
+  position: Vec3;
+  repeated: boolean;
+}
+const blockedOrigins = new WeakMap<Bot, BlockedOrigin>();
+const BLOCKED_ORIGIN_MS = 20_000;
+const ORIGIN_RECOVERY = '先检查脚下支撑和身侧开口，向可达空地短移 1–3 格；仍出不去就查当前服允许的脱困或返程方式，脱困后续原目标。';
+
+function originKey(bot: Bot, posture?: MovementPosture): string | null {
+  const epoch = nativeWorldEpoch(bot);
+  if (!epoch || typeof bot.inventory?.items !== 'function' || !bot.entity.onGround
+    || bot.entity.vehicle || (bot as Bot & {vehicle?:unknown}).vehicle
+    || flightState(bot).flying || bodyInWater(bot)) return null;
+  const p = bot.entity.position.floored();
+  const terrain = localStallTerrainDigest(bot, p);
+  if (!terrain || terrain.includes('?')) return null;
+  return JSON.stringify([epoch, p.x, p.y, p.z, terrain, sneakDeparture(bot, posture),
+    bot.health, bot.food, bot.heldItem?.type, bot.inventory.items().map(i => [i.type, i.count])]);
+}
+
+function matchesOrigin(bot: Bot, entry: BlockedOrigin, key: string | null, now: number): boolean {
+  return key === entry.key && now >= entry.at && now - entry.at < BLOCKED_ORIGIN_MS
+    && bot.entity.position.distanceTo(entry.position) < .35;
+}
+
+function recordBlockedOrigin(bot: Bot, probes: RouteProbe[] | null | undefined, posture?: MovementPosture): string | null {
+  if (!probes || probes.length !== 3 || new Set(probes.map(p => p.profile)).size !== 3
+    || !probes.every(p => p.status === 'noPath' && p.visited === 1 && p.steps === 0)) {
+    blockedOrigins.delete(bot);
+    return null;
+  }
+  const key = originKey(bot, posture);
+  if (!key) { blockedOrigins.delete(bot); return null; }
+  const previous = blockedOrigins.get(bot);
+  const at = Date.now();
+  const repeated = !!previous && matchesOrigin(bot, previous, key, at);
+  blockedOrigins.set(bot, {key, at, position:bot.entity.position.clone(), repeated});
+  return '三种走法均只展开起点，尚不能判断远处终点是否可达。' + ORIGIN_RECOVERY;
+}
+
+export function repeatedBlockedOrigin(bot: Bot, target: {x:number;z:number}, now = Date.now(),
+  posture?: MovementPosture): string | null {
+  const entry = blockedOrigins.get(bot);
+  if (!entry) return null;
+  if (!matchesOrigin(bot, entry, originKey(bot, posture), now)) {
+    blockedOrigins.delete(bot);
+    return null;
+  }
+  const p = bot.entity.position;
+  if (!entry.repeated || Math.hypot(target.x-p.x, target.z-p.z) <= 4) return null;
+  return '连续两次在起点没有可走的第一步，暂缓换远处坐标重试。' + ORIGIN_RECOVERY;
 }
 
 function stallKey(bot: Bot, target: { x: number; z: number }, posture?: MovementPosture): {

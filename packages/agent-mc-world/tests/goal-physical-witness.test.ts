@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
 import { restoreGoalCheckpoint } from '../core/goal-checkpoint.ts';
-import { goalPlanSummary, judgmentNeedsReview, type GoalProbeContext } from '../core/goal-plan.ts';
+import { coordinateGoalPlan, goalPlanSummary, judgmentNeedsReview, type GoalProbeContext } from '../core/goal-plan.ts';
 import { observedEffect } from '../core/observed-effect.ts';
 import type { EffectSample } from '../src/contracts/observed-effect.ts';
 
@@ -148,6 +148,75 @@ it('reads the actual meal outcome and consumes its evidence only once within a p
   expect(progress(copy(t))).toBe(2);
 });
 
+const sourceAction = {do:'从箱子 [31,68,124] 取出一份面包', judgment:'按箱子所在格与净增量确认'};
+function taken(item='bread',when=140,world=dimension,x=31,after=2) {
+  const reading=(at:number,n:number):EffectSample=>({at:iso(at),target:{name:'chest',stateId:1234},inventory:{[item]:n},position:[31,68,123]});
+  return {at:when+1,steps:[{skill:'take',outcome:'ok',observedEffect:
+    observedEffect('take',world,[x,68,124],reading(when-4,1),reading(when,after))}]};
+}
+
+it('does not credit a pre-existing item as a withdrawal or a subsequent meal',()=>{
+  const compound='从补给箱领取面包并食用一份';
+  for(const text of [compound,'从指定补给箱中取出一份面包','先从箱子拿面包，再吃掉一个','取出面包并吃掉','Take bread from the chest and eat it','Withdraw one bread from a barrel']){
+    const t:GoalTable={list:[]};
+    expect(act(t,{add:{text:'补给',plan:[{do:text,verify:bag}]}})).toMatch(/取出|领取|进食/);
+    expect(t.list).toHaveLength(0);
+  }
+  const t:GoalTable={list:[]};
+  expect(act(t,{add:{text:'补给',plan:[{do:compound,judgment:'箱子有面包'}]}})).toMatch(/分开|拆分/);
+  expect(act(t,{add:{text:compound,plan:[{do:'备好面包',verify:bag}]}})).toMatch(/分开|拆分/);
+  expect(t.list).toHaveLength(0);
+  for(const text of ['背包至少有一份面包','储备面包，饿了再吃','面包不够时从箱子取','从箱子取或自己制作面包','与朋友讨论从箱子取面包','备好供别人食用的面包','Prepare bread to eat later','Carry bread from a chest or craft it']) {
+    expect(board([{do:text,verify:bag}]).list).toHaveLength(1);
+  }
+});
+
+it('retains old stock-only goals after reload but invalidates the mismatched evidence',()=>{
+  const t=board([{do:'准备好食物',verify:bag}]);
+  const step=t.list[0]!.plan!.steps[0]!;
+  const prior=ctx({inventoryReady:()=>true,world:{inventory:()=>new Map([['bread',1]])} as GoalProbeContext['world']});
+  expect(coordinateGoalPlan(t.list[0]!.plan!,prior).completed).toBe(1);
+  step.do='从补给箱拿出面包并吃掉一份';
+  const resumed=copy(t);
+  expect(resumed.list[0]?.plan?.steps[0]?.do).toBe(step.do);
+  expect(progress(resumed)).toBe(0);
+  expect(act(resumed,{done:1},500)).toContain('分开');
+  expect(resumed.list).toHaveLength(1);
+});
+
+it('requires withdrawal in this plan and at the requested container before crediting a separate meal',()=>{
+  const t=board([sourceAction,food],'从补给箱领取面包并食用一份');
+  const note='从箱子取到了面包，随身 1→2';
+  const failed=taken();failed.steps[0]!.outcome='fail';
+  const pickup=taken();pickup.steps[0]!.skill='pickup';
+  const wrong=taken();wrong.steps[0]!.observedEffect.before.target!.name='barrel';
+  for(const report of [failed,pickup,wrong,taken('apple'),taken('bread',88),taken('bread',140,'minecraft:other'),taken('bread',140,dimension,32),taken('bread',140,dimension,31,1),meal()]){
+    expect(mark(t,note,ctx({productionReports:()=>[report]}))).toContain('取出');
+    expect(progress(t)).toBe(0);
+  }
+  const reports=ctx({productionReports:()=>[taken(),meal()]});
+  mark(t,note,reports);expect(progress(copy(t))).toBe(1);
+  expect(mark(t,'已吃了一份面包',ctx({productionReports:()=>[taken()]}),2)).toContain('进食');
+  mark(t,'已吃下一份面包，背包 2→1',reports,2);expect(progress(copy(t))).toBe(2);
+  const other=copy(t);
+  other.list[0]!.plan!.steps[0]!.do='从箱子 [29,68,124] 取出一份面包';
+  expect(progress(copy(other))).toBeLessThan(2);
+});
+
+it('rejects double spending and out-of-order take and eat receipts even on reloaded plans',()=>{
+  const take={do:'从箱子取出面包',judgment:'见到取出回执'};
+  const t=board([take,take,food]);
+  const reports=ctx({productionReports:()=>[taken(),meal(),taken('bread',180)]});
+  mark(t,'已取出面包 1→2',ctx({productionReports:()=>[taken()]}));
+  const restarted=copy(t);expect(progress(restarted)).toBe(1);
+  mark(restarted,'旧读数不能算第二次取出面包',reports,2,450);expect(progress(restarted)).toBe(1);
+  mark(t,'再次取出面包 1→2',ctx({productionReports:()=>[taken()]}),2);expect(progress(t)).toBe(1);
+  const result=mark(t,'第二次从箱子取出面包',reports,2);expect(progress(t),result).toBe(2);
+  mark(t,'已经吃掉一块',reports,3);expect(progress(t)).toBe(2);
+  mark(t,'现在吃掉一块，库存 2→1',ctx({productionReports:()=>[meal('bread',190)]}),3);
+  expect(progress(copy(t))).toBe(3);
+});
+
 it('keeps the height objective separate from collecting directions and meeting',()=>{
   const t:GoalTable={list:[]};
   expect(act(t,{add:{text:title,plan:[food,meet]}})).toContain('Y≥120');
@@ -240,3 +309,39 @@ it('samples the active player in sight rather than a roster entry, camera, spoof
   entities[2]={...peer};expect(w.read()).toBeUndefined();entities[2]=peer;
   peer.position.y+=8;expect(w.read()).toBeUndefined();
 },30_000);
+
+
+const acceptance={do:'到场提交验收',judgment:'复核后 ready=true 或验收通过'};
+it('does not advance to delivery while a required check is negative, even after reload',()=>{
+  for(const note of [
+    '开关已经操作，实测输出 0/2，未通过',
+    '读回 {"ready":false}。下一步检查接线。',
+    '验收失败，等修好再验收通过',
+    '验收未通过，接下来先修电路',
+    'check result: ready=false, still blocked',
+  ]){
+    const t=board([acceptance]);
+    const issue=mark(t,note,ctx());
+    expect(progress(t),note).toBe(0);
+    expect(issue).toMatch(/验收|通过/);
+    const saved=board([acceptance]);
+    mark(saved,'收到 ready=true，现场验收通过',ctx());
+    expect(progress(saved)).toBe(1);
+    (saved.list[0]!.plan!.steps[0]!.evidence as {note:string}).note=note;
+    const restored=copy(saved);
+    expect(progress(restored)).toBe(0);
+    expect(judgmentNeedsReview(restored.list[0]!.plan!.steps[0]!)).toBe(true);
+  }
+});
+it('keeps a completed diagnosis distinct from approval, and allows later positive evidence',()=>{
+  for(const [step,note] of [
+    [acceptance,'原先未通过；修复后实测 ready=true'],
+    [acceptance,'最初 ready=false，复验已通过'],
+    [{do:'观察现场',judgment:'查明是否验收通过，记录失败也算'},'查明故障，验收未通过'],
+    [{do:'核对输出',judgment:'如实记录验收结果'},'检查过了，输出 0/2，未通过'],
+  ] as const){
+    const t=board([step]);
+    const result=mark(t,note,ctx());
+    expect(progress(t),result).toBe(1);
+  }
+});
