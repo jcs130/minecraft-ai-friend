@@ -816,7 +816,10 @@ export function goalStockText(readings: readonly GoalStockReading[], accounted: 
 /** Numeric stock in an old title is not an observation. Only project it for
  * display, leaving goal identity, wording, checks and all authority unchanged.
  * Never turn a threshold from another slot into this goal's requirement. */
-export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonly GoalStockReading[]) {
+export function stockTitleView(
+  goals: readonly MinecraftGoal[], readings:readonly GoalStockReading[],
+  pending:readonly {slot:number;item:string;carried:number;qualified?:boolean}[]=[],
+) {
   const titles=new Map<number,string>();
   const reasons=new Map<number,string>();
   for (const g of goals) {
@@ -828,9 +831,13 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
       const prefix = [held?.current, now && '随身'+now].filter(Boolean).join('，');
       reasons.set(g.slot, (prefix ? prefix+'；' : '') + '受阻时：' + reason);
     }
-    if (!/\d/u.test(g.text)) continue;
-    const seen=readings.filter(r=>r.slots.includes(g.slot) &&
-      (r.placementSlots?.includes(g.slot) || [zhName(r.item),r.item].some(n => g.text.includes(n))));
+    // A manually judged "make and install" step has no quantity probe. Show
+    // already held items before the historical title, including on handoff.
+    // Keep these selections out of bills, progress tests and the item ledger.
+    const heldNow=pending.filter(r=>r.slot===g.slot && r.carried>0);
+    if (!heldNow.length && !/\d/u.test(g.text)) continue;
+    const seen=[...heldNow,...readings.filter(r=>r.slots.includes(g.slot) && !heldNow.some(h=>h.item===r.item) &&
+      (r.placementSlots?.includes(g.slot) || [zhName(r.item),r.item].some(n => g.text.includes(n))))];
     if (!seen.length) continue;
     const compact=seen.slice(0,3).map(r=>zhName(r.item)+(r.qualified?'符合条件':'')+'×'+r.carried).join('、');
     // Mark the *whole* narrative as historical. It may also mention chest

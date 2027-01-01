@@ -568,3 +568,57 @@ it('publishes pending transfer review only with the latest local, qualified inve
   w.goalInventoryContext=()=>undefined;
   expect(w.reviewBulkTransfer()).toEqual([]);
 });
+
+it('heads the goal with a pending deliverable already in the bag even without a numeric criterion',()=>{
+  const g=goal({status:'active',kind:null,text:'制作并安装开关，出发时随身无拉杆'},'安装后核对通断');
+  g.plan.steps[0]!.do='合成并安装拉杆';
+  const bag=new Map([['lever',1]]);
+  const ctx={dimension:'minecraft:overworld',inventoryReady:()=>true,world:{inventory:()=>bag}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
+    bridge:{bot:{inventory:{},registry:{itemsByName:{lever:{}}}}},goalInventoryContext:()=>ctx,
+    goals:()=>({list:[g]}),
+  });
+  const before=structuredClone(g);
+  expect(w.displayGoals([g])[0].text).toBe('随身拉杆×1；登记时：'+g.text);
+  expect(w.liveGoalStock([g])).toEqual([]);
+  expect(w.liveGoalStock([g],'display')).toEqual([]);
+  expect(w.missingGoalStock()).toEqual([]);
+  expect(g).toEqual(before);
+  bag.set('lever',2);
+  expect(w.displayGoals([g])[0].text).toContain('随身拉杆×2');
+  bag.clear();
+  expect(w.displayGoals([g])[0].text).toBe(g.text);
+  expect(g.plan.steps[0]!.state).toBe('pending');
+});
+
+it('uses one scoped reading per view, never leaking a later step across slots or worlds',()=>{
+  const make=(slot:number)=>goal({slot,status:'active',kind:null,text:'安装开关，昨天随身木棍×2，手里无拉杆'},'通断实测');
+  const a=make(1),b=make(2),c=make(3);
+  for(const g of [a,b,c])g.plan.steps[0]!.do='合成并安装拉杆';
+  b.plan.steps[0]!.do='检查线路';
+  let reads=0;
+  const ctx:any={dimension:'minecraft:overworld',inventoryReady:()=>true,world:{inventory:()=>{reads++;return new Map([['lever',2],['stick',5]])}}};
+  const bot:any={inventory:{},registry:{itemsByName:{lever:{},stick:{}}}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
+    bridge:{bot},goalInventoryContext:()=>ctx,
+  });
+  const slots=()=>w.displayGoals([a,b,c]).map((v:MinecraftGoal)=>v.text);
+  const first=slots();
+  expect(reads).toBe(1);
+  expect(first[0]).toMatch(/^随身拉杆×2、木棍×5；登记时/u);
+  expect(first[1]).not.toContain('拉杆×');
+  expect(first[2]).toBe(first[0]);
+  ctx.eligibleStock=new Map([['lever',1]]);
+  expect(slots()[0]).toContain('随身拉杆符合条件×1');
+  w.extensionOtherAssignment=()=>true;
+  expect(slots()[0]).not.toContain('拉杆符合条件×');
+  w.extensionOtherAssignment=undefined;
+  bot.inventory.selectedItem={name:'lever'};
+  expect(slots()[0]).toBe(a.text);
+  bot.inventory.selectedItem=null;
+  ctx.inventoryReady=()=>false;
+  expect(slots()[0]).toBe(a.text);
+  ctx.inventoryReady=()=>true;
+  a.signAnchor={x:7,y:0,z:3,dimension:'minecraft:other'};
+  expect(slots()[0]).not.toContain('拉杆符合条件×');
+});
