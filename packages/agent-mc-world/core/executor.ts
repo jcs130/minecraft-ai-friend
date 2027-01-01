@@ -1363,7 +1363,12 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         releaseWalkOnly();
         releasePosture();
       }
-      if (!e.isValid) return `${call.name} 不见了,停止跟随`;
+      checkAbort(ctx);
+      // Losing a tracked entity says nothing about arrival or the party's
+      // intent. In particular, do not run steps that depend on a rendezvous.
+      if (!e.isValid) throw new SkillBlocked(
+        call.name+' 已离开追踪范围，跟随中断，未核实会合。先核对同伴的当前位置或联系对方，勿按旧地标推测去向。',
+        [], 'local', 'target-not-visible');
       throw new Aborted(ctx.abortedBy?.() ?? null);
     }
     case 'flee': {
@@ -5212,12 +5217,20 @@ export class Executor {
 
   private impossibleMealNote(steps:readonly SkillCall[], mode:QueueMode): (TaskAdmissionRejection & {text:string}) | null {
     const first=steps[0];
-    if (first?.skill!=='eat' || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
+    if (first?.skill!=='eat') return null;
+    // A checkpoint interrupts this leg before any pending supply steps.
+    // Preserve ordinary deferred meals after a pickup, craft or transfer.
+    const deferred=mode!=='now' && !!(this.task || this.frozen || this.queue.length || this.checkpointDrain);
+    if (deferred && !(mode==='afterCheckpoint' && this.task && !this.task.program &&
+        !this.frozen && !this.checkpointDrain && !this.queue.length &&
+        ['goto','follow','swim','follow_route'].includes(this.task.steps[this.task.stepIndex]?.skill??''))) return null;
     const bot=this.opts.getBot();
     if (!bot?.inventory || bot.currentWindow || !inventoryReadConfirmed(bot)) return null;
     const note=precheckSteps(bot,[first],this.precheckDeps(bot))[0]?.note;
     if (!note || note.level !== 'hard') return null;
-    if (note.rule === 'eat.unavailable' || note.rule === 'eat.namedUnconfirmed')
+    if (deferred && note.rule!=='eat.unavailable' && note.rule!=='eat.notFood') return null;
+    if (note.rule === 'eat.notFood' && !bot.registry?.foodsByName) return null;
+    if (note.rule === 'eat.unavailable' || note.rule === 'eat.namedUnconfirmed' || note.rule === 'eat.notFood')
       return {rule:note.rule,kind:'correction',text:note.text+' 本单未入队，不打断当前动作。'};
     if (!['eat.noStock','eat.none'].includes(note.rule)) return null;
     return {rule:'eat.missingItem',kind:'correction',

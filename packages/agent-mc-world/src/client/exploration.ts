@@ -6,7 +6,7 @@ import type { ToolDef, ToolOutcome, WorldHost, WorldRequestFacts } from './contr
 const headings = Object.keys(DIRECTIONS) as Direction[];
 const schema = {
   type: 'object', additionalProperties: false, properties: {
-    direction: { type: 'string', enum: headings, description: '大致探索方位；省略方向和终点时由快决策选方向。' },
+    direction: { type: 'string', enum: headings, description: '探索方位，北−Z 南+Z 东+X 西−X。已知终点用 at。' },
     distance: { type: 'integer', minimum: 4, maximum: 256, description: '方位探索的距离（格），默认 32。' },
     at: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'integer' }, description: '目的地 [x,z] 或精确落脚格 [x,y,z]，不是起点。容器用 take/stow/use，靠近用 goto.within。按方向探路省略 at。' },
     goal: { type: 'string', maxLength: 160, description: '本次探索意图，如寻找可落脚的林地。' },
@@ -31,6 +31,30 @@ function heightAsDepth(intent:Extract<Parsed,{goal:string}>,position:readonly nu
     ' 格，并不能指定 Y='+y+'。就近找坡可只传 explore.goal，已核实落脚格用 [x,y,z]。确要远行可在 goal 写明 Z='+z+'。';
   return {failed:true,text,data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
     errors:[{path:'/explore/at/1',expected:'z coordinate, not y',problem:'ambiguous_height'}]},
+    meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+}
+// A literal destination is evidence of conflicting intent, never authority
+// to substitute a goto. Only challenge an unambiguous, near-opposite leg.
+// Bearings, deliberate detours, multiple waypoints and explicit at stay exact.
+function conflictingHeading(intent:Extract<Parsed,{goal:string}>,position:readonly number[]):ToolOutcome|undefined {
+  const {goal,destinations}=intent, leg=destinations[0];
+  if (destinations.length!==1 || !leg || leg.id==='destination' ||
+      /绕|迂回|避开|避让|折返|途经|经由|中转|先向|先往|先退|反向|detour|\bvia\b|waypoint|avoid/iu.test(goal)) return;
+  const match=/^(?:沿已知路线|按原路|直接|径直|现在|请)?(?:前往|返回|回到|直达|抵达|走到|go to|head to|return to)\s*([（(\[])\s*(-?\d{1,8})\s*[,，]\s*(-?\d{1,8})\s*(?:[,，]\s*(-?\d{1,8})\s*)?([）)\]])/iu.exec(goal);
+  if (!match || !['()','（）','[]'].includes(match[1]!+match[5]!) ||
+      /[（(\[]\s*-?\d/u.test(goal.slice(match[0].length))) return;
+  const x=Number(match[2]), z=Number(match[4]??match[3]);
+  if (Math.abs(x)>=30_000_000 || Math.abs(z)>=30_000_000) return;
+  const sx=Math.floor(position[0]!), sz=Math.floor(position[2]!);
+  const dx=x-sx, dz=z-sz, vx=leg.at[0]!-sx, vz=leg.at[1]!-sz;
+  const distance=Math.hypot(dx,dz), stride=Math.hypot(vx,vz);
+  if (Math.min(distance,stride)<16 || dx*vx+dz*vz> -0.85*distance*stride) return;
+  const example={explore:{at:[x,z]}};
+  const text='未出发。'+leg.label+'，与所写终点方向相反，水平距离将从约'+Math.round(distance)+
+    '增至'+Math.round(Math.hypot(dx-vx,dz-vz))+'格。北−Z 南+Z 东+X 西−X。核实同世界后，接近终点可用 '+
+    JSON.stringify(example)+'，只要求水平接近。确需绕行请写明绕行意图。';
+  return {failed:true,text,data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
+    correction_choices:[example], errors:[{path:'/explore/direction',expected:'bearing toward stated destination or an explicit detour',problem:'opposite_heading'}]},
     meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
 }
 function candidates(value: unknown, position: readonly number[]): Parsed {
@@ -196,7 +220,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         const intent=candidates(args.explore,before.position);
         if ('error' in intent) return invalidExplore(intent.error,'/explore',
           Object.keys(args).length===1 ? args.explore : undefined,before.position);
-        const correction=heightAsDepth(intent,before.position);
+        const correction=heightAsDepth(intent,before.position) ?? conflictingHeading(intent,before.position);
         if(correction)return correction;
         // Preserve explicit travel. A matching vertical goal with no geometry
         // may also consider the same verified rise as an open survey.

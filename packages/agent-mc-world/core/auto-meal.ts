@@ -30,6 +30,7 @@ export function registerMealExclusion(bot:Bot, excludes:(stack:FoodStack)=>boole
 export function mealExcluded(bot:Bot, stack:FoodStack):boolean {
   return exclusions.get(bot)?.(stack)===true;
 }
+export const RESERVED_MEAL_NOTE = '当前同名物品都是受保护的特殊变体，在本服不能作为口粮，只限这批。换普通食物。';
 export function reservedFoodOnly(bot:Bot, name:string, stacks:readonly FoodStack[]):boolean {
   if(!exclusions.has(bot))return false;
   const matches=stacks.filter(s=>s.name===name&&s.count>0);

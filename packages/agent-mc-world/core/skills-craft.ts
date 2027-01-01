@@ -1,7 +1,7 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId, ordinaryFullMeal, poisonMealWarning } from './nutrition.ts';
 import { portableStorageAdvice } from './storage-relief.ts';
-import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealKey, namedMealRetryMs, noteMealTrial, pauseAutomaticMeal, usableMealStacks } from './auto-meal.ts';
+import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, RESERVED_MEAL_NOTE, namedMealBlocked, namedMealKey, namedMealRetryMs, noteMealTrial, pauseAutomaticMeal, usableMealStacks } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
  *
@@ -884,7 +884,7 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
   // eat 的 item 是完整物品 id。这里不做后缀或模糊匹配，避免把另一样食物替换进来。
   const stacks = itemsInReach(bot);
   if (!DRINKABLES[itemName] && reservedFoodOnly(bot,itemName,stacks))
-    throw new SkillBlocked('此物品在本服不能作为口粮，未使用。请换普通食物。', [], 'local', 'food-not-consumable');
+    throw new SkillBlocked(RESERVED_MEAL_NOTE, [], 'local', 'food-not-consumable');
   if (!confirm && !DRINKABLES[itemName] && namedMealBlocked(bot, itemName, stacks))
     throw new SkillBlocked('该命名变体上次未扣减且无进食信号，未重试；换普通口粮。'+(edibleInBag(bot)??''),
       [], 'local', 'food-consumption-unconfirmed');

@@ -1,3 +1,4 @@
+import { registerMealExclusion } from '../core/auto-meal.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import type { Bot } from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
@@ -466,4 +467,41 @@ it.each(['combat','environment','airborne','window','foreign-goal'] as const)('d
   await vi.advanceTimersByTimeAsync(2000);
   expect((h.bot as any).consume).toHaveBeenCalledTimes(1);
   expect(h.exec.status().running?.id).toBe(original);
+});
+
+it.each([true,false])('loss of the followed entity blocks the rendezvous and respects explicit dependence=%s',async dependent=>{
+  const h=rig();rigs.push(h);const ally=allyFor(h);
+  h.exec.submit([{skill:'follow',name:'Ally'},{skill:'eat',item:'beef',needs:dependent?[1]:[]}],'append');
+  await vi.advanceTimersByTimeAsync(800);
+  const id=h.exec.status().running!.id;
+  ally.isValid=false;
+  await vi.advanceTimersByTimeAsync(1300);
+  const terminal=h.reports.filter(r=>r.taskId===id&&['done','blocked','cancelled'].includes(r.kind));
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]?.kind).toBe('blocked');
+  expect(JSON.stringify(terminal)).toContain('未核实会合');
+  expect(JSON.stringify(terminal)).toContain('target-not-visible');
+  expect((h.bot as any).consume).toHaveBeenCalledTimes(dependent?0:1);
+  expect(h.exec.status().running).toBeNull();expect(h.bot.pathfinder.goal).toBeNull();
+});
+
+it('a reserved variant or non-food cannot interrupt a travel checkpoint, while a real meal still can',async()=>{
+  const h=rig();rigs.push(h);allyFor(h);
+  h.exec.submit([{skill:'follow',name:'Ally'}],'append');
+  await vi.advanceTimersByTimeAsync(800);
+  const id=h.exec.status().running!.id;
+  registerMealExclusion(h.bot as any,x=>x===h.stack);
+  for (const [item,rule] of [['beef','eat.unavailable'],['not_a_food','eat.notFood']] as const) {
+    expect(h.exec.submitDetailed([{skill:'eat',item}],'afterCheckpoint'))
+      .toMatchObject({accepted:false,rejection:{rule}});
+    await vi.advanceTimersByTimeAsync(500);
+  }
+  expect(h.exec.status().running?.id).toBe(id);
+  expect(h.reports.some(r=>r.taskId===id&&r.kind==='suspended')).toBe(false);
+  expect((h.bot as any).consume).not.toHaveBeenCalled();
+  registerMealExclusion(h.bot as any,()=>false);
+  expect(h.exec.submitDetailed([{skill:'eat',item:'beef'}],'afterCheckpoint').accepted).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((h.bot as any).consume).toHaveBeenCalledTimes(1);
+  expect(h.exec.status().running?.id).toBe(id);
 });
