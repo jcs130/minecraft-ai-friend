@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from .models import ActionReceipt, BodySnapshot
@@ -19,6 +20,8 @@ STEP_INTERVAL = 3
 WALK_TIMEOUT = 30  # NativeMaidBodyActions' maximum lifetime for one walk.
 LOST_GRACE = 15
 BLOCKED_COOLDOWN = 90
+NATIVE_FOLLOW_GRACE = 3
+NATIVE_FOLLOW_LIMIT = 9
 
 
 def _point(value) -> Point | None:
@@ -42,6 +45,29 @@ class _Player:
         if self.distance is not None and self.distance > WALK_RANGE:
             return tuple(a + (b - a) * 32 / self.distance for a, b in zip(origin, self.position, strict=True))
         return self.position
+
+
+def _navigation_stamp(snapshot: BodySnapshot) -> float | None:
+    """The bridge sampled the directory before the optional inventory read."""
+    raw = snapshot.raw
+    if "sampledAt" not in raw:
+        return snapshot.sampled_at.timestamp()
+    try:
+        sampled = datetime.fromisoformat(raw["sampledAt"])
+        if sampled.tzinfo is not None and -1 <= time.time() - sampled.timestamp() <= 5:
+            return sampled.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+@dataclass(frozen=True)
+class _FollowSample:
+    scope: tuple
+    first: float
+    stamp: float
+    distance: float
+    position: Point
 
 
 @dataclass(frozen=True)
@@ -201,6 +227,7 @@ class MaidCompanions:
         self.turn_hash: str | None = None
         self.missing_since: float | None = None
         self.blocked_until: dict[str, float] = {}
+        self._native_follow: _FollowSample | None = None
         self.blocked_walk: _BlockedWalk | None = None
         self.last_observed_target: tuple[str, str, Point] | None = None
         self._pending_rendezvous: tuple[str, str, Point] | None = None
@@ -215,6 +242,7 @@ class MaidCompanions:
         return self.active and self.travel == "teleport" and not self.remote_sent
 
     def _clear(self, status: str):
+        self._native_follow = None
         self.target = None
         self.turn_hash = None
         self.remote_sent = False
@@ -227,6 +255,7 @@ class MaidCompanions:
         self.recent_rendezvous = None
 
     def _alongside(self):
+        self._native_follow = None
         self.status = "alongside"
         if self.travel == "teleport":
             # The chosen spell was for the meeting. Walk behind the person from here.
@@ -386,6 +415,37 @@ class MaidCompanions:
                 and math.floor(pos[1]) == math.floor(player.position[1])
                 and math.dist(pos, player.position) < 2)
 
+    def _yield_to_follow(self, player, raw, stamp, now):
+        """Do not race the native guide as it closes a small gap to its own leader."""
+        guide, follow = raw.get("guideCompanion"), raw.get("follow")
+        if not (self.mode == "follow" and self.travel == "auto" and player.uuid == raw.get("ownerId")
+                and isinstance(guide, dict) and guide.get("source") == "native_player_guide"
+                and guide.get("ownerId") == player.uuid and guide.get("maidId")
+                and guide["maidId"] == raw.get("maidId") and guide.get("following") is True
+                and guide.get("ready") is True and isinstance(follow, dict)
+                and follow.get("active") is True and follow.get("temporaryWait") is False
+                and player.distance is not None and player.distance <= SIGHT_RANGE):
+            self._native_follow = None
+            return False
+        scope = (guide["maidId"], player.uuid, player.dimension, raw.get("generationSha256"),
+                 raw.get("worldUuid"), raw.get("instanceId"))
+        previous = self._native_follow
+        if previous is None or previous.scope != scope or stamp < previous.stamp or now < previous.first:
+            self._native_follow = _FollowSample(scope, now, stamp, player.distance, player.position)
+            return True
+        if stamp == previous.stamp:
+            return True
+        elapsed = now - previous.first
+        # If a party member keeps moving, allow the native AI to keep following.
+        # If it gets stuck, fall back to the existing validated walk on a fresh sample.
+        closing = player.distance <= previous.distance - 1
+        shifting = math.dist(player.position, previous.position) > 2
+        self._native_follow = _FollowSample(scope, previous.first, stamp, player.distance, player.position)
+        if elapsed < NATIVE_FOLLOW_GRACE or (elapsed < NATIVE_FOLLOW_LIMIT and (closing or shifting)):
+            return True
+        self._native_follow = None
+        return False
+
     def next_step(self, snapshot: BodySnapshot | None, *, busy: bool = False, can_teleport: bool = False) -> Step | None:
         """Generate one action from a fresh observation when the host can act."""
         if snapshot is None or not -1 <= time.time() - snapshot.sampled_at.timestamp() <= 5:
@@ -427,6 +487,11 @@ class MaidCompanions:
             return None
         remote = player.distance is None or player.distance > WALK_RANGE
         destination = player.waypoint(origin)
+        stamp = _navigation_stamp(snapshot)
+        if not remote and not direct_cast and (stamp is None or self._yield_to_follow(player, raw, stamp, now)):
+            return None
+        if remote or direct_cast:
+            self._native_follow = None
         if not remote and self.last_goal is not None and math.dist(self.last_goal, player.position) > 4:
             # The previous path may have been cancelled because the person moved.
             # That outcome is not evidence that walking to the new position is blocked.
