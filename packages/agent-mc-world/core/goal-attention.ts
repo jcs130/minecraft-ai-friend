@@ -9,6 +9,26 @@ import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
 
+/** One short-lived review pointer per body. A rejected edit must not
+ * reassign work, turn a draft into a verified goal, or move its evidence. */
+export class GoalRevisionReview {
+  private readonly fromRev: number;
+  private readonly ownerRev: number;
+  constructor(private readonly from: MinecraftGoal, private readonly owner: MinecraftGoal,
+              private readonly world: string, private readonly at: number) {
+    this.fromRev = from.revision ?? 1;
+    this.ownerRev = owner.revision ?? 1;
+  }
+  involves(slot: number) { return slot === this.from.slot || slot === this.owner.slot; }
+  read(goals: readonly MinecraftGoal[], world: string | null, now: number) {
+    if (!world || world !== this.world || now < this.at || now - this.at >= 600_000 ||
+        this.from === this.owner || !goals.includes(this.from) || !goals.includes(this.owner) ||
+        this.fromRev !== (this.from.revision ?? 1) || this.ownerRev !== (this.owner.revision ?? 1)) return;
+    return '#' + this.from.slot + ' 上次改写未生效，所提事项核对原槽 #' + this.owner.slot +
+      ' v' + this.ownerRev + '，勿搬进度。';
+  }
+}
+
 type Encounter = { name: string; uuid: string; at: number };
 
 /** A pack can re-read a previously bound prerequisite, never reissue the action.
@@ -175,7 +195,7 @@ export function copiedPendingPrefix(
  * This projection does not run probes or reselect the foreground task. */
 export function goalContinuity(
   goals: readonly MinecraftGoal[], first: MinecraftGoal | undefined, worldKey: string | null,
-  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string,
+  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string, revisionNote?: string,
 ): GoalContinuity | undefined {
   if (!worldKey || !goals.length) return;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
@@ -250,6 +270,7 @@ export function goalContinuity(
       if (leads.some(s=>s.includes(' ')||s.includes('「'))) focus+=prefix+leads.join('、');
     }
   }
+  if (revisionNote) focus=revisionNote+' · '+focus;
   return {worldKey, focus, index, holds};
 }
 

@@ -90,7 +90,7 @@ import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination,
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { goalClosureMetadata } from './goal-metrics.ts';
-import { createGoalClosureHandler } from '../src/client/goal-closure.ts';
+import { createGoalClosureHandler, type MarkGoalRejection } from '../src/client/goal-closure.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
@@ -232,7 +232,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { copiedPendingPrefix, independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { GoalRevisionReview, copiedPendingPrefix, independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'|'plan'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -2899,9 +2899,14 @@ export class MinecraftWorld implements World {
   /** Derive a view without mutating the saved plan or granting verification.
    * A server pack may recognize two differently worded goals as one exclusive
    * assignment. Generic topic/target equality alone is never a unique ID. */
-  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number, markPackRejection?:()=>void): string | null {
-    const issue = this.extensionGoalAdmission?.(goal, existing, slot);
-    if (issue) { markPackRejection?.(); return issue; }
+  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number, markPackRejection?:MarkGoalRejection): string | null {
+    // Accept only a reference from this exact admission check. A display
+    // label, a copy or a goal from another board cannot select a review.
+    let owner: MinecraftGoal | undefined;
+    const issue = this.extensionGoalAdmission?.(goal, existing, slot, candidate => {
+      owner = existing.find(row => row === candidate);
+    });
+    if (issue) { markPackRejection?.(owner); return issue; }
     // Compare stable attempt identities even if the current goal text no longer
     // names the source. A planning key alone must never attest completion.
     const identity = (g: GoalCandidate) => this.extensionGoalIdentity?.(g) || g.evidenceScope;
@@ -2916,7 +2921,7 @@ export class MinecraftWorld implements World {
       if(parent) return '本次未另开。整段步骤与 #'+parent.slot+' v'+(parent.revision??1)+
         ' 未做的开头相同。接着做原任务，想细化验收用 revise 保留后续步骤。确属另一项目时写明不同 target。';
     }
-    if (duplicate && key) markPackRejection?.();
+    if (duplicate && key) markPackRejection?.(duplicate);
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
   }
@@ -3083,6 +3088,7 @@ export class MinecraftWorld implements World {
     const worldKeyForGoals = this.goalWorld();
     const stockReview = attention.first && goals.includes(attention.first)
       ? currentStockReview(attention.first, inventoryContext, worldKeyForGoals, Date.now()) : undefined;
+    const revisionNote=this.goalRevisionReview?.read(goals,worldKeyForGoals,Date.now());
     const {readings,display:displayGoal} = this.currentGoalView(goals, !!snap.invSynced);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
@@ -3101,7 +3107,7 @@ export class MinecraftWorld implements World {
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (stockReview || attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention,displayGoal,stockReview) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
+        ? goalContinuityLine(attention,displayGoal,stockReview) + (revisionNote?'\n'+revisionNote:'') + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
@@ -3457,7 +3463,7 @@ export class MinecraftWorld implements World {
         + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
-      goalContinuity: goalContinuity(goals,attention.first,worldKeyForGoals,displayGoal,stockReview),
+      goalContinuity: goalContinuity(goals,attention.first,worldKeyForGoals,displayGoal,stockReview,revisionNote),
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
       decisionBoundary: JSON.stringify([this.connectionGeneration, this.decisionPositionEpoch,
         (bot as Bot & { deathLifecycle?: { episodeId?: string; phase?: string } })?.deathLifecycle?.episodeId ?? null,
@@ -7899,7 +7905,8 @@ export class MinecraftWorld implements World {
         }
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;
-        const result = this.goalClosure(args,()=>{rejectedByPack=true;});
+        let review: {slot:number; revision?:number} | undefined;
+        const result = this.goalClosure(args, owner => { rejectedByPack=true; review=owner; });
         if (op.kind === 'query' && op.sightings!=null) return result;
         if (op.kind === 'query') {
           const pending = new Set<string>();
@@ -7944,6 +7951,22 @@ export class MinecraftWorld implements World {
           // Parsing already succeeded. A refused revision, stale run or missing
           // completion proof is not a defect in the proposed argument schema.
           const g='slot' in op?this.goalTable().list.find(row=>row.slot===op.slot):undefined;
+          // A vetoed edit is not a prompt to retry the edited slot. Retain
+          // the admission decision but no cursor pointing at the wrong plan.
+          if (op.kind === 'revise' && rejectedByPack) {
+            const owner = review && this.goalTable().list.find(row => row === review);
+            const world = this.goalWorld();
+            const other = owner && g && owner !== g && world && (g.revision ?? 1) === op.expectedRevision
+              ? { slot:owner.slot, revision:owner.revision ?? 1 } : undefined;
+            this.goalRevisionReview = other && owner && g && world
+              ? new GoalRevisionReview(g, owner, world, Date.now()) : undefined;
+            return { ...result,
+              text: result.text + (other ? '\n本次修改未写入。只核对原槽，不迁移步骤或沿用另一槽的验收。' : ''),
+              data: { ...result.data, changed:false, goalCompleted:false, requestedSlot:op.slot,
+                ...(other ? { reviewGoal:other } : {}) },
+              feedback: { outcomeKind:'fail_precondition' as const, code:'goal.pack.revise',
+                ...(other ? { terminalNoRetry:true as const } : {}) } };
+          }
           const inactive=g&&this.extensionOtherAssignment?.(g,Date.now());
           if(inactive&&(op.kind==='done'||op.kind==='milestone'))return {...result,text:inactive+' '+result.text};
           const pending=g&&goalPlanSummary(g.plan).next;
@@ -8826,7 +8849,8 @@ export class MinecraftWorld implements World {
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const {display}=this.currentGoalView(focus.ordered);
-      const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+      const reviewNote=this.goalRevisionReview?.read(this.currentAssignments(focus.ordered),this.goalWorld(),Date.now());
+      const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(reviewNote?reviewNote+'\n':'')+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
       const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
       const last = this.lastFinishedTask;
@@ -10056,7 +10080,8 @@ export class MinecraftWorld implements World {
 
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
   protected extensionGoalIdentity(_goal: GoalCandidate): string | undefined { return undefined; }
-  protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number): string | null { return null; }
+  protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number,
+    _reviewExisting?: (owner: {slot:number;revision?:number}) => void): string | null { return null; }
   /** Read-only scheduling hint from current evidence. Never changes admission,
    * board revisions, completion checks or recovery permissions. */
   protected extensionGoalDeferral(_goal: Readonly<MinecraftGoal>, _now: number): string | undefined { return undefined; }
@@ -10220,7 +10245,7 @@ export class MinecraftWorld implements World {
     return op;
   }
 
-  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void, onPending?:(taskId:number)=>void): string {
+  protected setGoal(args: Record<string, unknown>, markPackRejection?:MarkGoalRejection, onAccepted?:()=>void, onPending?:(taskId:number)=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
@@ -10567,6 +10592,7 @@ export class MinecraftWorld implements World {
       const g=table.list.find(a=>a.slot===op.slot);
       if(g) this.goalChoice=chooseGoal(this.goalChoice,g,this.explorationScope(this.bridge.bot),Date.now());
     }
+    if (applied && 'slot' in op && this.goalRevisionReview?.involves(op.slot)) this.goalRevisionReview=undefined;
     if (this.goalReviews) {
       if (applied && 'slot' in op) {
         const goal = table.list.find(g => g.slot === op.slot);
@@ -10672,6 +10698,8 @@ export class MinecraftWorld implements World {
       }
     }
     if (op.kind === 'query') {
+      const note=this.goalRevisionReview?.read(this.currentAssignments(table.list),this.goalWorld(),Date.now());
+      if (note) receipt=note+'\n'+receipt;
       const bot = this.bridge?.bot;
       const held = table.list.filter(g => g.status === 'paused' || g.status === 'blocked');
       if (held.length && bot?.entity && !nativeBodyBlockedReason(bot)) {
@@ -11181,6 +11209,7 @@ export class MinecraftWorld implements World {
     };
   }
 
+  private goalRevisionReview?: GoalRevisionReview;
   private goalReviews?: GoalTaskReviews;
   private taskReview(goal: MinecraftGoal, notifyContext?: GoalProbeContext) {
     if (!this.goalReviews?.has(goal) || !this.executor || !this.bridge?.connected || !this.goalWorld()) return;
@@ -14465,6 +14494,7 @@ export class MinecraftWorld implements World {
     this.lastFinishedTask = null;
     this.unresolvedFailure = undefined;
     this.proofReader = undefined;
+    this.goalRevisionReview = undefined;
     this.taskReadouts?.clear();
     this.receiptWindow?.reset();
     this.planningSupport?.reset();
