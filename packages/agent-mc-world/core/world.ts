@@ -9,7 +9,7 @@ import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evid
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
 import { goalCraftOption, goalCraftText } from './goal-craft-option.ts';
-import { reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
+import { pendingTransferReview, reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -232,9 +232,9 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { copiedPendingPrefix, independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
-  Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
+  Partial<Pick<MinecraftGoal, 'at'|'blueprint'|'plan'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
@@ -2911,6 +2911,11 @@ export class MinecraftWorld implements World {
       ? key === identity(other) && !(slot != null && goal.evidenceScope && !other.evidenceScope)
       : !identity(other) && goal.text.trim() === other.text.trim()
         && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
+    if (!duplicate && slot==null && !key && goal.plan && goal.plan.steps.length>=3) {
+      const parent=copiedPendingPrefix(goal,existing.filter(g=>!identity(g)),this.goalWorld());
+      if(parent) return '本次未另开。整段步骤与 #'+parent.slot+' v'+(parent.revision??1)+
+        ' 未做的开头相同。接着做原任务，想细化验收用 revise 保留后续步骤。确属另一项目时写明不同 target。';
+    }
     if (duplicate && key) markPackRejection?.();
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
@@ -6152,6 +6157,16 @@ export class MinecraftWorld implements World {
         || !readWorldIdentity(bot).key) return new Map();
     const rows = goalRequirements(this.goals().list, id=>Object.hasOwn(items,id), ()=>undefined, [], [], items, 'handoff');
     return new Map(rows.map(({item,required})=>[item,required]));
+  }
+
+  /** Extension point for servers offering an undifferentiated "store all".
+   * Fresh, current-world inventory only. This is not a reservation. */
+  protected reviewBulkTransfer(): readonly {item:string;carried:number;slot:number}[] {
+    const bot=this.bridge?.bot, ctx=this.goalInventoryContext();
+    if (!bot?.registry?.itemsByName || !ctx?.dimension || bot.inventory.selectedItem ||
+        ctx.inventoryReady?.()!==true || ctx.world.inventoryReady?.()===false) return [];
+    return pendingTransferReview(this.currentAssignments(this.goals().list),ctx.dimension,
+      bot.registry.itemsByName,goalInventory(ctx));
   }
 
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {

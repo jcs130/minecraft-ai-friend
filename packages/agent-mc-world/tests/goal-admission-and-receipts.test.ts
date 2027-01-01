@@ -736,3 +736,35 @@ it('keeps paused, held, foreign, non-actionable and untrusted entries out of the
   board[0].status='active';
   expect(goalContinuity(board,board[0],'minecraft:overworld')!.focus).not.toContain('备用口粮5');
 });
+
+it('returns the original version when an unbound subplan copies the pending first actions with tighter checks',()=>{
+  const w=setup().world as any;
+  w.goalWorld=()=> 'minecraft:overworld';
+  const head=['准备石料做支架','切割木板做顶棚','安装门口的围栏'].map(action=>({do:action,judgment:'现场查看实物'}));
+  const original={text:'修建山顶木屋并核实入口通行',target:'minecraft:overworld',plan:[...head,{do:'验证来回通行',judgment:'实际走通'}]};
+  w.setGoal({add:original});
+  const before=structuredClone(w.goalTable().list);
+  const subplan=[{do:head[0]!.do,verify:{source:'inventory',item:'stone',count:2}},...head.slice(1)];
+  const proposal={text:'准备山顶木屋所需的前半段材料',plan:subplan};
+  expect(w.setGoal({add:proposal})).toMatch(/#1 v1.*revise.*target/);
+  expect(w.goalTable().list).toEqual(before);
+  expect(w.setGoal({add:{...proposal,target:'east_site'}})).toContain('#2');
+});
+
+it('never equates two jobs by title, short shared steps, a foreign plan, or an extension-owned attempt',()=>{
+  const w=setup().world as any;
+  w.goalWorld=()=> 'minecraft:overworld';
+  const head=['准备石料做支架','切割木板做顶棚','安装门口的围栏'].map(action=>({do:action,judgment:'现场查看实物'}));
+  w.setGoal({add:{text:'修建山顶木屋',plan:[...head,{do:'验证来回通行',judgment:'实际走通'}]}});
+  const old=w.goalTable().list[0];
+  const proposal={text:'山顶木屋材料',plan:{steps:head}};
+  const conflict=()=>w.goalConflict(proposal,[old]);
+  expect(conflict()).toContain('#1');
+  expect(w.goalConflict({...proposal,text:'建造南侧货仓'},[old])).toBeNull();
+  expect(w.goalConflict({...proposal,plan:{steps:head.slice(0,2)}},[old])).toBeNull();
+  for(const patch of [{evidenceScope:'a'},{siteId:'other'},{target:'minecraft:outside'},{status:'blocked'},{status:'paused'}]) {
+    expect(w.goalConflict(proposal,[{...old,...patch}])).toBeNull();
+  }
+  w.extensionGoalIdentity=(g:any)=>g===old?'test:bound':undefined;
+  expect(conflict()).toBeNull();
+});

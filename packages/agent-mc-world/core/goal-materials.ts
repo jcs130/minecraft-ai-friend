@@ -690,6 +690,49 @@ function placementNames(title:string, labels:ReadonlyMap<string,string|null>):st
   return [...ids];
 }
 
+/** A warning for an unspecified bulk transfer only. Pending instructions may
+ * name real stacks without assigning any amount. Never turn those mentions
+ * into a bill, a restriction on deliberate transfers or proof of completion. */
+export function pendingTransferReview(
+  goals: readonly MinecraftGoal[], dimension:string,
+  registry:Readonly<Record<string,unknown>>, carried:ReadonlyMap<string,number>,
+) {
+  const review=new Map<string,{item:string;carried:number;slot:number}>();
+  if (!dimension || !carried.size || !goals.length) return [];
+  const names=stockLabels(registry);
+  for(const g of goals){
+    if((g.status && g.status!=='active') || g.recheckHold || !g.plan?.steps ||
+        (g.signAnchor && g.signAnchor.dimension!==dimension) || goalRegionIssue(g.plan,dimension)) continue;
+    const note=(item?:string|null)=>{
+      if(!item || !Object.hasOwn(registry,item) || review.has(item)) return;
+      const count=carried.get(item);
+      if(count && Number.isSafeInteger(count) && count>0)review.set(item,{item,carried:count,slot:g.slot});
+    };
+    for(const step of g.plan.steps){
+      if(step.state!=='pending' || step.verify?.length || !step.judgment) continue;
+      const action=step.do.trim();
+      if(!/(?:合成|制作|做成|砍成|加工|铺设|放置|安装|搭建|接到|布线|修复|\b(?:craft|smelt|make|place|wire|build|repair)\b)/iu.test(action)
+        || /(?:存入|存放|存箱|丢弃|放回|清理|交付|捐赠|不再|不用|无需|\b(?:deposit|stow|discard|donate|deliver|without)\b)/iu.test(action)) continue;
+      for(const m of action.matchAll(/(?:[a-z0-9_.-]+:)?[a-z0-9_]+|[\u3400-\u9fff]+/giu)){
+        const token=m[0];
+        if(/^[a-z0-9_.-]/iu.test(token)){
+          note(token.toLowerCase().replace(/^minecraft:/u,''));
+          continue;
+        }
+        // Consume the longest registered name even when ambiguous or absent
+        // from the bag. A torch must not match the end of a redstone torch.
+        for(let i=0;i<token.length;){
+          let end=Math.min(token.length,i+20);
+          while(end>i+1 && !names.has(token.slice(i,end)))--end;
+          if(end>i+1)note(names.get(token.slice(i,end)));
+          i=end;
+        }
+      }
+    }
+  }
+  return [...review.values()];
+}
+
 export function goalStockReadings(
   goals: readonly StockGoal[],
   registry: Readonly<Record<string,unknown>>,
