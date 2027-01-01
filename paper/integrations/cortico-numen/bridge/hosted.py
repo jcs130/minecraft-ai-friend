@@ -289,8 +289,7 @@ def single_waypoint(steps, *, allow_radius=False):
         return None
     step = steps[0]
     at = step.get("at")
-    # Only a new submission may use the larger exclusion footprint. Do not
-    # retroactively interpret a radius as a point when retiring an old walk.
+    # Callers must explicitly opt into comparing the complete footprint.
     if "radius" in step and (not allow_radius or type(step["radius"]) is not int
                              or not 1 <= step["radius"] <= 4):
         return None
@@ -376,10 +375,20 @@ def _unconfirmed_walk_fenced(port, parent, step, entry, child, rec):
 
 def stopped_waypoint(port, parent):
     """Retire only occupancy. Never settle a stored arrival from a later position."""
+    import sqlite3
+    try:
+        if lease(port):
+            return _stopped_waypoint_evidence(port, parent)
+    except (KeyError, AttributeError, TypeError, ValueError, IndexError, RuntimeError, sqlite3.Error):
+        return None
+
+
+def _stopped_waypoint_evidence(port, parent):
+    """Historical evidence only. Dispatch still requires a live lease and fresh idle."""
     import hashlib
     import sqlite3
     try:
-        if not lease(port) or not parent or port.body != port.ledger.body:
+        if not parent or port.body != port.ledger.body:
             return None
         journal, body, db = port.action_journal, port.body, port.ledger.db
         action, saved = journal.action(body, parent), journal.receipt(body, parent)
@@ -389,10 +398,10 @@ def stopped_waypoint(port, parent):
                     "arrival_position_unverified", "step_not_verified", "sequence_interrupted_check_original_step_ids"}
                 or saved.data["steps_completed"] != 0 or len(saved.data["outcomes"]) != 1):
             return None
-        step = single_waypoint(action.args["steps"])
         entry = saved.data["outcomes"][0]
         rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
         interrupted = saved.data["reason"] == "sequence_interrupted_check_original_step_ids"
+        step = single_waypoint(action.args["steps"], allow_radius=interrupted)
         delayed = interrupted or saved.data["reason"] == "step_not_verified"
         if (not step or entry["request_id"] != rid
                 or entry["dimension"] != step.get("dimension", entry["dimension"]) or "arrival" in entry):
@@ -450,7 +459,15 @@ def stopped_waypoint(port, parent):
             seq = journal.db.execute("SELECT id FROM dispatch WHERE body=? AND rowid >= "
                                      "(SELECT rowid FROM dispatch WHERE body=? AND id=?) ORDER BY rowid LIMIT 2",
                                      (body, body, parent)).fetchall()
-            return step["at"] if seq == [(parent,), (rid,)] else None
+            if seq != [(parent,), (rid,)]:
+                return None
+            if "radius" in step:
+                if (set(action.args) != {"steps"} or step.get("dimension") != entry["worldKey"]
+                        or entry.get("worldUuid") is not None or entry.get("instanceId") is not None
+                        or native["text"] != rec.text or not _clean_radius_walk(step, rec.text)):
+                    return None
+                return [*step["at"], step["radius"]]
+            return step["at"]
         if boot in (port.boot, port.task_connection) or rec.execution_id is not None:
             return None
         window = db.execute("SELECT id,epoch,status,task,fingerprint FROM calls WHERE body=? AND rowid >= "
@@ -474,9 +491,11 @@ def stopped_waypoint(port, parent):
 
 # Only an interrupted pure walk with its own native end report can finish the
 # *failed verification*. Never substitute today's position for past arrival.
-_CLEAN_WALK = re.compile(
+_WALK_HEADER = (
     r"ok · 2 calls · \d+(?:\.\d+)? (?:ms|s)\nstderr:\n"
-    r"line 1 numen_hosted\.move\.walk_only: reached -?\d+,-?\d+,-?\d+\.\n"
+    r"line 1 numen_hosted\.move\.walk_only: "
+)
+_WALK_RESULT = (
     r"returned: \{distance_left = (0(?:\.\d+)?), dug = 0, dug_at = \{\}, flown = 0, "
     r"flying = false, glided = \{\}, landed_at = \{\}, opened_at = \{\}, placed = 0, "
     r"placed_at = \{\}, pos = \{x = (-?\d{1,8}(?:\.\d{1,8})?), y = (-?\d{1,8}(?:\.\d{1,8})?), "
@@ -484,11 +503,31 @@ _CLEAN_WALK = re.compile(
 )
 
 
+_CLEAN_WALK = re.compile(_WALK_HEADER + r"reached -?\d+,-?\d+,-?\d+\.\n" + _WALK_RESULT)
+_RADIUS_WALK = re.compile(
+    _WALK_HEADER + r"arrived within ([1-4]) blocks? of (-?\d+,-?\d+,-?\d+), "
+    r"standing at (-?\d+),(-?\d+),(-?\d+)\.\n" + _WALK_RESULT
+)
+
+
+def _clean_radius_walk(step, text):
+    # Native diagnostics round coordinates, whereas block coordinates use floor.
+    # Check the report against itself and the original wire target, not the live pose.
+    from math import floor
+    match = _RADIUS_WALK.fullmatch(text.replace("\r\n", "\n")) if len(text) < 640 else None
+    if (not match or int(match[1]) != step["radius"] or match[2] != ",".join(map(str, step["at"]))
+            or float(match[6]) != 0):
+        return False
+    pos = [float(v) for v in match.groups()[6:]]
+    return (all(abs(int(match[i+3])-v) <= 0.5 for i, v in enumerate(pos))
+            and sum((floor(v)-n)**2 for v, n in zip(pos, step["at"])) <= step["radius"]**2)
+
+
 def ended_pure_walk(port, parent):
     """Match parent, wire fingerprint, task window, stopped lease and exact floor cell."""
     from math import floor
     target = stopped_waypoint(port, parent)
-    if target is None:
+    if target is None or len(target) != 3:  # A radius is never an exact point.
         return None
     journal, actor = port.action_journal, port.body
     parent_receipt = journal.receipt(actor, parent)
@@ -563,11 +602,13 @@ def local_step(target, waypoint, scene):
 def landing_conflict(target, landings, *, waypoint=None, scene=None):
     # No short-step floor exemption for a radius. Test the entire square,
     # including its edges, even if the actor is on a different floor.
-    spread = (waypoint or {}).get("radius", 0)
+    spread = waypoint.get("radius", 0) if waypoint else (2 if target.get("column") else 0)
     floors = local_step(target, waypoint, scene) if not spread else None
-    for parent, (x, y, z) in landings.items():
-        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4 + spread:
-            if not floors or min(abs(f - y) for f in floors) <= 4:
+    for parent, landing in landings.items():
+        x, y, z = landing[:3]
+        prior = landing[3] if len(landing) == 4 else 0
+        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4 + prior + spread:
+            if prior or not floors or min(abs(f - y) for f in floors) <= 4:
                 return parent
 
 
@@ -929,9 +970,10 @@ async def serve(file):
         if conflict in landings and stopped_waypoint(body.port, conflict) == landings[conflict]:
             return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                     "reason": "original_action_still_unverified", "retry_allowed": False,
-                    "original_request_id": conflict, "blockedWaypoint": landings[conflict],
+                    "original_request_id": conflict, "blockedWaypoint": landings[conflict][:3],
+                    **({"blockedRadius": landings[conflict][3]} if len(landings[conflict]) == 4 else {}),
                     "nextCheck": "旧行走已停止，到达未核实。不要再次停手、查旧单或换编号重试。"
-                                 "选横向间隔超过4格加到达半径的其他地点，或改做别的事。"}
+                                 "选横向间隔超过4格加新旧两处到达半径的其他地点，或改做别的事。"}
         if not conflict and not unverified and pending and columns.checked(pending, body.port):
             return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                     "reason": "body_idle_not_confirmed", "retry_allowed": False, "original_request_id": pending,
@@ -961,7 +1003,8 @@ async def serve(file):
                 if len(recheck) < 64:
                     recheck.append(rid)
             from objective_evidence import read_objective_evidence
-            released = [dict(requestId=rid, at=at, effects="unknown", state="released")
+            released = [dict(requestId=rid, at=at[:3], effects="unknown", state="released",
+                             **({"radius": at[3]} if len(at) == 4 else {}))
                         for rid, at in reversed(landings.items())
                         if stopped_waypoint(body.port, rid) == at][:64]
             session = returns.released()

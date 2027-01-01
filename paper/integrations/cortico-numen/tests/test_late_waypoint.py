@@ -28,10 +28,10 @@ class LateLanding(IsolatedAsyncioTestCase):
         await self.attach()
         self.stage_walk()
 
-    def stage_walk(self):
+    def stage_walk(self, step=STEP):
         self.boot = self.port.task_connection
-        self.child = compile_step(STEP, RID)
-        for op in (hosted.BodyAction(verb="native", name=SEQUENCE, request_id=PARENT, args=dict(steps=[STEP])),
+        self.child = compile_step(step, RID)
+        for op in (hosted.BodyAction(verb="native", name=SEQUENCE, request_id=PARENT, args=dict(steps=[step])),
                    self.child):
             self.journal.begin(BODY, op)
         self.entry = dict(skill="goto", request_id=RID, status="accepted", dimension=WORLD, worldKey=WORLD,
@@ -284,6 +284,83 @@ class LateLanding(IsolatedAsyncioTestCase):
 
     async def retire(self, owns=lambda: True):
         return await hosted.reconcile_ended_walk(self.port, [PARENT], owns)
+
+    async def radius_walk(self):
+        with self.journal.db as db:
+            db.execute("DELETE FROM dispatch")
+        with self.port.ledger.db as db:
+            db.execute("DELETE FROM calls")
+        await self.stop("previous_stop")
+        self.stage_walk(dict(STEP, radius=2))
+        text = self.clean_walk(
+            "ok · 2 calls · 3 s\nstderr:\nline 1 numen_hosted.move.walk_only: "
+            "arrived within 2 blocks of 20,73,55, standing at 18,73,56.\n"
+            "returned: {distance_left = 0, dug = 0, dug_at = {}, flown = 0, flying = false, "
+            "glided = {}, landed_at = {}, opened_at = {}, placed = 0, placed_at = {}, "
+            "pos = {x = 18.48, y = 73, z = 55.57}, rulings = {}, took_off_at = {}}")
+        with self.port.ledger.db as db:
+            db.execute("UPDATE calls SET task=NULL WHERE id=?", (RID,))
+        with self.journal.db as db:
+            db.execute("UPDATE dispatch SET receipt=json_set(receipt,'$.execution_id',null) WHERE id=?", (RID,))
+        self.assertIsNone(self.verify())
+        await self.stop("matched_stop")
+        self.assertEqual(self.verify(), [*STEP["at"], 2])
+        return text
+
+    async def test_interrupted_radius_releases_occupancy_but_not_goal_across_restart(self):
+        await self.radius_walk()
+        originals = tuple(self.journal.receipt(BODY, k) for k in (PARENT, RID))
+        for restart in (False, True):
+            if restart:
+                await self.port.close()
+                self.journal.close()
+                await self.attach()
+            self.assertEqual(self.verify(), [*STEP["at"], 2])
+            self.assertFalse(await self.retire())
+            self.assertEqual(tuple(self.journal.receipt(BODY, k) for k in (PARENT, RID)), originals)
+            columns = UnresolvedColumns(self.journal, BODY)
+            self.session.extra_facts["workPending"] = True
+            self.assertIsNone(await columns.idle(self.port))
+            self.session.extra_facts["workPending"] = False
+            self.assertTrue(await columns.idle(self.port))
+            self.assertFalse(any(op in ("call", "result") for op, _ in self.session.ops))
+
+    async def test_both_radii_and_column_spread_preserve_edges_and_floors(self):
+        await self.radius_walk()
+        held = {PARENT:self.verify()}
+        for radius in range(5):
+            edge = 20 + 4 + 2 + radius
+            for x in (edge-1, edge, edge+1):
+                step = dict(STEP, at=[x, 125, 55])
+                if radius:
+                    step.update(radius=radius)
+                self.assertEqual(hosted.landing_conflict(dict(x=x,z=55,column=True), held, waypoint=step,
+                    scene=dict(block=[x-1,125,55],dimension=WORLD)), PARENT if x<=edge else None)
+        self.assertEqual(hosted.landing_conflict(dict(x=28,z=55,column=True), held), PARENT)
+        self.assertIsNone(hosted.landing_conflict(dict(x=29,z=55,column=True), held))
+
+    async def test_radius_requires_original_pure_walk_both_ledgers_and_bound_stop(self):
+        text = await self.radius_walk()
+        up, native = self.journal.db, self.port.ledger.db
+        for bad in (text.replace("dug = 0","dug = 1"), text.replace("placed = 0","placed = 1"),
+                    text.replace("opened_at = {}","opened_at = {1}"), text.replace("within 2","within 3"),
+                    text.replace("20,73,55","20,73,56"), text.replace("18.48","16.48"),
+                    text.replace("18,73,56","18,73,55"), text+"trailing"):
+            native.execute("UPDATE calls SET text=? WHERE id=?", (bad,RID))
+            up.execute("UPDATE dispatch SET receipt=json_set(receipt,'$.text',?) WHERE id=?", (bad,RID))
+            self.assertIsNone(self.verify())
+            native.rollback()
+            up.rollback()
+        for db,sql in (
+            (native, "UPDATE calls SET fingerprint='bad' WHERE status='completed'"),
+            (native, "UPDATE hosted_stops SET pause_confirmed=0 WHERE id='previous_stop'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.outcomes[0].instanceId','other') WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.reason','step_not_verified') WHERE id='late_sequence_01'")):
+            db.execute(sql)
+            self.assertIsNone(self.verify())
+            db.rollback()
+        self.assertIsNone(hosted.stopped_waypoint(SimpleNamespace(), PARENT))
+        self.assertEqual(self.verify(), [*STEP["at"], 2])
 
     async def test_recover_walk_finishes_only_interrupted_verification(self):
         self.clean_walk()
