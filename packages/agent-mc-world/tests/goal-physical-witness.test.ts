@@ -1,0 +1,188 @@
+import { expect, it } from 'vitest';
+import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
+import { restoreGoalCheckpoint } from '../core/goal-checkpoint.ts';
+import { goalPlanSummary, judgmentNeedsReview, type GoalProbeContext } from '../core/goal-plan.ts';
+import { observedEffect } from '../core/observed-effect.ts';
+import type { EffectSample } from '../src/contracts/observed-effect.ts';
+
+const dimension='minecraft:overworld';
+const scope={realm:'test-realm',agent:'helper',account:'traveller'};
+const iso=(t:number)=>new Date(t).toISOString();
+const meet={do:'确认Scout_3位置并会合',judgment:'收到位置后到达'};
+const food={do:'吃面包补饱食度',judgment:'实测进食成功'};
+const bag={source:'inventory',item:'bread',count:'>=1'};
+const ridge={do:'登上山脊',judgment:'到达 Y≥120'};
+const title='补粮后与Scout_3会合，一起登高看日落（Y≥120山脊）';
+const peerNote='在身边看到了 Scout_3';
+const locate='对方告知坐标 (32,68,124)，位置已确认';
+const ctx=(data:Partial<GoalProbeContext>={})=>({
+  dimension,observedAt:200,position:()=>[30,68,120],...data,
+} as GoalProbeContext);
+function act(t:GoalTable,args:Record<string,unknown>,at=200,context?:GoalProbeContext,world=dimension){
+  const op=parseGoal(args,t,world);
+  if ('error' in op) return op.error;
+  return applyGoal(t,op,{at,day:1,realTime:iso(at)},undefined,undefined,world,undefined,undefined,context);
+}
+function board(plan:unknown[],text='今日行程'){
+  const t:GoalTable={list:[]};
+  const result=act(t,{add:{text,plan}},100);
+  if(!t.list.length)throw Error(result);
+  return t;
+}
+const copy=(t:GoalTable)=>({list:restoreGoalCheckpoint(
+  structuredClone({schema:'agent-mc-goals/v1',scope,savedAt:400,goals:t.list}),scope)});
+const mark=(t:GoalTable,judgment:string,context?:GoalProbeContext,step=1,at=200)=>
+  act(t,{milestone:{slot:1,step,judgment}},at,context);
+const progress=(t:GoalTable)=>goalPlanSummary(t.list[0]!.plan).completed;
+function meal(item='bread',when=160,world=dimension,remaining=1) {
+  const reading=(at:number,n:number):EffectSample=>({at:iso(at),target:null,inventory:{[item]:n},position:[31,68,123]});
+  return {at:when+1,steps:[{skill:'eat',outcome:'ok',observedEffect:
+    observedEffect('eat',world,null,reading(when-4,2),reading(when,remaining))}]};
+}
+
+it('does not let possession stand for eating or a known location stand for meeting',()=>{
+  const t:GoalTable={list:[]};
+  expect(act(t,{add:{text:title,plan:[{do:food.do,verify:bag},meet]}})).toContain('进食');
+  expect(t.list).toEqual([]);
+  const u=board([meet]);
+  expect(mark(u,locate,ctx())).toContain('会合');
+  expect(mark(u,'已经面对面了',ctx())).toContain('会合');
+  expect(progress(u)).toBe(0);
+  act(u,{done:1});expect(u.list).toHaveLength(1);
+});
+
+it('binds a single exact peer to a local visible reading and retains that visit after the player leaves',()=>{
+  const t=board([meet]);
+  const matches=(distance:number)=>ctx({visiblePeerDistance:n=>n==='Scout_3'?distance:undefined});
+  for(const distance of [6.01,-1,NaN,Infinity])expect(mark(t,peerNote,matches(distance))).toContain('会合');
+  expect(mark(t,peerNote,{...matches(2),dimension:'minecraft:elsewhere'})).toContain('会合');
+  expect(mark(t,peerNote,{...matches(2),observedAt:0},1,20_000)).toContain('会合');
+  expect(mark(t,'还没见到对方',matches(2))).toContain('会合');
+  mark(t,peerNote,matches(6));
+  expect(progress(t)).toBe(1);
+  const saved=copy(t);
+  expect(progress(saved)).toBe(1);
+  act(saved,{done:1},450,undefined,'minecraft:elsewhere');expect(saved.list).toHaveLength(1);
+  act(saved,{done:1},460);expect(saved.list).toHaveLength(0);
+  const step=t.list[0]!.plan.steps[0]!;
+  step.do='与Scout_30会合';
+  expect(judgmentNeedsReview(step)).toBe(true);
+  expect(progress(copy(t))).toBe(0);
+});
+
+it('refuses a stale or fabricated judgment from an older checkpoint, without deleting the goal',()=>{
+  const t=board([meet]);
+  Object.assign(t.list[0]!.plan.steps[0]!,{state:'judged',completedAt:200,evidence:{judgedAt:200,note:locate}});
+  const saved=copy(t);
+  expect(progress(saved)).toBe(0);
+  expect(act(saved,{done:1},411)).toMatch(/重开|reopen/);
+  expect(saved.list).toHaveLength(1);
+});
+
+it('reads the actual meal outcome and consumes its evidence only once within a plan',()=>{
+  const t=board([food,{...food,do:'吃掉面包'}]);
+  const note='本人吃掉了一块面包';
+  const failed=meal();failed.steps[0]!.outcome='fail';
+  for (const row of [failed,meal('apple'),meal('bread',98),meal('bread',158,'minecraft:other'),meal('bread',170,dimension,2)]) {
+    expect(mark(t,note,ctx({productionReports:()=>[row]}))).toContain('进食');
+    expect(progress(t)).toBe(0);
+  }
+  const first=meal();
+  mark(t,note,ctx({productionReports:()=>[first]}));expect(progress(t)).toBe(1);
+  expect(mark(t,note,ctx({productionReports:()=>[first]}),2,220)).toContain('进食');
+  mark(t,note,ctx({productionReports:()=>[first,meal('bread',233)]}),2,250);
+  expect(progress(copy(t))).toBe(2);
+});
+
+it('keeps the height objective separate from collecting directions and meeting',()=>{
+  const t:GoalTable={list:[]};
+  expect(act(t,{add:{text:title,plan:[food,meet]}})).toContain('Y≥120');
+  expect(t.list).toHaveLength(0);
+  const u=board([food,meet,ridge],title);
+  mark(u,'消耗面包一份',ctx({productionReports:()=>[meal()]}));
+  mark(u,peerNote,ctx({visiblePeerDistance:()=>3}),2,210);
+  expect(mark(u,'站上山脊了',ctx(),3,220)).toContain('Y=68');
+  expect(progress(u)).toBe(2);
+  mark(u,'实测山脊高度为 121',ctx({position:()=>[38,121,84]}),3,230);
+  expect(progress(copy(u))).toBe(3);
+});
+
+it('leaves supplies, directions, alternatives, and explicitly checking hunger alone',()=>{
+  for(const text of ['准备面包以便补给','带上够吃的面包','备好与Scout_3会合前的食物','领取食用物资','留面包给朋友吃']) {
+    expect(board([{do:text,verify:bag}]).list).toHaveLength(1);
+  }
+  expect(board([{do:'恢复饱食度',verify:{source:'status',field:'food',equals:'>=16'}}]).list).toHaveLength(1);
+  for(const text of ['询问Scout_3会合地点','约好与Scout_3会合时间','确认Scout_3的位置','到达 Y≥70 或在山下会合','调查Scout_3是否到场']) {
+    const t=board([{do:text,judgment:'查清下一站'}],'查明能否登高到 Y≥120');
+    mark(t,'已确认目的地是村庄南门'); expect(progress(t)).toBe(1);
+  }
+});
+it('blocks stale consumption after reopening even across a reload and lets a new meal count',()=>{
+  const t=board([food]);
+  const note='面包实际扣了一份';
+  mark(t,note,ctx({productionReports:()=>[meal()]}));
+  expect(progress(t)).toBe(1);
+  act(t,{reopen:{slot:1,step:1,reason:'重做并重新取证'}},240);
+  expect(progress(t)).toBe(0);
+  const saved=copy(t);
+  mark(saved,note,ctx({productionReports:()=>[meal()]}),1,430);
+  expect(progress(saved)).toBe(0);
+  mark(saved,note,ctx({productionReports:()=>[meal('bread',440)]}),1,450);
+  expect(progress(saved)).toBe(1);
+});
+
+it('retains target and evidence rules on revision, malformed copies, and independent addon consumers',()=>{
+  const t=board([meet]);
+  const old=structuredClone(t);
+  const r=act(t,{revise:{slot:1,expectedRevision:1,text:'出发',plan:[{do:'eat bread',verify:bag}]}});
+  expect(r).toContain('进食');
+  expect(t).toEqual(old);
+  const position={source:'position',dimension,region:[[10,64,2],[12,66,3]]};
+  expect(act({list:[]},{add:{text:'同行',plan:[{do:'meet up with Scout_3',verify:position}]}})).toContain('会合');
+  expect(act({list:[]},{add:{text:title,plan:[{do:'登高',verify:position}]}})).toContain('Y≥120');
+  expect(board([{do:'登高',verify:{...position,region:[[10,120,2],[12,123,3]]}}],title).list).toHaveLength(1);
+  mark(t,peerNote,ctx({visiblePeerDistance:()=>1}));
+  const evidence=t.list[0]!.plan.steps[0]!.evidence!;
+  if (!('physical' in evidence) || !evidence.physical) throw Error('expected a bound sample');
+  Object.assign(evidence.physical,{uuid:'test',extra:'unexpected'});
+  const persisted=JSON.stringify(copy(t));
+  expect(persisted).not.toMatch(/"uuid"|unexpected/);
+  evidence.physical.observedAt=23;
+  expect(progress(copy(t))).toBe(0);
+});
+
+it('samples the active player in sight rather than a roster entry, camera, spoofed name or stale entity',async()=>{
+  const {MinecraftWorld}=await import('../core/world.ts');
+  const {Vec3}=await import('vec3');
+  const {MINECRAFT_CLIENT_DEFAULTS}=await import('../src/client/config.ts');
+  const stranger='11111111-1111-4111-b111-111111111111';
+  const account='11111111-1111-4111-a111-111111111111';
+  const peer={id:2,username:'Scout_3',type:'player',uuid:account,height:1.8,position:new Vec3(2,69,0),invisible:false};
+  const player={entity:peer,uuid:account,username:peer.username,gamemode:0};
+  const entities:Record<number,typeof peer>={2:peer};
+  const players:Record<string,typeof player>={Scout_3:player};
+  let wall=false;
+  const bot={
+    health:19,game:{dimension},entity:{id:1,uuid:stranger,position:new Vec3(2,69,4),yaw:0,pitch:0},
+    entities,players,blockAt:(p:InstanceType<typeof Vec3>)=>wall&&p.z===2
+      ?{name:'stone',position:p.floored(),boundingBox:'block',shapes:[[0,0,0,1,1,1]]}
+      :{name:'air',position:p.floored(),boundingBox:'empty',shapes:[]},
+  };
+  class Probe extends MinecraftWorld {
+    camera='';
+    protected override realmKey(){return 'isolated';}
+    protected override isCamera(name:string){return name===this.camera;}
+    read(){return this.goalProbeContext(bot as never).visiblePeerDistance!('scout_3');}
+  }
+  const w=new Probe({cfg:structuredClone(MINECRAFT_CLIENT_DEFAULTS),botName:'fixture'});
+  expect(w.read()).toBe(4);
+  peer.invisible=true;expect(w.read()).toBeUndefined();peer.invisible=false;
+  wall=true;expect(w.read()).toBeUndefined();wall=false;
+  w.camera='Scout_3';expect(w.read()).toBeUndefined();w.camera='';
+  player.gamemode=3;expect(w.read()).toBeUndefined();player.gamemode=0;
+  players.SCOUT_3={...player,username:'SCOUT_3'};expect(w.read()).toBeUndefined();delete players.SCOUT_3;
+  peer.uuid=stranger;expect(w.read()).toBeUndefined();peer.uuid=account;
+  player.uuid='22222222-2222-4222-a222-222222222222';expect(w.read()).toBeUndefined();player.uuid=account;
+  entities[2]={...peer};expect(w.read()).toBeUndefined();entities[2]=peer;
+  peer.position.y+=8;expect(w.read()).toBeUndefined();
+},30_000);

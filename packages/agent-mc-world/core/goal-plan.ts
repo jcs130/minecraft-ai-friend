@@ -1,3 +1,4 @@
+import { missingAscent, physicalJudgmentIssue, physicalProbeIssue, type PhysicalWitness } from './goal-physical-witness.ts';
 import { heightIssue, progressIssue, type HeightSample } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn, type BoatReturn } from './goal-boat-return.ts';
 import { inventoryMinimum, acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
@@ -61,6 +62,7 @@ interface GoalEvidence {
 
 interface GoalJudgmentEvidence {
   heightSample?: HeightSample;
+  physical?: PhysicalWitness;
   boatReturn?: BoatReturn;
   passage?: PassageReceipt;
   production?: ProductionChange;
@@ -81,6 +83,8 @@ interface GoalPlanStep {
   state: 'pending' | 'verified' | 'judged';
   evidence: GoalEvidence | GoalJudgmentEvidence | null;
   completedAt: number | null;
+  /** Do not reuse a disputed physical readback on the same reopened step. */
+  physicalSince?: number;
   blocker?: { reason: string; blockedAt: number } | null;
 }
 
@@ -129,6 +133,8 @@ export interface GoalProbeContext {
   world: CheckWorld;
   visibleCell?(x:number, y:number, z:number): boolean;
   productionReports?():Iterable<ProductionReport>;
+  /** Current, visible, unambiguous account in this body and world. Never TAB distance or a chat position. */
+  visiblePeerDistance?(account:string):number|undefined;
   /** A delayed pickup may only close the last observation while the same body is at rest. */
   mayReadLatePickup?():boolean;
   pathProof?(probe: PathProbe): CheckResult;
@@ -1054,7 +1060,8 @@ function fieldSurvey(text: string): boolean {
 }
 
 function stockCheckIssue(step: StockCheck) {
-  return inventorySpaceProofIssue(step) ?? (onlyPersonalStock(step) && fieldSurvey(step.do) ? surveyMismatch : undefined);
+  return inventorySpaceProofIssue(step) ?? (step.verify?.length ? physicalProbeIssue(step) : undefined)
+    ?? (onlyPersonalStock(step) && fieldSurvey(step.do) ? surveyMismatch : undefined);
 }
 
 export function planEvidenceIssue(plan: GoalPlan, title?: string): string | undefined {
@@ -1063,6 +1070,7 @@ export function planEvidenceIssue(plan: GoalPlan, title?: string): string | unde
     if (issue) return '第 '+(i+1)+' 步'+issue;
   }
   if (title && plan.steps.length && plan.steps.every(onlyPersonalStock) && fieldSurvey(title)) return surveyMismatch;
+  if (title) return missingAscent(plan,title);
 }
 
 /** Compatibility for existing callers that checked the slot-space criterion. */
@@ -1641,7 +1649,7 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage' | 'boatReturn' | 'heightSample'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage' | 'boatReturn' | 'heightSample' | 'physical'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
@@ -1660,7 +1668,8 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 // the same rules. In particular a replay cannot turn a refusal into credit.
 function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, at: number, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
-  const unmet = heightIssue(step, receipt?.heightSample, at) ?? progressIssue(step, trimmed, receipt?.verifiedAttempt);
+  const unmet = heightIssue(step, receipt?.heightSample, at) ?? physicalJudgmentIssue(step,trimmed,at,receipt?.physical)
+    ?? progressIssue(step, trimmed, receipt?.verifiedAttempt);
   if (unmet) return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步'+unmet};
   const boat = boatRequirement(step);
   if (boat && !validBoatReturn(step, receipt?.boatReturn, 0, Number.MAX_SAFE_INTEGER)) {
