@@ -664,3 +664,23 @@ it('projects only the scheduled goal and latest holds, with objective identity a
   expect(goalContinuity([],view.first,'overworld')).toBeUndefined();
   expect(goals).toEqual(saved);
 });
+
+it('keeps the latest local resume conditions on a full board without letting a pause or array order bury them', () => {
+  const w=setup().world as any;
+  w.setGoal({add:{text:'修理通道',plan}});
+  const seed=w.goalTable().list[0];
+  const goals=[1,2,3,4,5].map((slot,i)=>({
+    ...structuredClone(seed), slot, status:slot===5?'paused':'blocked',
+    blockedSince:[300,100,400,200,500][i], blockerReason:'恢复条件'+slot,
+  }));
+  const before=structuredClone(goals);
+  for(const board of [goals,[...goals].reverse()]) {
+    const view=goalAttention(board,1000);
+    const card=goalContinuity(view.ordered,view.first,'minecraft:overworld')!;
+    expect(card.holds).toEqual([expect.stringContaining('恢复条件3'),expect.stringContaining('恢复条件1')]);
+    expect(card.index).toContain('#5 v1停');
+    expect(card.focus).toContain('暂无可执行步骤');
+    expect(card.focus).not.toContain('待做');
+  }
+  expect(goals).toEqual(before);
+});

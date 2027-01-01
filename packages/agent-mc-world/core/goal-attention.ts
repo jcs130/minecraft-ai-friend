@@ -157,7 +157,14 @@ export function goalContinuity(
   const current = first && goals.includes(first) && !held(first) ? first : undefined;
   const index = goals.map(g => ref(g) + (foreign(g) ? '异界待核' : g.status === 'paused' ? '停'
     : held(g) ? '阻' : g === current ? '当前' : goalPlanSummary(g.plan).next ? '候' : '待验')).join(' ');
-  const holds = goals.filter(held).slice(0,2).map(g => {
+  // Slot order is storage order. On a full board keep the newest local
+  // obstacles ahead of explicit pauses. Never change scheduling or timestamps.
+  const since = (g: MinecraftGoal) => g.blockedSince ?? g.revisionStartedAt ?? g.at ?? 0;
+  const holds = goals.filter(held).sort((a,b) =>
+    Number(foreign(a)) - Number(foreign(b)) ||
+    Number(a.status==='paused') - Number(b.status==='paused') ||
+    since(b) - since(a) || a.slot - b.slot
+  ).slice(0,2).map(g => {
     if (foreign(g)) return ref(g)+' 地点待核，不沿用异界坐标';
     const view=display(g);
     const reason=(view.blockerReason || g.plan.steps.find(s => s.blocker)?.blocker?.reason || '核对原目标').trim();
