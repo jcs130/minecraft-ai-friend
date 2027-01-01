@@ -419,7 +419,7 @@ it('isolates pack-declared collectibles from food on every path, including mixed
   expect(mealSnapshot(bot,true)?.candidates).toBe(0);
   expect(mealReserveStock(bot,bag)[0]?.unconfirmedFood).toBe(true);
   expect(usableMealStacks(bot,[cod],true)).toEqual([]);
-  await expect(skillEat(bot,'cod')).rejects.toThrow(/本服不能/);
+  await expect(skillEat(bot,'cod')).rejects.toThrow(/特殊变体.*本服不能.*只限这批/);
   expect(consume).not.toHaveBeenCalled();
   const other=stack('cod',3);
   bag.push(other);

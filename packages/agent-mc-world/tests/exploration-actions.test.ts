@@ -344,3 +344,40 @@ it('keeps the original elevation intent, supplies a verified rise and shortens o
     expect(g.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[21,20]}]});
   }
 });
+
+it('catches a reversed leg before choosing or submitting and leaves the decision with the caller',async()=>{
+  for(const [direction,goal,at] of [
+    ['north','沿已知路线前往 (-23,67,98) 货栈附近，核实货源',[-23,98]],
+    ['east','前往（-100，20）找路',[-100,20]],
+    ['southwest','head to [59, -50]',[59,-50]],
+  ] as const) {
+    const f=setup();f.setPick(direction);
+    const result=await f.call({explore:{direction,distance:80,goal}});
+    expect(result).toMatchObject({failed:true,meta:{admission:{dispatched:false}},data:{
+      executed:false,errors:[{problem:'opposite_heading'}],correction_choices:[{explore:{at}}]}});
+    expect(JSON.stringify(result)).not.toContain('核实货源');
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.native).not.toHaveBeenCalled();
+    f.setPick('destination');
+    await f.call({explore:{at}});
+    expect(f.native.mock.calls[0]?.[0]).toMatchObject({steps:[{skill:'goto',at}]});
+  }
+});
+
+it('keeps intentional detours, observations, short maneuvers, multi-point routes and exact orders',async()=>{
+  for(const goal of [
+    '向北探查通往 (0,100) 的河岸', '前往 (0,100)，需要绕行', '回到 (0,100)，经过 (5,-32)',
+    '从 (-10,100) 出发', '前往 (-10,-100)', '前往 (-10,22)', '前往 (-10,65,100]', '前往 (200,100)',
+    'do not head to [-10,100]', '前往 [-10,32000000]',
+  ]) {
+    const f=setup();f.setPick('north');
+    await f.call({explore:{direction:'north',distance:80,goal}});
+    expect(f.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[-11,-60]}]});
+  }
+  const near=setup();near.setPick('north');
+  await near.call({explore:{direction:'north',distance:8,goal:'前往 (-10,100)'}});
+  expect(near.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[-11,12]}]});
+  const manual=setup();manual.setPick('destination');
+  await manual.call({explore:{at:[-12,66,-90],goal:'前往 (-10,100)'}});
+  expect(manual.native.mock.calls[0]?.[0]).toMatchObject({steps:[{at:[-12,66,-90],exact:true}]});
+});
