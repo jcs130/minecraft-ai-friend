@@ -58,6 +58,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import qiandeng.folkways.protection.SettlementProtection;
 
@@ -77,7 +78,7 @@ public final class Settlement {
 
     private record ResidentSpec(String roleId, String name, String hubId) {}
 
-    private record HubSpec(
+    record HubSpec(
             String id,
             String title,
             BlockPos origin,
@@ -211,18 +212,69 @@ public final class Settlement {
             Map.entry("quartermaster-01", new Vec3(-521.5, 65.0, -418.5)));
 
     private final Map<String, ResidentSpec> specs = loadSpecs();
+    private final FoodCycle food = new FoodCycle();
 
     public Settlement() {
         NeoForge.EVENT_BUS.addListener(this::register);
         NeoForge.EVENT_BUS.addListener(this::restoreProtection);
+        NeoForge.EVENT_BUS.addListener(this::foodTick);
     }
 
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("qd-folkways-settlement")
                 .requires(source -> source.hasPermission(4) && source.getEntity() == null)
+                .then(Commands.literal("food")
+                        .executes(context -> foodReport(context.getSource(), null))
+                        .then(Commands.literal("on").executes(context -> foodReport(context.getSource(), true)))
+                        .then(Commands.literal("off").executes(context -> foodReport(context.getSource(), false))))
                 .then(Commands.literal("status").executes(context -> run(context.getSource(), false, false)))
                 .then(Commands.literal("init").executes(context -> run(context.getSource(), true, false)))
                 .then(Commands.literal("sync").executes(context -> run(context.getSource(), false, true))));
+    }
+
+    private void foodTick(ServerTickEvent.Post event) {
+        var server = event.getServer();
+        if (!food.enabled() || server.getTickCount() % FoodRules.PERIOD != 0) return;
+        inspectFood(server, true);
+    }
+
+    private int foodReport(CommandSourceStack source, Boolean enabled) {
+        if (enabled != null) food.setEnabled(enabled);
+        var report = Map.of("world", WORLD.location().toString(), "enabled", food.enabled(),
+                "hubs", inspectFood(source.getServer(), false));
+        source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_FOOD " + new Gson().toJson(report)), false);
+        return 1;
+    }
+
+    private List<Map<String, Object>> inspectFood(MinecraftServer server, boolean execute) {
+        var level = server.getLevel(WORLD);
+        if (level == null || !server.isSameThread()) return List.of();
+        var byHub = new LinkedHashMap<String, Colony>();
+        for (var colony : Colonies.all(server)) {
+            var install = colony.kept(INSTALL);
+            if (!install.getBoolean("complete") || !Charters.founder(server, colony, FOUNDER)
+                    || colony.residents().size() != 6 || byHub.put(install.getString("hub"), colony) != null) {
+                return List.of(Map.of("state", "binding_mismatch"));
+            }
+        }
+        if (!byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id()))) {
+            return List.of(Map.of("state", "binding_mismatch"));
+        }
+        var results = new ArrayList<Map<String, Object>>();
+        for (var hub : HUBS) {
+            try {
+                var colony = byHub.get(hub.id());
+                var farmers = specs.values().stream().filter(spec -> hub.id().equals(spec.hubId())
+                            && spec.roleId().startsWith("farmer-")).map(ResidentSpec::roleId).toList();
+                results.add(food.inspect(level, colony, hub, districtUuid(hub.id() + "/farm"), farmers, execute));
+            } catch (RuntimeException failure) {
+                if (execute) food.setEnabled(false);
+                LOG.error("Folkways food cycle stopped at {}", hub.id(), failure);
+                results.add(Map.of("hub", hub.id(), "state", "error"));
+                break;
+            }
+        }
+        return results;
     }
 
     private int run(CommandSourceStack source, boolean initialize, boolean sync) {
