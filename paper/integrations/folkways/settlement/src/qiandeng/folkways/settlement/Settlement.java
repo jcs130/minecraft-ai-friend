@@ -7,6 +7,8 @@ import com.mojang.logging.LogUtils;
 import io.github.izakyl.folkways.core.build.district.DistrictKinds;
 import io.github.izakyl.folkways.core.build.district.Districts;
 import io.github.izakyl.folkways.core.build.district.SurfaceCell;
+import io.github.izakyl.folkways.core.colony.api.Claim;
+import io.github.izakyl.folkways.core.colony.api.ClaimRelease;
 import io.github.izakyl.folkways.core.colony.api.Colonies;
 import io.github.izakyl.folkways.core.colony.api.Colony;
 import io.github.izakyl.folkways.core.colony.charter.Charters;
@@ -15,16 +17,19 @@ import io.github.izakyl.folkways.core.front.engine.colony.MemberToggle;
 import io.github.izakyl.folkways.core.resident.api.Bodies;
 import io.github.izakyl.folkways.core.vocation.api.Keenness;
 import io.github.izakyl.folkways.core.vocation.api.Vocations;
+import io.github.izakyl.folkways.core.world.api.WorldPos;
 import io.github.izakyl.folkways.vanilla.farming.FarmingContent;
 import io.github.izakyl.folkways.vanilla.person.PersonBody;
 import io.github.izakyl.folkways.vanilla.person.ResidentEntity;
 import io.github.izakyl.folkways.vanilla.wares.WaresContent;
-import java.io.InputStreamReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -32,7 +37,6 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
@@ -54,65 +58,256 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import qiandeng.folkways.protection.SettlementProtection;
 
 @Mod("qiandeng_folkways_settlement")
 public final class Settlement {
     private static final Logger LOG = LogUtils.getLogger();
-    private static final ResourceKey<Level> WORLD = ResourceKey.create(
-            Registries.DIMENSION, ResourceLocation.fromNamespaceAndPath("qiandengji", "folkways_settlement"));
+    private static final ResourceKey<Level> WORLD = Level.OVERWORLD;
     private static final UUID FOUNDER = UUID.fromString("c7c6793d-1b47-4c67-99d9-f232d80c0ecb");
     private static final ResourceLocation INSTALL = ResourceLocation.fromNamespaceAndPath("qiandengji", "folkways_settlement");
     private static final String ROLE_TAG = "qd-folkways-role.";
-    private static final BlockPos ORIGIN = new BlockPos(0, 64, 0);
-    private static final BlockPos STOCK = ORIGIN.offset(0, 0, 4);
-    private static final BlockPos FURNACE = ORIGIN.offset(8, 0, 2);
-    private static final BlockPos FARM = ORIGIN.offset(6, -1, 7);
-    private static final BlockPos TREE = ORIGIN.offset(-6, 0, 7);
+    private static final String HUB_TAG = "qd-folkways-hub.";
     private static final Set<String> ROLE_IDS = Set.of(
             "farmer-01", "farmer-02", "farmer-03", "farmer-04",
-            "forester-01", "forester-02", "forester-03", "smith-01", "smith-02",
+            "forester-01", "forester-02", "forester-03",
+            "smith-01", "smith-02",
             "porter-01", "porter-02", "quartermaster-01");
-    private final Map<String, String> roles = loadRoles();
+
+    private record ResidentSpec(String roleId, String name, String hubId) {}
+
+    record HubSpec(
+            String id,
+            String title,
+            BlockPos origin,
+            int minX,
+            int maxX,
+            int minY,
+            int maxY,
+            int minZ,
+            int maxZ,
+            List<BlockPos> stores,
+            List<BlockPos> stations,
+            List<BlockPos> bedFeet,
+            Set<BlockPos> farmCells,
+            Set<BlockPos> forestryCells) {
+        boolean isMain() { return "main_city".equals(id); }
+    }
+
+    private static Set<BlockPos> rectCells(int x1, int x2, int y, int z1, int z2, Set<BlockPos> exclude) {
+        var out = new LinkedHashSet<BlockPos>();
+        for (int z = z1; z <= z2; z++) {
+            for (int x = x1; x <= x2; x++) {
+                var pos = new BlockPos(x, y, z);
+                if (!exclude.contains(pos)) {
+                    out.add(pos);
+                }
+            }
+        }
+        return Set.copyOf(out);
+    }
+
+    private static final HubSpec MAIN_CITY = new HubSpec(
+            "main_city",
+            "千灯主城工坊",
+            new BlockPos(-557, 67, -451),
+            -598, -483, 62, 78, -495, -404,
+            List.of(
+                    new BlockPos(-559, 67, -452),
+                    new BlockPos(-553, 67, -423),
+                    new BlockPos(-580, 65, -426),
+                    new BlockPos(-586, 64, -434),
+                    new BlockPos(-569, 68, -488),
+                    new BlockPos(-527, 68, -463),
+                    new BlockPos(-519, 65, -419),
+                    new BlockPos(-520, 65, -419)),
+            List.of(
+                    new BlockPos(-568, 68, -482),
+                    new BlockPos(-568, 68, -481),
+                    new BlockPos(-569, 68, -482),
+                    new BlockPos(-526, 68, -462),
+                    new BlockPos(-525, 68, -462),
+                    new BlockPos(-560, 67, -421),
+                    new BlockPos(-579, 65, -428),
+                    new BlockPos(-588, 64, -431)),
+            List.of(
+                    new BlockPos(-556, 67, -430),
+                    new BlockPos(-579, 65, -431),
+                    new BlockPos(-591, 64, -431),
+                    new BlockPos(-573, 68, -486),
+                    new BlockPos(-526, 68, -458),
+                    new BlockPos(-524, 65, -421)),
+            rectCells(-560, -553, 66, -452, -446, Set.of(
+                    new BlockPos(-560, 66, -452),
+                    new BlockPos(-559, 66, -452),
+                    new BlockPos(-558, 66, -452),
+                    new BlockPos(-557, 66, -452),
+                    new BlockPos(-556, 66, -450),
+                    new BlockPos(-556, 66, -449),
+                    new BlockPos(-556, 66, -448),
+                    new BlockPos(-556, 66, -447))),
+            Set.of(
+                    new BlockPos(-555, 66, -455),
+                    new BlockPos(-552, 66, -455),
+                    new BlockPos(-549, 66, -455)));
+
+    private static final HubSpec SPAWN_VILLAGE = new HubSpec(
+            "spawn_village",
+            "千灯新村工坊",
+            new BlockPos(-1127, 64, -607),
+            -1146, -1084, 62, 78, -638, -570,
+            List.of(
+                    new BlockPos(-1129, 64, -610),
+                    new BlockPos(-1137, 64, -595),
+                    new BlockPos(-1142, 64, -615),
+                    new BlockPos(-1102, 64, -573),
+                    new BlockPos(-1088, 64, -615),
+                    new BlockPos(-1142, 64, -631),
+                    new BlockPos(-1142, 64, -630),
+                    new BlockPos(-1118, 64, -613),
+                    new BlockPos(-1110, 64, -608)),
+            List.of(
+                    new BlockPos(-1092, 64, -613),
+                    new BlockPos(-1090, 64, -614),
+                    new BlockPos(-1141, 64, -596),
+                    new BlockPos(-1114, 64, -613)),
+            List.of(
+                    new BlockPos(-1141, 64, -599),
+                    new BlockPos(-1118, 64, -615),
+                    new BlockPos(-1114, 64, -615),
+                    new BlockPos(-1105, 64, -579),
+                    new BlockPos(-1141, 64, -609),
+                    new BlockPos(-1139, 64, -609)),
+            rectCells(-1130, -1123, 63, -610, -604, Set.of(
+                    new BlockPos(-1130, 63, -610),
+                    new BlockPos(-1129, 63, -610),
+                    new BlockPos(-1128, 63, -610),
+                    new BlockPos(-1126, 63, -609),
+                    new BlockPos(-1126, 63, -608),
+                    new BlockPos(-1126, 63, -607),
+                    new BlockPos(-1126, 63, -606),
+                    new BlockPos(-1126, 63, -605))),
+            Set.of(
+                    new BlockPos(-1118, 63, -607),
+                    new BlockPos(-1114, 63, -607),
+                    new BlockPos(-1118, 63, -604),
+                    new BlockPos(-1114, 63, -604)));
+
+    private static final List<HubSpec> HUBS = List.of(MAIN_CITY, SPAWN_VILLAGE);
+
+    private static final Map<String, Vec3> ROLE_HOME_SPOTS = Map.ofEntries(
+            Map.entry("farmer-04", new Vec3(-1139.5, 64.0, -595.5)),
+            Map.entry("forester-01", new Vec3(-1116.5, 64.0, -612.5)),
+            Map.entry("forester-02", new Vec3(-1115.5, 64.0, -609.5)),
+            Map.entry("forester-03", new Vec3(-1104.5, 64.0, -576.5)),
+            Map.entry("porter-01", new Vec3(-1140.5, 64.0, -612.5)),
+            Map.entry("porter-02", new Vec3(-1139.5, 64.0, -629.5)),
+            Map.entry("farmer-01", new Vec3(-555.5, 67.0, -427.5)),
+            Map.entry("farmer-02", new Vec3(-577.5, 65.0, -428.5)),
+            Map.entry("farmer-03", new Vec3(-589.5, 64.0, -431.5)),
+            Map.entry("smith-01", new Vec3(-570.5, 68.0, -482.5)),
+            Map.entry("smith-02", new Vec3(-525.5, 68.0, -460.5)),
+            Map.entry("quartermaster-01", new Vec3(-521.5, 65.0, -418.5)));
+
+    private final Map<String, ResidentSpec> specs = loadSpecs();
+    private final FoodCycle food = new FoodCycle();
 
     public Settlement() {
         NeoForge.EVENT_BUS.addListener(this::register);
         NeoForge.EVENT_BUS.addListener(this::restoreProtection);
+        NeoForge.EVENT_BUS.addListener(this::foodTick);
     }
 
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("qd-folkways-settlement")
                 .requires(source -> source.hasPermission(4) && source.getEntity() == null)
-                .then(Commands.literal("status").executes(context -> run(context.getSource(), false)))
-                .then(Commands.literal("init").executes(context -> run(context.getSource(), true))));
+                .then(Commands.literal("food")
+                        .executes(context -> foodReport(context.getSource(), null))
+                        .then(Commands.literal("on").executes(context -> foodReport(context.getSource(), true)))
+                        .then(Commands.literal("off").executes(context -> foodReport(context.getSource(), false))))
+                .then(Commands.literal("status").executes(context -> run(context.getSource(), false, false)))
+                .then(Commands.literal("init").executes(context -> run(context.getSource(), true, false)))
+                .then(Commands.literal("sync").executes(context -> run(context.getSource(), false, true))));
     }
 
-    private int run(CommandSourceStack source, boolean initialize) {
+    private void foodTick(ServerTickEvent.Post event) {
+        var server = event.getServer();
+        if (!food.enabled() || server.getTickCount() % FoodRules.PERIOD != 0) return;
+        inspectFood(server, true);
+    }
+
+    private int foodReport(CommandSourceStack source, Boolean enabled) {
+        if (enabled != null) food.setEnabled(enabled);
+        var report = Map.of("world", WORLD.location().toString(), "enabled", food.enabled(),
+                "hubs", inspectFood(source.getServer(), false));
+        source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_FOOD " + new Gson().toJson(report)), false);
+        return 1;
+    }
+
+    private List<Map<String, Object>> inspectFood(MinecraftServer server, boolean execute) {
+        var level = server.getLevel(WORLD);
+        if (level == null || !server.isSameThread()) return List.of();
+        var byHub = new LinkedHashMap<String, Colony>();
+        for (var colony : Colonies.all(server)) {
+            var install = colony.kept(INSTALL);
+            if (!install.getBoolean("complete") || !Charters.founder(server, colony, FOUNDER)
+                    || colony.residents().size() != 6 || byHub.put(install.getString("hub"), colony) != null) {
+                return List.of(Map.of("state", "binding_mismatch"));
+            }
+        }
+        if (!byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id()))) {
+            return List.of(Map.of("state", "binding_mismatch"));
+        }
+        var results = new ArrayList<Map<String, Object>>();
+        for (var hub : HUBS) {
+            try {
+                var colony = byHub.get(hub.id());
+                var farmers = specs.values().stream().filter(spec -> hub.id().equals(spec.hubId())
+                            && spec.roleId().startsWith("farmer-")).map(ResidentSpec::roleId).toList();
+                results.add(food.inspect(level, colony, hub, districtUuid(hub.id() + "/farm"), farmers, execute));
+            } catch (RuntimeException failure) {
+                if (execute) food.setEnabled(false);
+                LOG.error("Folkways food cycle stopped at {}", hub.id(), failure);
+                results.add(Map.of("hub", hub.id(), "state", "error"));
+                break;
+            }
+        }
+        return results;
+    }
+
+    private int run(CommandSourceStack source, boolean initialize, boolean sync) {
         try {
             MinecraftServer server = source.getServer();
             ServerLevel level = server.getLevel(WORLD);
             if (level == null) {
-                throw new IllegalStateException("Settlement dimension is unavailable");
+                throw new IllegalStateException("Overworld level is unavailable");
             }
             var owned = Colonies.all(server).stream()
                     .filter(colony -> Charters.founder(server, colony, FOUNDER)).toList();
-            if (owned.size() > 1) {
-                throw new IllegalStateException("Multiple colonies are bound to the settlement founder");
+            if (!owned.isEmpty() && owned.size() != HUBS.size()) {
+                throw new IllegalStateException("Expected " + HUBS.size() + " Overworld Folkways colonies, found " + owned.size());
             }
             if (owned.isEmpty() && initialize) {
-                Colony colony = SettlementProtection.provisioning(level, () -> seed(server, level));
-                bindProtection(level, colony);
-                var installation = new CompoundTag();
-                installation.putBoolean("complete", true);
-                colony.keep(INSTALL, installation);
-                return report(source, level, colony);
+                Map<String, Colony> seeded = SettlementProtection.provisioning(level, () -> seedAll(server, level));
+                bindAll(level, seeded.values().stream().toList());
+                for (var entry : seeded.entrySet()) {
+                    var installation = new CompoundTag();
+                    installation.putBoolean("complete", true);
+                    installation.putString("hub", entry.getKey());
+                    entry.getValue().keep(INSTALL, installation);
+                }
+                return report(source, level, seeded.values().stream().toList());
             }
             if (owned.isEmpty()) {
                 source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_SETTLEMENT {\"status\":\"uninitialized\"}"), false);
                 return 1;
             }
-            return report(source, level, owned.getFirst());
+            if (sync) {
+                syncAll(server, level, owned);
+            }
+            return report(source, level, owned);
         } catch (RuntimeException failure) {
             LOG.error("Folkways settlement command failed", failure);
             source.sendFailure(Component.literal("QD_FOLKWAYS_SETTLEMENT blocked: " + failure.getMessage()));
@@ -124,146 +319,279 @@ public final class Settlement {
         var server = event.getServer();
         var level = server.getLevel(WORLD);
         if (level == null) return;
-        var colonies = Colonies.all(server).stream().filter(colony -> Charters.founder(server, colony, FOUNDER)).toList();
-        if (colonies.size() == 1 && colonies.getFirst().kept(INSTALL).getBoolean("complete")) {
+        var colonies = Colonies.all(server).stream()
+                .filter(colony -> Charters.founder(server, colony, FOUNDER))
+                .toList();
+        if (colonies.size() == HUBS.size() && colonies.stream().allMatch(c -> c.kept(INSTALL).getBoolean("complete"))) {
             try {
-                bindProtection(level, colonies.getFirst());
+                bindAll(level, colonies);
             } catch (RuntimeException failure) {
-                LOG.error("Folkways settlement could not restore its protection binding", failure);
+                LOG.error("Folkways settlement could not restore its Overworld protection binding", failure);
             }
         }
     }
 
-    private void bindProtection(ServerLevel level, Colony colony) {
-        var residents = new LinkedHashSet<UUID>();
-        colony.residents().forEach(resident -> residents.add(resident.id()));
-        if (residents.size() != roles.size()) {
-            throw new IllegalStateException("Unexpected native resident count for the protection binding");
+    private void bindAll(ServerLevel level, List<Colony> colonies) {
+        var byColony = new LinkedHashMap<UUID, Set<UUID>>();
+        int total = 0;
+        for (var colony : colonies) {
+            var residents = new LinkedHashSet<UUID>();
+            colony.residents().forEach(resident -> residents.add(resident.id()));
+            byColony.put(colony.id(), residents);
+            total += residents.size();
         }
-        SettlementProtection.bind(level, colony.id(), residents);
+        if (total != specs.size()) {
+            throw new IllegalStateException("Unexpected native resident count for protection binding: " + total);
+        }
+        SettlementProtection.bindAll(level, byColony);
     }
 
-    private Colony seed(MinecraftServer server, ServerLevel level) {
-        requireEmptySite(level);
-        var founder = new ServerPlayer(server, level, new GameProfile(FOUNDER, "QDSettlement"),
+    private static ServerPlayer founderActor(MinecraftServer server, ServerLevel level) {
+        return new ServerPlayer(server, level, new GameProfile(FOUNDER, "QDSettlement"),
                 ClientInformation.createDefault()) {
             @Override public boolean isCreative() { return true; }
             @Override public void sendSystemMessage(Component message, boolean actionBar) {
                 LOG.debug("Folkways settlement setup: {}", message.getString());
             }
         };
-        founder.setPos(Vec3.atBottomCenterOf(ORIGIN));
-        Colony colony = Charters.found(founder, "青穗里");
-        placeSite(level, colony, founder);
-        var knownBodies = new LinkedHashSet<UUID>();
-        for (var role : roles.entrySet()) {
-            var result = Endorsements.called(level, colony, founder, PersonBody.ID);
-            if (result.refusal().isPresent() || colony.residents().size() != knownBodies.size() + 1) {
-                throw new IllegalStateException("Native admission incomplete at " + role.getKey());
-            }
-            var resident = colony.residents().stream().filter(value -> !knownBodies.contains(value.id()))
-                    .findFirst().orElseThrow();
-            if (!(level.getEntity(resident.id()) instanceof ResidentEntity body)) {
-                throw new IllegalStateException("Native resident did not load");
-            }
-            knownBodies.add(body.getUUID());
-            body.addTag(ROLE_TAG + role.getKey());
-            body.setNames(role.getValue(), "");
-            preferWork(body, role.getKey());
-        }
-        paint(level, colony, "farm", Set.of(FARM, FARM.south(), FARM.south(2)));
-        paint(level, colony, "forestry", Set.of(TREE.below()));
-        return colony;
     }
 
-    private static void requireEmptySite(ServerLevel level) {
-        if (!level.getEntitiesOfClass(ResidentEntity.class, new AABB(-16, 56, -16, 16, 80, 16)).isEmpty()) {
-            throw new IllegalStateException("The settlement already contains native residents");
-        }
-        for (BlockPos at : BlockPos.betweenClosed(ORIGIN.offset(-11, 0, -11), ORIGIN.offset(11, 8, 11))) {
-            if (!level.hasChunkAt(at)) {
-                throw new IllegalStateException("The full settlement site must already be loaded");
-            }
-            if (!level.getBlockState(at).isAir() || level.getBlockEntity(at) != null) {
-                throw new IllegalStateException("Settlement site is occupied at " + at.toShortString());
+    private void syncAll(MinecraftServer server, ServerLevel level, List<Colony> colonies) {
+        var byHub = new LinkedHashMap<String, Colony>();
+        for (var colony : colonies) {
+            String hubId = colony.kept(INSTALL).getString("hub");
+            if (!hubId.isBlank()) {
+                byHub.put(hubId, colony);
             }
         }
-        for (BlockPos at : BlockPos.betweenClosed(ORIGIN.offset(-11, -1, -11), ORIGIN.offset(11, -1, 11))) {
-            if (!level.getBlockState(at).is(Blocks.GRASS_BLOCK)) {
-                throw new IllegalStateException("Unexpected terrain at " + at.toShortString());
+        var founder = founderActor(server, level);
+        for (HubSpec hub : HUBS) {
+            Colony colony = byHub.get(hub.id());
+            if (colony == null) {
+                throw new IllegalStateException("Missing colony for hub: " + hub.id());
             }
-        }
-    }
+            var desiredPositions = new HashSet<BlockPos>();
+            desiredPositions.addAll(hub.bedFeet());
+            desiredPositions.addAll(hub.stores());
+            desiredPositions.addAll(hub.stations());
 
-    private static void placeSite(ServerLevel level, Colony colony, ServerPlayer founder) {
-        for (int index = -10; index <= 10; index++) {
-            level.setBlockAndUpdate(ORIGIN.offset(index, -1, 3), Blocks.GRAVEL.defaultBlockState());
-            level.setBlockAndUpdate(ORIGIN.offset(0, -1, index), Blocks.GRAVEL.defaultBlockState());
-        }
-        for (int row = 0; row < 3; row++) {
-            for (int column = 0; column < 4; column++) {
-                BlockPos bed = ORIGIN.offset(-9 + column * 5, 0, -2 - row * 3);
-                var state = Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, Direction.EAST);
-                level.setBlock(bed, state, 2);
-                level.setBlock(bed.east(), state.setValue(BedBlock.PART, BedPart.HEAD), 2);
-                registerStation(level, colony, founder, bed);
+            for (Claim claim : List.copyOf(colony.claims())) {
+                String owner = claim.owner().toString();
+                if (!owner.equals("folkways_vanilla:bed")
+                        && !owner.equals("folkways_vanilla:store")
+                        && !owner.equals("folkways_vanilla:station")
+                        && !owner.equals("folkways_vanilla:farm")
+                        && !owner.equals("folkways_vanilla:forestry")) {
+                    continue;
+                }
+                if (owner.equals("folkways_vanilla:farm") || owner.equals("folkways_vanilla:forestry")) {
+                    colony.release(claim.id(), ClaimRelease.LET_GO);
+                    continue;
+                }
+                BlockPos at = claim.site().map(WorldPos::cell)
+                        .or(() -> claim.what().singleCell().map(WorldPos::cell))
+                        .orElse(null);
+                if (at == null || !desiredPositions.contains(at)) {
+                    LOG.info("Releasing legacy {} claim {} at {}", owner, claim.id(), at);
+                    colony.release(claim.id(), ClaimRelease.LET_GO);
+                }
             }
-        }
-        for (int x = -11; x <= 10; x++) {
-            for (int z = -11; z <= -1; z++) {
-                if (x % 5 == -1 || x % 5 == 4) {
-                    level.setBlockAndUpdate(ORIGIN.offset(x, 4, z), Blocks.STRIPPED_OAK_LOG.defaultBlockState());
-                } else {
-                    level.setBlockAndUpdate(ORIGIN.offset(x, 4, z), Blocks.OAK_SLAB.defaultBlockState());
+
+            for (BlockPos bed : hub.bedFeet()) {
+                ensureClaimed(level, colony, founder, bed, true);
+            }
+            for (BlockPos store : hub.stores()) {
+                ensureClaimed(level, colony, founder, store, true);
+            }
+            for (BlockPos station : hub.stations()) {
+                ensureClaimed(level, colony, founder, station, false);
+            }
+
+            UUID farmDistrictId = districtUuid(hub.id() + "/farm");
+            UUID forestryDistrictId = districtUuid(hub.id() + "/forestry");
+            Districts.delete(colony, farmDistrictId);
+            Districts.delete(colony, forestryDistrictId);
+            paint(level, colony, hub.id() + "/farm", hub.farmCells());
+            paint(level, colony, hub.id() + "/forestry", hub.forestryCells());
+
+            stockHubContainers(level, hub);
+
+            for (var resident : colony.residents()) {
+                if (level.getEntity(resident.id()) instanceof ResidentEntity body) {
+                    var role = body.getTags().stream().filter(t -> t.startsWith(ROLE_TAG))
+                            .map(t -> t.substring(ROLE_TAG.length())).findFirst().orElse("");
+                    if (!role.isEmpty()) {
+                        preferWork(body, role);
+                        Vec3 homeSpot = ROLE_HOME_SPOTS.get(role);
+                        if (homeSpot != null) {
+                            body.setDeltaMovement(Vec3.ZERO);
+                            body.setPos(homeSpot.x, homeSpot.y, homeSpot.z);
+                        }
+                    }
                 }
             }
         }
-        for (int x : new int[] {-11, -1, 10}) {
-            for (int z : new int[] {-11, -1}) {
-                for (int height = 0; height < 4; height++) {
-                    level.setBlockAndUpdate(ORIGIN.offset(x, height, z), Blocks.STRIPPED_OAK_LOG.defaultBlockState());
+    }
+
+    private static void ensureClaimed(ServerLevel level, Colony colony, ServerPlayer founder, BlockPos pos, boolean required) {
+        if (!level.isLoaded(pos)) {
+            if (required) throw new IllegalStateException("Block chunk not loaded at " + pos.toShortString());
+            return;
+        }
+        WorldPos wp = WorldPos.of(level, pos);
+        if (colony.claimAt(wp).isPresent()) {
+            return;
+        }
+        founder.setPos(Vec3.atBottomCenterOf(pos));
+        var attempt = MemberToggle.toggleAt(level, colony, pos, founder);
+        if (attempt.refusal().isPresent()) {
+            String msg = "Station claim rejected at " + pos.toShortString() + " (" + level.getBlockState(pos).getBlock() + "): " + attempt.refusal().get();
+            if (required) {
+                throw new IllegalStateException(msg);
+            }
+            LOG.warn(msg);
+        }
+    }
+
+    private static void stockHubContainers(ServerLevel level, HubSpec hub) {
+        if (!hub.stores().isEmpty()) {
+            BlockPos primary = hub.stores().getFirst();
+            if (level.getBlockEntity(primary) instanceof Container farmStock) {
+                ensureMinItem(farmStock, 0, Items.WHEAT_SEEDS, 32);
+                ensureMinItem(farmStock, 1, Items.CARROT, 24);
+                ensureMinItem(farmStock, 2, Items.POTATO, 24);
+                ensureMinItem(farmStock, 3, Items.OAK_SAPLING, 16);
+                ensureMinItem(farmStock, 4, Items.BIRCH_SAPLING, 16);
+                ensureMinItem(farmStock, 5, Items.BREAD, 64);
+                ensureMinItem(farmStock, 6, Items.COAL, 32);
+                for (int s = 7; s <= 10; s++) ensureEmptySlotItem(farmStock, s, Items.IRON_HOE);
+                for (int s = 11; s <= 14; s++) ensureEmptySlotItem(farmStock, s, Items.IRON_AXE);
+            }
+        }
+        for (int i = 1; i < hub.stores().size(); i++) {
+            BlockPos pos = hub.stores().get(i);
+            if (level.getBlockEntity(pos) instanceof Container stock) {
+                ensureEmptySlotItem(stock, 0, Items.BREAD, 32);
+                ensureEmptySlotItem(stock, 1, Items.COAL, 16);
+                ensureEmptySlotItem(stock, 2, Items.RAW_IRON, 8);
+                ensureEmptySlotItem(stock, 3, Items.WHEAT_SEEDS, 16);
+                ensureEmptySlotItem(stock, 4, Items.OAK_SAPLING, 12);
+                ensureEmptySlotItem(stock, 5, Items.IRON_AXE, 1);
+            }
+        }
+        for (BlockPos st : hub.stations()) {
+            if (level.getBlockEntity(st) instanceof Container furnace) {
+                if (furnace.getContainerSize() >= 2) {
+                    if (furnace.getItem(0).isEmpty()) furnace.setItem(0, new ItemStack(Items.RAW_IRON, 8));
+                    if (furnace.getItem(1).isEmpty()) furnace.setItem(1, new ItemStack(Items.COAL, 8));
                 }
             }
         }
-        level.setBlockAndUpdate(STOCK, Blocks.CHEST.defaultBlockState());
-        level.setBlockAndUpdate(FURNACE, Blocks.FURNACE.defaultBlockState());
-        level.setBlockAndUpdate(ORIGIN.offset(7, 0, 2), Blocks.CRAFTING_TABLE.defaultBlockState());
-        level.setBlockAndUpdate(ORIGIN.offset(9, 0, 2), Blocks.ANVIL.defaultBlockState());
-        for (BlockPos cell : Set.of(FARM, FARM.south(), FARM.south(2))) {
-            level.setBlockAndUpdate(cell, Blocks.DIRT.defaultBlockState());
-            level.setBlockAndUpdate(cell.east(), Blocks.WATER.defaultBlockState());
+    }
+
+    private static void ensureMinItem(Container c, int slot, net.minecraft.world.item.Item item, int minCount) {
+        if (slot >= c.getContainerSize()) return;
+        ItemStack cur = c.getItem(slot);
+        if (cur.isEmpty() || (cur.is(item) && cur.getCount() < minCount)) {
+            c.setItem(slot, new ItemStack(item, minCount));
         }
-        level.setBlockAndUpdate(TREE.below(), Blocks.DIRT.defaultBlockState());
-        for (int height = 0; height < 4; height++) {
-            level.setBlockAndUpdate(TREE.above(height), Blocks.OAK_LOG.defaultBlockState());
+    }
+
+    private static void ensureEmptySlotItem(Container c, int slot, net.minecraft.world.item.Item item) {
+        ensureEmptySlotItem(c, slot, item, 1);
+    }
+
+    private static void ensureEmptySlotItem(Container c, int slot, net.minecraft.world.item.Item item, int count) {
+        if (slot < c.getContainerSize() && c.getItem(slot).isEmpty()) {
+            c.setItem(slot, new ItemStack(item, count));
         }
-        level.setBlockAndUpdate(TREE.above(4), Blocks.OAK_LEAVES.defaultBlockState());
-        var stock = (Container) level.getBlockEntity(STOCK);
-        stock.setItem(0, new ItemStack(Items.BREAD, 64));
-        stock.setItem(1, new ItemStack(Items.WHEAT_SEEDS, 12));
-        stock.setItem(2, new ItemStack(Items.COAL, 16));
-        stock.setItem(3, new ItemStack(Items.OAK_SAPLING, 16));
-        for (int slot = 4; slot < 12; slot++) stock.setItem(slot, new ItemStack(Items.WOODEN_HOE));
-        for (int slot = 12; slot < 17; slot++) stock.setItem(slot, new ItemStack(Items.STONE_AXE));
-        ((Container) level.getBlockEntity(FURNACE)).setItem(0, new ItemStack(Items.RAW_IRON, 8));
-        registerStation(level, colony, founder, STOCK);
-        registerStation(level, colony, founder, FURNACE);
+    }
+
+    private Map<String, Colony> seedAll(MinecraftServer server, ServerLevel level) {
+        for (HubSpec hub : HUBS) {
+            requireEmptySite(level, hub);
+        }
+        var founder = founderActor(server, level);
+        var result = new LinkedHashMap<String, Colony>();
+        for (HubSpec hub : HUBS) {
+            founder.setPos(Vec3.atBottomCenterOf(hub.origin()));
+            Colony colony = Charters.found(founder, hub.title());
+            placeSite(level, colony, founder, hub);
+            var knownBodies = new LinkedHashSet<UUID>();
+            int placed = 0;
+            for (var spec : specs.values()) {
+                if (!hub.id().equals(spec.hubId())) continue;
+                var admitted = Endorsements.called(level, colony, founder, PersonBody.ID);
+                if (admitted.refusal().isPresent() || colony.residents().size() != knownBodies.size() + 1) {
+                    throw new IllegalStateException("Native admission incomplete at " + spec.roleId());
+                }
+                var resident = colony.residents().stream()
+                        .filter(value -> !knownBodies.contains(value.id()))
+                        .findFirst().orElseThrow();
+                if (!(level.getEntity(resident.id()) instanceof ResidentEntity body)) {
+                    throw new IllegalStateException("Native resident did not load: " + spec.roleId());
+                }
+                knownBodies.add(body.getUUID());
+                body.setPos(hub.origin().getX() + 0.5 + (placed % 3), hub.origin().getY(), hub.origin().getZ() + 0.5 + (placed / 3));
+                body.addTag(ROLE_TAG + spec.roleId());
+                body.addTag(HUB_TAG + hub.id());
+                body.setNames(spec.name(), "");
+                preferWork(body, spec.roleId());
+                placed++;
+            }
+            paint(level, colony, hub.id() + "/farm", hub.farmCells());
+            paint(level, colony, hub.id() + "/forestry", hub.forestryCells());
+            result.put(hub.id(), colony);
+        }
+        return result;
+    }
+
+    private static void requireEmptySite(ServerLevel level, HubSpec hub) {
+        AABB box = new AABB(hub.minX() - 2, hub.minY() - 2, hub.minZ() - 2,
+                hub.maxX() + 3, hub.maxY() + 3, hub.maxZ() + 3);
+        if (!level.getEntitiesOfClass(ResidentEntity.class, box).isEmpty()) {
+            throw new IllegalStateException("Hub site already contains native residents: " + hub.id());
+        }
+    }
+
+    private static void placeSite(ServerLevel level, Colony colony, ServerPlayer founder, HubSpec hub) {
+        for (BlockPos bed : hub.bedFeet()) {
+            var state = Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, Direction.EAST);
+            level.setBlock(bed, state, 2);
+            level.setBlock(bed.east(), state.setValue(BedBlock.PART, BedPart.HEAD), 2);
+            registerStation(level, colony, founder, bed);
+        }
+        for (BlockPos st : hub.stores()) {
+            registerStation(level, colony, founder, st);
+        }
+        for (BlockPos f : hub.stations()) {
+            registerStation(level, colony, founder, f);
+        }
+        stockHubContainers(level, hub);
     }
 
     private static void registerStation(ServerLevel level, Colony colony, ServerPlayer founder, BlockPos pos) {
+        founder.setPos(Vec3.atBottomCenterOf(pos));
         if (MemberToggle.toggleAt(level, colony, pos, founder).refusal().isPresent()) {
             throw new IllegalStateException("Native station registration rejected at " + pos.toShortString());
         }
     }
 
-    private static void paint(ServerLevel level, Colony colony, String district, Set<BlockPos> cells) {
-        var kind = DistrictKinds.find(ResourceLocation.parse("folkways_vanilla:" + district)).orElseThrow();
+    private static UUID districtUuid(String districtKey) {
+        return UUID.nameUUIDFromBytes(("qiandengji:folkways/" + districtKey).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void paint(ServerLevel level, Colony colony, String districtKey, Set<BlockPos> cells) {
+        String kindName = districtKey.endsWith("/farm") ? "farm" : "forestry";
+        var kind = DistrictKinds.find(ResourceLocation.parse("folkways_vanilla:" + kindName)).orElseThrow();
         var brush = new LinkedHashSet<SurfaceCell>();
         cells.forEach(cell -> brush.add(new SurfaceCell(cell, Direction.UP)));
-        UUID districtId = UUID.nameUUIDFromBytes(("qiandengji:folkways/" + district).getBytes(StandardCharsets.UTF_8));
+        UUID districtId = districtUuid(districtKey);
         var result = Districts.paintSurfaces(level, colony, districtId, kind, new CompoundTag(), 1,
                 brush, false, false, false, "", false, reason -> LOG.debug("Folkways district: {}", reason));
-        if (!result.applied()) throw new IllegalStateException("Native district rejected: " + district + ": " + result.reason());
+        if (!result.applied()) {
+            throw new IllegalStateException("Native district rejected: " + districtKey + ": " + result.reason());
+        }
     }
 
     private static void preferWork(ResidentEntity body, String role) {
@@ -282,49 +610,75 @@ public final class Settlement {
         }
     }
 
-    private int report(CommandSourceStack source, ServerLevel level, Colony colony) {
+    private int report(CommandSourceStack source, ServerLevel level, List<Colony> colonies) {
         var residents = new ArrayList<Map<String, Object>>();
         var seen = new LinkedHashSet<String>();
-        for (var resident : colony.residents()) {
-            if (level.getEntity(resident.id()) instanceof ResidentEntity body) {
-                var role = body.getTags().stream().filter(tag -> tag.startsWith(ROLE_TAG))
-                        .map(tag -> tag.substring(ROLE_TAG.length())).findFirst().orElse("");
-                if (body.getName().getString().equals(roles.get(role)) && seen.add(role)) {
-                    residents.add(Map.of("roleId", role, "bodyUuid", body.getUUID().toString(),
-                            "name", body.getName().getString(), "x", body.getX(), "y", body.getY(), "z", body.getZ(),
-                            "yaw", body.getYRot(), "pitch", body.getXRot()));
+        var colonyMap = new LinkedHashMap<String, String>();
+        int totalRegistered = 0;
+        boolean allComplete = colonies.size() == HUBS.size();
+        for (var colony : colonies) {
+            var tag = colony.kept(INSTALL);
+            if (!tag.getBoolean("complete")) allComplete = false;
+            String hub = tag.getString("hub");
+            if (!hub.isBlank()) colonyMap.put(hub, colony.id().toString());
+            totalRegistered += colony.residents().size();
+            for (var resident : colony.residents()) {
+                if (level.getEntity(resident.id()) instanceof ResidentEntity body) {
+                    var role = body.getTags().stream().filter(t -> t.startsWith(ROLE_TAG))
+                            .map(t -> t.substring(ROLE_TAG.length())).findFirst().orElse("");
+                    ResidentSpec spec = specs.get(role);
+                    if (spec != null && body.getName().getString().equals(spec.name()) && seen.add(role)) {
+                        residents.add(Map.of(
+                                "roleId", role,
+                                "hub", spec.hubId(),
+                                "colonyId", colony.id().toString(),
+                                "bodyUuid", body.getUUID().toString(),
+                                "name", body.getName().getString(),
+                                "x", body.getX(),
+                                "y", body.getY(),
+                                "z", body.getZ(),
+                                "yaw", body.getYRot(),
+                                "pitch", body.getXRot()));
+                    }
                 }
             }
         }
-        boolean ready = colony.kept(INSTALL).getBoolean("complete") && colony.residents().size() == roles.size() && seen.equals(roles.keySet());
-        var data = Map.of("status", ready ? "ready" : "incomplete_or_unloaded", "world", WORLD.location().toString(),
-                "colonyId", colony.id().toString(), "registeredCount", colony.residents().size(), "residents", residents);
+        boolean ready = allComplete && totalRegistered == specs.size() && seen.equals(specs.keySet());
+        String primaryColony = colonyMap.getOrDefault("main_city", colonies.getFirst().id().toString());
+        var data = new LinkedHashMap<String, Object>();
+        data.put("status", ready ? "ready" : "incomplete_or_unloaded");
+        data.put("world", WORLD.location().toString());
+        data.put("colonyId", primaryColony);
+        data.put("colonies", colonyMap);
+        data.put("registeredCount", totalRegistered);
+        data.put("residents", residents);
         source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_SETTLEMENT " + new Gson().toJson(data)), false);
         return ready ? 1 : 0;
     }
 
-    private static Map<String, String> loadRoles() {
+    private static Map<String, ResidentSpec> loadSpecs() {
         var stream = Settlement.class.getResourceAsStream("/resident-cohort.json");
         if (stream == null) throw new IllegalStateException("Missing settlement roster resource");
         try (var reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
-            var roles = new LinkedHashMap<String, String>();
+            var result = new LinkedHashMap<String, ResidentSpec>();
             var names = new LinkedHashSet<String>();
-            var manifest = JsonParser.parseReader(reader).getAsJsonObject();
-            if (manifest.get("schemaVersion").getAsInt() != 1) {
-                throw new IllegalStateException("Unexpected resident roster schema");
-            }
-            for (var entry : manifest.getAsJsonArray("residents")) {
-                var row = entry.getAsJsonObject();
-                String id = row.get("roleId").getAsString();
-                String name = row.get("name").getAsString();
-                if (!ROLE_IDS.contains(id) || name.isBlank() || !names.add(name) || roles.putIfAbsent(id, name) != null) {
-                    throw new IllegalStateException("Unexpected or duplicate resident role " + id);
+            for (var row : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("residents")) {
+                var obj = row.getAsJsonObject();
+                String id = obj.get("roleId").getAsString();
+                String name = obj.get("name").getAsString();
+                String hub = obj.has("hub") ? obj.get("hub").getAsString() : "main_city";
+                if (!ROLE_IDS.contains(id) || name.isBlank() || !names.add(name)
+                        || (!"main_city".equals(hub) && !"spawn_village".equals(hub))
+                        || result.putIfAbsent(id, new ResidentSpec(id, name, hub)) != null) {
+                    throw new IllegalStateException("Invalid settlement role entry: " + id);
                 }
             }
-            if (!roles.keySet().equals(ROLE_IDS)) throw new IllegalStateException("Incomplete settlement roster");
-            return roles;
-        } catch (IOException exception) {
-            throw new IllegalStateException("Unable to load the settlement roster", exception);
+            if (!result.keySet().equals(ROLE_IDS)) {
+                throw new IllegalStateException("Incomplete settlement role design");
+            }
+            return Map.copyOf(result);
+        } catch (IOException | RuntimeException error) {
+            throw new IllegalStateException("Cannot load settlement roster resource", error);
         }
     }
 }

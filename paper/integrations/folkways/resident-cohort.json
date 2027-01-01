@@ -4,6 +4,7 @@
   "residents": [
     {
       "roleId": "farmer-01",
+      "hub": "main_city",
       "characterId": "cd0c7419-c916-5a98-97af-7fe76bf0752b",
       "name": "禾铃",
       "voice": "qdj-public-orchard-grafter",
@@ -11,6 +12,7 @@
     },
     {
       "roleId": "farmer-02",
+      "hub": "main_city",
       "characterId": "523d10f1-aa10-5ecc-b1c9-64078a050981",
       "name": "麦岚",
       "voice": "qdj-public-field-mushroom-keeper",
@@ -18,6 +20,7 @@
     },
     {
       "roleId": "farmer-03",
+      "hub": "main_city",
       "characterId": "118de830-f8da-54e4-a6c6-63922640fc06",
       "name": "艾芙",
       "voice": "qdj-public-stone-bridge-flowers",
@@ -25,6 +28,7 @@
     },
     {
       "roleId": "farmer-04",
+      "hub": "spawn_village",
       "characterId": "7c07873d-a07e-5a48-a40e-4d6730d72777",
       "name": "诺蕾",
       "voice": "qdj-public-fisherwoman",
@@ -32,6 +36,7 @@
     },
     {
       "roleId": "forester-01",
+      "hub": "spawn_village",
       "characterId": "77a45299-dff7-55b2-bfef-b00def54bb87",
       "name": "杉影",
       "voice": "qdj-public-forest-scout",
@@ -39,6 +44,7 @@
     },
     {
       "roleId": "forester-02",
+      "hub": "spawn_village",
       "characterId": "422ee87b-bb5e-5fee-9354-0eeb3bd6c4f8",
       "name": "卢梣",
       "voice": "qdj-public-wood-ruler-maker",
@@ -46,6 +52,7 @@
     },
     {
       "roleId": "forester-03",
+      "hub": "spawn_village",
       "characterId": "2ab0081d-786b-5b10-a852-4e4399c12e15",
       "name": "橡梢",
       "voice": "qdj-public-mountain-hunter",
@@ -53,6 +60,7 @@
     },
     {
       "roleId": "smith-01",
+      "hub": "main_city",
       "characterId": "46f6870a-7e6d-5f3a-af14-89351584dfe3",
       "name": "塔洛",
       "voice": "qdj-public-forge-bellows-hand",
@@ -60,6 +68,7 @@
     },
     {
       "roleId": "smith-02",
+      "hub": "main_city",
       "characterId": "bdc70144-dcdc-50e8-94ad-9ff6d7fb700e",
       "name": "炉澄",
       "voice": "qdj-public-workshop",
@@ -67,6 +76,7 @@
     },
     {
       "roleId": "porter-01",
+      "hub": "spawn_village",
       "characterId": "c50d23f8-21fc-567f-9419-5a2544f9dcfc",
       "name": "珂萝",
       "voice": "qdj-public-snow-road-porter",
@@ -74,6 +84,7 @@
     },
     {
       "roleId": "porter-02",
+      "hub": "spawn_village",
       "characterId": "9121ba40-00f1-58ad-a506-08370d55f9aa",
       "name": "路菲",
       "voice": "qdj-public-dispatch-rider",
@@ -81,6 +92,7 @@
     },
     {
       "roleId": "quartermaster-01",
+      "hub": "main_city",
       "characterId": "cd623989-ce3f-5616-b240-01fa50529bc1",
       "name": "莱娅",
       "voice": "qdj-public-postmaster",
