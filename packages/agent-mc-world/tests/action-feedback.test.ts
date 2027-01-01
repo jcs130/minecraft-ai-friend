@@ -1210,3 +1210,50 @@ it('deduplicates only the unused reach past a confirmed face, retaining a fresh 
   expect(raw.data.rays.map((r:any)=>r.range)).toEqual([16,16]);
   expect(raw.data.summaryPoll).toBeUndefined();
 });
+
+it('separates the visibility of the target from a changing bystander without hiding a hazard',()=>{
+  const survey=new StationarySurvey();
+  const sample=(id:number,t:number,scope='a',extra={})=>survey.sample({kind:'sites',
+    sites:[{at:[10,63,0],target:null}],focus:{entities:[{id,position:[3,63,0],distance:3}]},...extra
+  },[1,63,0],20,t,scope);
+  expect(sample(1,0)).toBeUndefined();
+  expect(survey.sameSiteEvidence).toBe(false);
+  expect(sample(2,1000)).toBeUndefined();
+  expect(survey.sameSiteEvidence).toBe(true);
+  expect(sample(2,1100,'b')).toBeUndefined();
+  expect(survey.sameSiteEvidence).toBe(false);
+  expect(sample(2,1200,'b',{next_safe_read:{cursor:'more'}})).toBeUndefined();
+  expect(survey.sameSiteEvidence).toBe(false);
+  sample(2,1600,'b');
+  expect(survey.sameSiteEvidence).toBe(false);
+  sample(2,11600,'b');
+  expect(survey.sameSiteEvidence).toBe(false);
+});
+
+it('reports unchanged partially occluded targets despite a new scene revision and never aliases a new task or connection',async()=>{
+  const {call,set,bot,world}=rig();
+  const req={mode:'sites',sites:[[0,64,-3],[1,64,-3],[1,64,-1]]};
+  for (const h of [64,65]) set(0,h,-1,'stone');
+  const first=await call('mc_observe',req);
+  expect(first.data.summary.unknownTargets).toBeGreaterThan(0);
+  for(let i=1;i<=5;i++){
+    bot.entity.yaw=i/10;
+    const next=await call('mc_observe',req);
+    expect(next.data).toMatchObject({changed:true,siteEvidenceChanged:false,summaryPoll:'same_site_samples'});
+    expect(next.text).toContain('"siteEvidenceChanged":false');
+    expect(next.text).toContain('未知≠空气');
+    expect(next.meta.observation.revision).not.toBe(first.meta.observation.revision);
+    expect(next.meta.observation).toEqual(next.data.readout);
+  }
+  for(const prop of ['connectionGeneration','taskReportVersion']){
+    (world as any)[prop]=((world as any)[prop]??0)+1;
+    const fresh=await call('mc_observe',req);
+    expect(fresh.data.siteEvidenceChanged).toBeUndefined();
+    expect(fresh.data.summaryPoll).toBeUndefined();
+  }
+  for (const h of [64,65]) set(0,h,-1,'air');
+  set(0,64,-3,'cobblestone');
+  const clear=await call('mc_observe',req);
+  expect(clear.data.siteEvidenceChanged).toBeUndefined();
+  expect(clear.data.summary.sites[0].target).toBe('cobblestone');
+});

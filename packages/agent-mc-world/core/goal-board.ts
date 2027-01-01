@@ -1153,8 +1153,12 @@ export function applyGoal(
   }
   if (op.kind === 'block') {
     const blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
-    if (op.step === undefined && hit.status === 'blocked' && hit.blockerReason === op.reason
-        && hit.blockerKind === blockerKind && !hit.recheckHold && !hit.materialHold) {
+    const step = op.step === undefined ? undefined : hit.plan.steps[op.step - 1];
+    // Re-reporting a hold must not restart its clock, erase a measured stock
+    // prerequisite or invalidate a pending review. A new step is a new fact.
+    if ((op.step === undefined || (step?.state === 'pending' && step.blocker?.reason === op.reason))
+        && hit.status === 'blocked' && hit.blockerReason === op.reason && hit.blockerKind === blockerKind
+        && !hit.recheckHold) {
       onAccepted?.();
       return `#${op.slot} 已因同一原因阻塞，未更改。核实条件恢复后用 {"resume":${op.slot}}。`;
     }

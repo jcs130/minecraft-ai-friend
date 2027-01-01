@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { methodHarness } from './method-harness.ts';
-import { goalContinuityLine } from '../core/goal-attention.ts';
+import { goalAttention, goalContinuity, goalContinuityLine } from '../core/goal-attention.ts';
 import { recordExploration, wantsExploration } from '../core/goal-exploration.ts';
 
 const plan = [{do:'核对交付', judgment:'journal 已结算'}];
@@ -623,4 +623,44 @@ it('closes a verified walk past an existing shelter without accepting unbuilt ho
   const home=w.setGoal({milestone:{slot:1,step:1,judgment:'实地检查确认小屋已经建好，墙面和屋顶齐全。'}});
   expect(home).toContain('NO_NEW_WALLS');
   expect(w.goalTable().list).toHaveLength(1);
+});
+
+it('preserves a step-specific hold clock across identical reports without conflating a second step or a new reason',()=>{
+  const r=setup(), w=r.world as any;
+  const time=vi.spyOn(Date,'now').mockReturnValue(1000000);
+  try {
+    w.setGoal({add:{text:'查验林道',plan:[...plan,{do:'到另一端核验',judgment:'取回实测记录'}]}});
+    const block=(step:number,reason='需要授权')=>w.setGoal({block:{slot:1,step,reason}});
+    block(1);
+    const goal=w.goalTable().list[0];
+    expect(goal.plan.steps[0].blocker.blockedAt).toBe(1000000);
+    const saved=structuredClone(goal);
+    time.mockReturnValue(1300000);
+    expect(block(1)).toContain('未更改');
+    expect(goal).toEqual(saved);
+    block(2);
+    expect(goal.plan.steps[1].blocker.blockedAt).toBe(1300000);
+    block(1,'需在入口换票');
+    expect(goal.plan.steps[0].blocker.blockedAt).toBe(1300000);
+    expect(goal.blockerReason).toBe('需在入口换票');
+  } finally {time.mockRestore();}
+});
+
+it('projects only the scheduled goal and latest holds, with objective identity and the unmet condition before any log',()=>{
+  const {world}=setup(), w=world as any;
+  w.setGoal({add:{text:'去渡口',plan}});
+  w.setGoal({add:{text:'验证桥面',plan:[{do:'核实桥板缺口',judgment:'现场验收结果'}]}});
+  w.setGoal({block:{slot:1,step:1,reason:'等待'.repeat(42)+'。拿到通行许可后再来。'}});
+  const goals=w.goalTable().list;
+  const saved=structuredClone(goals);
+  const view=goalAttention(goals,Date.now());
+  const card=goalContinuity(view.ordered,view.first,'minecraft:overworld')!;
+  expect(card.focus).toContain('#2 v1');
+  expect(card.focus).toContain('核实桥板缺口');
+  expect(card.holds[0]).toContain('拿到通行许可后再来');
+  expect(card.index).toContain('#1 v1阻');
+  expect(card.focus).not.toContain('等待');
+  expect(goalContinuity(goals,view.first,null)).toBeUndefined();
+  expect(goalContinuity([],view.first,'overworld')).toBeUndefined();
+  expect(goals).toEqual(saved);
 });

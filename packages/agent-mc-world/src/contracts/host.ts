@@ -180,7 +180,17 @@ export interface LiveQueueSample {
   waiting: Array<{ id: number; skill?: string; nextSkill?: string; destination?: number[] }>;
   hold: string | null;
 }
+/** Bounded projection for resuming a decision. Only bindings to the current
+ * world are usable. Neither a stored step nor a report is proof of delivery. */
+export interface GoalContinuity {
+  worldKey: string;
+  focus: string;
+  index: string;
+  holds: readonly string[];
+}
 export interface WorldRequestFacts {
+  /** Not part of the regular scene or execution prompt. */
+  goalContinuity?: GoalContinuity;
   /** Visible intermediate ground for an active elevation objective. Advisory, not a route or evidence. */
   higherGround?: {minimumY:number;at:[number,number,number]};
   /** Structured only. Never append this sample to the model prefix. */

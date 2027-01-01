@@ -232,7 +232,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -3454,6 +3454,7 @@ export class MinecraftWorld implements World {
         + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
+      goalContinuity: goalContinuity(goals,attention.first,this.goalWorld(),displayGoal),
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
       decisionBoundary: JSON.stringify([this.connectionGeneration, this.decisionPositionEpoch,
         (bot as Bot & { deathLifecycle?: { episodeId?: string; phase?: string } })?.deathLifecycle?.episodeId ?? null,
@@ -7345,7 +7346,9 @@ export class MinecraftWorld implements World {
           const surveyRisk = surveyCandidate && hazardTouch(bot);
           const quiet = surveyRisk && !surveyRisk.touching && !surveyRisk.onFire && !surveyRisk.submerged;
           if (!quiet) this.stationarySurvey?.reset();
-          const survey = quiet ? (this.stationarySurvey ??= new StationarySurvey()).sample(data, currentBotAnchor, bot.health, nowMs) : undefined;
+          const survey = quiet ? (this.stationarySurvey ??= new StationarySurvey()).sample(data, currentBotAnchor, bot.health, nowMs,
+            JSON.stringify([scope, ctx?.role, bot.food, air, this.taskReportVersion])) : undefined;
+          const stableSites = quiet && parsed.mode === 'sites' && this.stationarySurvey?.sameSiteEvidence === true;
           const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
             && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
@@ -7559,6 +7562,7 @@ export class MinecraftWorld implements World {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
             ...(survey ? { summaryPoll: survey } : {}),
+            ...(stableSites ? {siteEvidenceChanged:false} : {}),
             readout, query_anchor: anchor, observed_at: observedAt,
             ...(data.frame !== undefined && data.frame !== null ? { frame: data.frame } : {}),
             ...(unchanged ? { since: previous.observedAt } : {}),
@@ -7616,15 +7620,17 @@ export class MinecraftWorld implements World {
             ? '#'+currentTask.id+' '+currentTask.skill+' 执行中。若无新危险或指令，现在调用 end_turn 等回执，动作会继续。不要重发或轮询。'
             : undefined;
           if (travelHint && compactReadout?.interpretation==='扫描已读完') delete compactReadout.interpretation;
-          const repeatedSitesHere = survey === 'same_site_samples';
+          const repeatedSitesHere = stableSites && !next;
           const unknownSite = parsed.mode === 'sites' && !next && Number(summary?.unknownTargets) > 0;
-          const unknownHint = '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
+          const unknownHint = (repeatedSitesHere ? '所查各格复测相同，未获得新证据。' : '') +
+            '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
           const textBase = unchanged
             ? {
                 status: 'unchanged',
                 mode: dataOut.mode,
                 detail: dataOut.detail,
                 changed: false,
+                ...(repeatedSitesHere ? {siteEvidenceChanged:false} : {}),
                 query_anchor: anchor,
                 ...(next ? { next_safe_read: next } : {}),
                 ...(!next ? {
@@ -7642,14 +7648,14 @@ export class MinecraftWorld implements World {
                 status: dataOut.status,
                 mode: dataOut.mode,
                 detail: dataOut.detail,
-                changed: dataOut.changed,
+                ...(repeatedSitesHere ? {sceneChanged:dataOut.changed,siteEvidenceChanged:false} : {changed:dataOut.changed}),
                 ...(travelHint ? {hint:travelHint} : {}),
                 ...(compactReadout ? { readout: compactReadout } : {}),
                 query_anchor: anchor,
                 observed_at: observedAt,
                 ...(compactFrame ? { frame: compactFrame } : {}),
                 ...(unknownSite ? {hint:unknownHint} : repeatedSitesHere && !next ? {
-                  hint: '同一位置重查，这些落点的采样与刚才相同。未知仍是未知。出行可直接 goto [x,z]，无需逐格重查。',
+                  hint: '同一位置重查，这些落点的采样与刚才相同。周边变化不代表目标推进。先处理阻碍或换位置。',
                 } : {}),
                 summary: compactSummary,
                 ...(compactFoot ? { footing: compactFoot } : {}),
@@ -10515,6 +10521,7 @@ export class MinecraftWorld implements World {
         ? this.goalProbeContext(this.bridge.bot)
         : op.kind === 'done' ? this.goalInventoryContext() : depositContext, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName, verifiedAttempt);
+    if (applied && op.kind==='block' && writeBefore===writeState()) applied=false;
     if ((op.kind==='resume' && applied) || (op.kind==='milestone' && !applied) || (op.kind==='done' && !applied)) {
       const g=table.list.find(goal=>goal.slot===op.slot);
       const path=g?.plan.steps.find(s=>s.state==='pending')?.verify?.find(p=>p.source==='path' && p.walk);

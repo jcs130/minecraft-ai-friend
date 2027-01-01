@@ -499,30 +499,38 @@ function siteContextActors(actors: unknown) {
 // compare *observed cells*, not query spelling, yaw, order or wall-clock time.
 export class StationarySurvey {
   private context = '';
-  private sites = new Map<string, { result: string; at: number }>();
+  private sites = new Map<string, { result: string; at: number; actors:string }>();
+  // The requested blocks and the entire scene are different evidence.
+  // A moving character must never make an occluded piston "new" or hide a threat.
+  private stableTargets = false;
+  get sameSiteEvidence() { return this.stableTargets; }
   private lowPages: number[] = [];
 
   reset() {
     this.context = '';
     this.sites.clear();
+    this.stableTargets = false;
     this.lowPages = [];
   }
 
-  sample(data: Record<string, unknown>, anchor: readonly number[], health: number, now: number) {
+  sample(data: Record<string, unknown>, anchor: readonly number[], health: number, now: number, scope = '') {
     const foot = data.focus as { cells?: unknown; footing?: unknown; entities?: unknown } | undefined;
     const actors = data.kind === 'sites' ? siteContextActors(foot?.entities) : foot?.entities;
-    const context = JSON.stringify([anchor, health, foot?.cells, foot?.footing, actors]);
+    const context = JSON.stringify([scope, anchor, health, foot?.cells, foot?.footing, data.kind === 'sites' ? null : actors]);
+    this.stableTargets = false;
     if (this.context !== context) { this.reset(); this.context = context; }
     const recent = (at: number) => now >= at && now - at < 10_000;
     if (data.kind === 'sites' && !data.next_safe_read && !data.next_cursor && Array.isArray(data.sites) && data.sites.length) {
       this.lowPages = [];
-      const batch = data.sites.map(s => ({ key: JSON.stringify(s.at), result: JSON.stringify(s), at: now }));
+      const surroundings = JSON.stringify(actors ?? null);
+      const batch = data.sites.map(s => ({ key: JSON.stringify(s.at), result: JSON.stringify(s), at: now, actors:surroundings }));
       // Look up every candidate before recording any from this request. A new
       // coordinate, obstruction, sign, shape or landing cancels repeat status.
-      const same = batch.every(s => {
+      this.stableTargets = batch.every(s => {
         const last = this.sites.get(s.key);
         return last && recent(last.at) && last.result === s.result;
       });
+      const same = this.stableTargets && batch.every(s => this.sites.get(s.key)?.actors === surroundings);
       for (const s of batch) {
         this.sites.delete(s.key);
         this.sites.set(s.key, s);

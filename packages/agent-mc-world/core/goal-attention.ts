@@ -1,7 +1,8 @@
+import type { GoalContinuity } from '../src/contracts/host.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
-import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue } from './goal-plan.ts';
+import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -121,6 +122,55 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
 function clip(value: string, size: number) {
   const s = value.replace(/\s+/gu, ' ').trim();
   return evidenceExcerpt(s,size);
+}
+
+/** Reuse the scheduler's ordering, exclusion policy and inventory projection.
+ * This projection does not run probes or reselect the foreground task. */
+export function goalContinuity(
+  goals: readonly MinecraftGoal[], first: MinecraftGoal | undefined, worldKey: string | null,
+  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g,
+): GoalContinuity | undefined {
+  if (!worldKey || !goals.length) return;
+  const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
+  const held = (g: MinecraftGoal) => g.status === 'blocked' || g.status === 'paused' || g.recheckHold;
+  const foreign = (g: MinecraftGoal) => Boolean(goalRegionIssue(g.plan,worldKey));
+  const current = first && goals.includes(first) && !held(first) ? first : undefined;
+  const index = goals.map(g => ref(g) + (foreign(g) ? '异界待核' : g.status === 'paused' ? '停'
+    : held(g) ? '阻' : g === current ? '当前' : goalPlanSummary(g.plan).next ? '候' : '待验')).join(' ');
+  const holds = goals.filter(held).slice(0,2).map(g => {
+    if (foreign(g)) return ref(g)+' 地点待核，不沿用异界坐标';
+    const view=display(g);
+    const reason=(view.blockerReason || g.plan.steps.find(s => s.blocker)?.blocker?.reason || '核对原目标').trim();
+    // Often the condition for resuming comes after a long diagnostics log.
+    // Keep an entire trailing clause, never the suffix of a coordinate.
+    const last=reason.match(/[^。！？；\n]+[。！？；]?$/u)?.[0]?.trim();
+    const why=reason.length>78 && last && last.length<=52 && last!==reason
+      ? clip(reason, 76-last.length)+' '+last : clip(reason,78);
+    return ref(g)+(g.status==='paused' ? '暂停 ' : '受阻 ')+clip(view.text,32)+' · '+why;
+  });
+  const check = goals.find(g=>!held(g)&&!foreign(g)&&!goalPlanSummary(g.plan).next);
+  let focus = check ? ref(check)+' '+clip(display(check).text,45)+' 里程碑已记录，仍待验收'
+    : '暂无可执行步骤，保留原计划。核实阻碍变化后再恢复，未变可另做他事。';
+  if (current) {
+    const plan=goalPlanSummary(current.plan);
+    const next=plan.next;
+    const identity=ref(current);
+    if (foreign(current)) focus=identity+' 地点待核，不沿用异界坐标';
+    else {
+      const issue=planEvidenceIssue(current.plan,current.text);
+      const label=identity+' '+clip(display(current).text,50)+' 里程碑'+milestoneLabel(current.plan,plan);
+      const step=next ? current.plan.steps.indexOf(next) : -1;
+      const place=current.signAnchor;
+      const site=place?.dimension===worldKey ? ' 标记['+[place.x,place.y,place.z].join(',')+']'
+        : current.blueprint ? ' 蓝图 '+clip(current.blueprint,32) : '';
+      const advance=issue ? '核验条件待修订 '+clip(issue,56)
+        : !next ? '待验收' : next.blocker ? '先核实阻碍 '+clip(next.blocker.reason,52)
+        : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
+        : '第'+(step+1)+'步待做 '+clip(next.do,60);
+      focus=label+site+' · '+advance;
+    }
+  }
+  return {worldKey, focus, index, holds};
 }
 
 /** Put the actionable step, versioned index and any hold before the host's
