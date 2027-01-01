@@ -1,13 +1,38 @@
 package qiandeng.folkways.settlement;
 
 /** One physical action per settlement per interval. No catch-up, credits or inferred harvest. */
-final class FoodRules {
+public final class FoodRules {
     static final int PERIOD = 100;
     static final int MIN_SEEDS = 16;
     static final int MAX_BREAD = 60;
     private FoodRules() {}
 
-    enum Job { BAKE, PLANT, HARVEST, COMPOST, FERTILIZE, WAIT }
+    public enum Meal { ORIGINAL, DEFER, SINGLE }
+
+    /** Only reduce fresh ration goals. Removing an existing goal would cancel its reservation. */
+    public static Meal meal(boolean scoped, boolean live, long quantity, float fullness, int packedNutrition) {
+        if (!scoped || live || quantity < 1 || !Float.isFinite(fullness)
+                || fullness < 0 || fullness > 20 || packedNutrition < 0) return Meal.ORIGINAL;
+        // Vanilla bread restores five points. Don't order another until the last portion was eaten.
+        return packedNutrition == 0 && fullness <= 15 ? Meal.SINGLE : Meal.DEFER;
+    }
+
+    /** The hungriest go first. Rotate ties between native planning sweeps. */
+    public static long mealOrder(float fullness, int slot, int size, long tick) {
+        return ((long) Float.floatToIntBits(fullness) << 32) | Math.floorMod(slot - tick / PERIOD, size);
+    }
+
+    enum Job { BAKE, PLANT, HARVEST, COMPOST, FERTILIZE, CARROTS, WAIT }
+
+    static Job withCarrots(Job planned, boolean enabled, boolean ripe, int stored, int space, boolean lastCarrots) {
+        // An unenchanted vanilla crop drops at most five; one goes back into the same cell.
+        if (!enabled || !ripe || stored < 0 || stored > 60 || space < 4) return planned;
+        return lastCarrots && planned != Job.WAIT ? planned : Job.CARROTS;
+    }
+
+    static int carrotSurplus(int drops) {
+        return drops >= 2 && drops <= 5 ? drops - 1 : -1;
+    }
     record Stock(int bread, int wheat, int seeds, int wheatHeld, int seedsHeld) {
         int spareSeeds() { return (int) Math.max(0L, (long) seeds - MIN_SEEDS - seedsHeld); }
         int reserve(boolean main) { return main ? 12 : 6; }

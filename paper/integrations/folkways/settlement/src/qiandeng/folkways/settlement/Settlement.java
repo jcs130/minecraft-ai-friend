@@ -212,7 +212,12 @@ public final class Settlement {
             Map.entry("quartermaster-01", new Vec3(-521.5, 65.0, -418.5)));
 
     private final Map<String, ResidentSpec> specs = loadSpecs();
-    private final FoodCycle food = new FoodCycle();
+    private static final FoodCycle food = new FoodCycle();
+    private static final boolean SMALL_MEALS = Boolean.parseBoolean(
+            System.getProperty("qiandeng.folkways.meals", "true"));
+    private static final boolean FRESH_FOOD = Boolean.parseBoolean(
+            System.getProperty("qiandeng.folkways.fresh", "true"));
+    private static final Map<String, Map<String, Object>> mealPlans = new LinkedHashMap<>();
 
     public Settlement() {
         NeoForge.EVENT_BUS.addListener(this::register);
@@ -241,23 +246,49 @@ public final class Settlement {
     private int foodReport(CommandSourceStack source, Boolean enabled) {
         if (enabled != null) food.setEnabled(enabled);
         var report = Map.of("world", WORLD.location().toString(), "enabled", food.enabled(),
+                "smallMeals", food.enabled() && SMALL_MEALS, "freshFood", freshFood(),
+                "lastMealPlan", Map.copyOf(mealPlans),
                 "hubs", inspectFood(source.getServer(), false));
         source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_FOOD " + new Gson().toJson(report)), false);
         return 1;
     }
 
-    private List<Map<String, Object>> inspectFood(MinecraftServer server, boolean execute) {
-        var level = server.getLevel(WORLD);
-        if (level == null || !server.isSameThread()) return List.of();
+    private static Map<String, Colony> verifiedHubs(MinecraftServer server) {
         var byHub = new LinkedHashMap<String, Colony>();
         for (var colony : Colonies.all(server)) {
             var install = colony.kept(INSTALL);
             if (!install.getBoolean("complete") || !Charters.founder(server, colony, FOUNDER)
                     || colony.residents().size() != 6 || byHub.put(install.getString("hub"), colony) != null) {
-                return List.of(Map.of("state", "binding_mismatch"));
+                return Map.of();
             }
         }
-        if (!byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id()))) {
+        return byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id())) ? byHub : Map.of();
+    }
+
+    public static String mealHub(ServerLevel level, Colony colony) {
+        if (!food.enabled() || !SMALL_MEALS || level.dimension() != WORLD
+                || !level.getServer().isSameThread()) return null;
+        String hub = colony.kept(INSTALL).getString("hub");
+        return verifiedHubs(level.getServer()).get(hub) == colony ? hub : null;
+    }
+
+    static boolean freshFood() { return food.enabled() && SMALL_MEALS && FRESH_FOOD; }
+
+    public static boolean mealResident(ServerLevel level, Colony colony, String hub, ResidentEntity body) {
+        return SettlementProtection.ownsBody(level, body) && body.getTags().contains(HUB_TAG + hub)
+                && colony.residents().stream().anyMatch(r -> r.id().equals(body.getUUID()));
+    }
+
+    public static void noteMealPlan(String hub, long tick, int singles, int deferred, int existing, long largest) {
+        mealPlans.put(hub, Map.of("tick", tick, "newSingles", singles, "deferred", deferred,
+                "existing", existing, "largestOriginal", largest));
+    }
+
+    private List<Map<String, Object>> inspectFood(MinecraftServer server, boolean execute) {
+        var level = server.getLevel(WORLD);
+        if (level == null || !server.isSameThread()) return List.of();
+        var byHub = verifiedHubs(server);
+        if (byHub.isEmpty()) {
             return List.of(Map.of("state", "binding_mismatch"));
         }
         var results = new ArrayList<Map<String, Object>>();
