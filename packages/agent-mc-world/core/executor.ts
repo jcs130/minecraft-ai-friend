@@ -193,7 +193,7 @@ import { inspectionDetail, merchantInspection, closedMerchantHint, indexedTradeW
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, pocketExit, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
-  renderRouteMenu, repeatedSilentStart, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
+  renderRouteMenu, repeatedBlockedOrigin, repeatedSilentStart, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked, forwardDetours, TravelLoopBlocked,
 } from './travel.ts';
 import {
@@ -637,6 +637,8 @@ function stalledDeparture(bot:Bot, target:{x:number;y?:number;z:number}, posture
   if (flightState(bot).flying) return null;
   const now = Date.now();
   const hint = sneakEdgeHint(bot, posture);
+  const origin = repeatedBlockedOrigin(bot,target,now,posture);
+  if (origin) return hint + origin;
   if(repeatedSilentStart(bot,target,now,posture))return hint + '这个出口到同一远处目标已两次有路却未起步，换任务编号也不会改变路线。先走到三格外的可达侧路或换交通方式；原目标保留。';
   const n=localStallFailureCount(bot,target,now,posture);
   if (n<2) return null;
@@ -944,8 +946,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       try {
       const startedAt = Date.now();
       let sceneTarget = target;
-      const nearbyStart = Math.hypot(target.x-bot.entity.position.x,target.z-bot.entity.position.z)<=7
-        ? bot.entity.position.clone() : null;
+      const departure = bot.entity.position.clone();
       let note: string | null = null;
       let waterNote: string | null = null;
       let configuredLegs = 0;
@@ -1283,7 +1284,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             : diagnoseCentre ? undefined : finalGoal,
           call,
           // Account for stationary terminal failures, never intermediate probes.
-          !!nearbyStart && sceneTarget===target && bot.entity.position.distanceTo(nearbyStart)<.35
+          bot.entity.position.distanceTo(departure)<.35
             && !flightState(bot).flying,
         );
       }
