@@ -293,7 +293,7 @@ user_report also needs speaker and reference. reference is a pointer, not verifi
 Use action:help,topic:remember for an executable argument example and the required fields.
 capture records ONLY fresh position/health/food/inventory with engine-owned provenance; disconnected capture fails.
 capture accepts top-level summary/tags/expiresAt, never content/input/operation. An interpreted lesson belongs in remember.
-revise needs id and expectedRevision plus a complete replacement note; old versions remain readable while the record is in the notebook.
+revise needs id, expectedRevision and a complete replacement note. For a current unlinked agent_note (note/task/resource), omit kind to update just summary, content and source while retaining tags and expiry. Other changes need all fields. Old versions stay readable.
 archive needs id and expectedRevision. Search with includeArchived:true or get by id until rotation. Cold archive JSONL requires offline access.
 Place/resource notes default to the current dimension. Other notes are server-wide unless dimension is supplied.
 search defaults to current dimension plus server-wide notes; dimension:"*" explicitly searches all dimensions.
@@ -374,6 +374,24 @@ const LOCAL_FIELDS: Record<string, string[]> = {
   consolidate: ['dryRun', 'maxActions'],
 };
 const NOTE_FIELDS = ['kind','summary','content','source'] as const;
+
+// Only after scope and expectedRevision have matched. An omitted kind on a
+// plain self-note means a text edit. Do not infer authorship, a verifier,
+// entity bindings or a new lifetime from an old observation.
+function textRevision(args: Record<string, unknown>, prior: Revision, context: GameMemoryContext, now: number) {
+  if (Object.hasOwn(args, 'kind') || prior.archived || prior.supersededBy || prior.claimKey || prior.verifiedAt
+      || prior.validFrom || prior.validUntil || prior.entityRefs?.length || prior.tags.some(t => /^(player|player-uuid):/i.test(t))
+      || !['task','note','resource'].includes(prior.kind)) return args;
+  const source = args.source as Partial<GameMemorySource> | undefined;
+  if (!args.summary || !args.content || source?.kind !== 'agent_note' || source.speaker ||
+      prior.source.kind !== 'agent_note' || prior.source.speaker) return args;
+  if (Object.keys(args).some(k => !['action','id','expectedRevision','summary','content','source','ttlClass'].includes(k))
+      || (Object.hasOwn(args, 'ttlClass') && args.ttlClass !== prior.ttlClass)) return args;
+  if (prior.dimension && (!context.dimension || memoryDimension(context, prior.dimension) !== normalizeDimension(context.dimension))) return args;
+  if (prior.expiresAt !== null && !(Date.parse(prior.expiresAt) > now)) return args;
+  return { ...args, kind:prior.kind, tags:prior.tags, expiresAt:prior.expiresAt,
+    ...(prior.ttlClass ? {ttlClass:prior.ttlClass} : {}) };
+}
 /** Restrict the same notebook schema to the operations offered by a local port. */
 export function localNoteContract(actions: readonly string[]) {
   const fields = new Set(actions.flatMap(action => LOCAL_FIELDS[action] ?? []));
@@ -533,7 +551,7 @@ export class GameMemoryBook {
     exact?: ColdArchivedRecord | null, extra?: ReadonlyMap<string, ColdArchivedRecord>): Record<string, unknown> {
     const action = args.action ?? 'help';
     if (args.action == null && ('summary' in args || 'content' in args) && ('kind' in args || 'source' in args)) {
-      throw new MemoryInputError('Missing action. No write. Add action:"remember" for a new note, or action:"revise" with id and expectedRevision to correct one. Both require kind,summary,content,source at top level.');
+      throw new MemoryInputError('Missing action. No write. Add action:"remember" for a new note, or action:"revise" with id and expectedRevision to correct one. Provide kind,summary,content,source at top level.');
     }
     const allowed = LOCAL_FIELDS;
     if (typeof action !== 'string' || !Object.hasOwn(allowed, action)) throw new MemoryInputError('Unknown memory action');
@@ -895,6 +913,7 @@ export class GameMemoryBook {
       }));
     }
     if (action === 'revise' && existing) {
+      args = textRevision(args, existing.versions.at(-1)!, context, now);
       const missing = NOTE_FIELDS.filter(field => args[field] == null
         || typeof args[field] === 'string' && !(args[field] as string).trim());
       if (missing.length) {
