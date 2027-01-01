@@ -1,6 +1,9 @@
 package qiandeng.folkways.settlement;
 
 import static qiandeng.folkways.settlement.FoodRules.*;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.stream.IntStream;
 
 public final class FoodRulesTest {
     private static int cases;
@@ -10,6 +13,40 @@ public final class FoodRulesTest {
     }
 
     public static void main(String[] args) {
+        check(meal(false, false, 11, 0, 0) == Meal.ORIGINAL, "outside scope or disabled");
+        check(meal(true, true, 11, 0, 0) == Meal.ORIGINAL, "active order unchanged");
+        check(meal(true, true, 11, 20, 5) == Meal.ORIGINAL, "never withdraw an existing order");
+        check(meal(true, false, 11, 0, 0) == Meal.SINGLE, "empty pack in shortage");
+        check(meal(true, false, 11, 15, 0) == Meal.SINGLE, "full portion fits");
+        check(meal(true, false, 11, 16, 0) == Meal.DEFER, "full portion would not fit");
+        check(meal(true, false, 11, 0, 1) == Meal.DEFER, "use existing food before reordering");
+        check(meal(true, false, 11, 20, 0) == Meal.DEFER, "no stockpiling at full hunger");
+        check(meal(true, false, 11, 0, -1) == Meal.ORIGINAL, "unknown pack");
+        check(meal(true, false, 11, Float.NaN, 0) == Meal.ORIGINAL, "missing hunger");
+        check(meal(true, false, 0, 0, 0) == Meal.ORIGINAL, "no new orders");
+        // Replay five empty packs plus one well-stocked porter. Only the fake planner in this test
+        // settles orders. The production hook must never call submit/withdraw or adjust inventory.
+        int[] fullness = {0, 0, 0, 0, 0, 19};
+        int[] packed = {0, 0, 0, 0, 0, 45};
+        int[] roster = new int[6];
+        int supply = 5;
+        for (int round = 0; round < 6; round++) {
+            long tick = 100L * round;
+            var byHunger = Comparator.<Integer>comparingLong(i -> mealOrder(fullness[i], i, 6, tick));
+            var order = IntStream.range(0, 6).boxed().sorted(byHunger)
+                    .filter(i -> meal(true, false, 11, fullness[i], packed[i]) == Meal.SINGLE).findFirst();
+            check(order.isPresent(), "eligible resident");
+            if (supply > 0) {
+                supply--;
+                fullness[order.get()] += 5;
+            }
+            roster[round] = IntStream.range(0, 6).boxed().min(
+                    Comparator.comparingLong(i -> mealOrder(0, i, 6, tick))).orElseThrow();
+        }
+        check(Arrays.equals(fullness, new int[]{5,5,5,5,5,19}) && supply == 0, "five meals, five people");
+        check(Arrays.stream(roster).distinct().count() == 6, "no fixed first resident");
+        check(mealOrder(0, 0, 6, 101) < mealOrder(5, 1, 6, 101), "hungrier before turn");
+
         var city = new Stock(0, 74, 163, 0, 0);
         var village = new Stock(0, 20, 56, 0, 0);
         check(next(city, true, true, false, false, 2, 100, Job.WAIT) == Job.BAKE, "city makes food first");
