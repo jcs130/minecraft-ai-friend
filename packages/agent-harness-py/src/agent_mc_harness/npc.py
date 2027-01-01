@@ -19,6 +19,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import resident_feedback as feedback
 from .agenda import schedule
 from .body import adventure, commission_craft
 from .bridges import NativeMaidBridge
@@ -739,6 +740,10 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_
             raise ValueError("choose_companion_from_the_skill_compass_before_travel")
         if step.tool == "body:attack" and step.args.get("target", "hostile") != "hostile":
             raise ValueError("npc_cannot_attack_players_or_passive_entities")
+        if (role.body_kind == "villager" and step.tool in {"body:move", "body:native:walk"} and not body_changed
+                and not context.dialogue and not danger(context.snapshot)
+                and feedback.avoid_route((context.life_view or {}).get("patrolRoutes"), context.snapshot, step.args)):
+            break  # Subsequent steps might assume this movement succeeded.
         if role.body_kind == "maid" and step.tool in {"body:move", "body:native:walk"} and not body_changed:
             last_walk = next((r for r in context.body_results if r.get("action") in {"move", "walk"}), {})
             rejected = last_walk.get("destination", {})
@@ -1078,7 +1083,7 @@ class NpcPlanner:
     async def answer_dialogue(self, text: str, relationship: dict | None, *, public: bool) -> str:
         return (await self.prepare_dialogue(text, relationship, public=public))["reply"]
 
-    async def prepare_dialogue(self, text, relationship, *, public, row=None):
+    async def prepare_dialogue(self, text, relationship, *, public, row=None, travel_hold=False):
         facts = {"message": text}
         if self.resident_turns and row:
             facts["communication"] = social_communication(self.role, row)
@@ -1087,6 +1092,9 @@ class NpcPlanner:
             facts["sharedPast"] = relationship["evidence"]
         audience = "这是附近玩家可见的公开回复。" if public else "只向当前说话者私聊。"
         style = "\n" + WHALE_SPEECH_POLICY if self.role.speech_profile == "whale" else ""
+        if travel_hold:
+            style += ("\n之前一次赶路的结果未能确认。你可以接话，别声称已到达、承诺赶路或接受任何操作。"
+                      "只在问题相关时自然地说明暂时走不开。无需回应时将 reply 留空。")
         request = {"model": self.role.model, "max_tokens": 280, "enable_thinking": False,
                    "response_format": {"type": "json_object"}, "messages": [
                       {"role": "system", "content": self.role.persona + style +
@@ -1100,10 +1108,16 @@ class NpcPlanner:
         with validate_resident_decision(turn_hash, "validate_dialogue", "dialogue"):
             answer = json.loads(response["choices"][0]["message"]["content"])
             reply = answer.get("reply") if isinstance(answer, dict) else None
+            if travel_hold:
+                if (not isinstance(answer, dict) or set(answer) != {"reply"}
+                        or isinstance(reply, str) and reply.lstrip().startswith("/")):
+                    raise ValueError("invalid_dialogue_reply")
+                if reply == "":
+                    return {"reply": ""}
             if (not isinstance(reply, str) or not 1 <= len(reply.strip()) <= 140
                     or not reply.isprintable() or "§" in reply):
                 raise ValueError("invalid_dialogue_reply")
-        result = {"reply": (whale_speech(reply) or "我在，慢慢说。") if style else reply.strip()}
+        result = {"reply": (whale_speech(reply) or "我在，慢慢说。") if self.role.speech_profile == "whale" else reply.strip()}
         if provider == "desktop" and "residentCommunication" in response:
             result["replyMode"] = response["residentCommunication"]["mode"]
         return result
@@ -1327,7 +1341,11 @@ class NpcPlanner:
                               and nearby_maid_listener(context.snapshot) and not danger(context.snapshot))
         near_villager_listener = (quiet_turn and role.body_kind == "villager"
                                   and not context.nearby_speech_on_cooldown
-                                  and nearby_maid_listener(context.snapshot) and not danger(context.snapshot))
+                                  and feedback.nearby_villager_listener(context.snapshot) and not danger(context.snapshot))
+        if (role.body_kind == "villager" and not context.dialogue and not intent.source_events
+                and intent.goal in (DANGER_GOAL, IDLE_GOAL)
+                and (feedback.no_villager_audience(context.snapshot) or (context.life_view or {}).get("recentlyNoAudience"))):
+            tools = [name for name in tools if name != "body:chat"]
         if check_in:
             tools = ["body:chat"]
         elif quiet_turn and (self.resident_turns is not None or role.body_kind == "villager"):
@@ -1607,6 +1625,8 @@ class NpcPlanner:
                         + ("The game owns ordinary work, patrol and rest under the observed native schedule. "
                            "Let a working routine continue with empty steps. Choose a new action when a real need, commitment or request calls for it. "
                            if native_first else "")
+                        + ("Use nearby patrolRoutes.reached or seenStanding when appropriate. Do not retry avoidCells or "
+                           "retryLaterCells or walk within arrivalTolerance. " if (context.life_view or {}).get("patrolRoutes") else "")
                         + response_shape + "Use empty steps to continue or rest. Only these tools: " + json.dumps(tools) + ". Never invent success, inventory, abilities or coordinates. "
                         "cast spellId is the learned skill's bare ID, for example radiant_pulse; omit the display prefix mycli:. "
                         "For a maid, an applied cast confirms the spell operation only. Check the ability's purpose, eligible nearby targets and observed health or hit. "
@@ -1772,6 +1792,17 @@ class NpcPlanner:
         return steps
 
 
+def expedition_hold(resident):
+    """The native expedition journal is separate from the host's dispatch journal."""
+    expedition = resident.get("expedition") if isinstance(resident, dict) else None
+    if not isinstance(expedition, dict):
+        return None
+    state, request = expedition.get("state"), expedition.get("pendingTravelRequestId")
+    if state in ("travel_ledger_unavailable", "travel_unconfirmed_check_ledger", "inspect_original_travel"):
+        return state, canonical_uuid(request)
+    return ("pending_travel", canonical_uuid(request)) if request else None
+
+
 def activity_scene(snapshot) -> tuple[str, str] | None:
     """Compare meaningful activity changes across observations, never small position fluctuations."""
     native = current_native_state(PlanContext(snapshot=snapshot))
@@ -1785,9 +1816,7 @@ def activity_scene(snapshot) -> tuple[str, str] | None:
     if not isinstance(resident, dict) or resident.get("loaded") is not True or resident.get("downed"):
         return None
     expedition = resident.get("expedition") or {}
-    if resident.get("activeRequest") not in (None, "", "none") or expedition.get("pendingTravelRequestId"):
-        return None
-    if expedition.get("state") in {"travel_ledger_unavailable", "travel_unconfirmed_check_ledger", "inspect_original_travel"}:
+    if resident.get("activeRequest") not in (None, "", "none") or expedition_hold(resident):
         return None
     task = native.get("taskId") or resident.get("task")
     if native.get("sitting") or (native.get("follow") or {}).get("temporaryWait"):
@@ -1835,10 +1864,10 @@ def social_walk_available(snapshot) -> bool:
     return walk_available(snapshot) and not danger(snapshot)
 
 
-def maid_idle_sample(role: NpcRole, body, snapshot):
-    """Check the original native sample. Snapshot construction time never renews it."""
+def _native_maid_scope(role: NpcRole, body, snapshot):
+    """Bind a fresh read to this owner, controller generation and physical world."""
     bridge = getattr(body, "bridge", None)
-    if not isinstance(bridge, NativeMaidBridge) or bridge.stopping.is_set() or not social_walk_available(snapshot):
+    if not isinstance(bridge, NativeMaidBridge) or bridge.stopping.is_set():
         return None
     identity, health = body.identity(), body.health()
     if (not identity or identity.kind != "maid" or not health.connected or health.lifecycle != "ready"
@@ -1851,20 +1880,30 @@ def maid_idle_sample(role: NpcRole, body, snapshot):
     world, world_uuid = raw.get("worldKey"), raw.get("worldUuid")
     sampled = timestamp(raw.get("sampledAt"))
     generation = hashlib.sha256(identity.generation.encode()).hexdigest()
-    if (raw.get("workPending") is not False or raw.get("loaded") is not True or raw.get("lifeState") != "alive"
+    if (raw.get("loaded") is not True or raw.get("lifeState") != "alive"
             or raw.get("ownerId") != identity.owner_id or raw.get("maidId") != identity.body_id
             or raw.get("generationSha256") != generation or raw.get("physicalController") != "native_body"
             or not isinstance(world, str) or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", world)
             or raw.get("dimension") != world or snapshot.dimension != world or identity.world.world_key not in (None, world)
             or not isinstance(world_uuid, str) or not UUID_STRING.fullmatch(world_uuid)
             or not isinstance(raw.get("sampledAt"), str) or sampled is None or not 0 <= time.time() * 1000 - sampled <= 10_000
-            or raw.get("activity") == "rest" or raw.get("socialNavigationTargetUuid")
-            or is_player_guide(role, raw)):
+            or (raw.get("guideCompanion") is not None and not is_player_guide(role, raw))):
+        return None
+    return (world, world_uuid, raw.get("instanceId"), generation), sampled
+
+
+def maid_idle_sample(role: NpcRole, body, snapshot):
+    """Check the original native sample. Snapshot construction time never renews it."""
+    if not social_walk_available(snapshot) or not (proof := _native_maid_scope(role, body, snapshot)):
+        return None
+    raw = snapshot.raw
+    if (raw.get("workPending") is not False or raw.get("activity") == "rest"
+            or raw.get("socialNavigationTargetUuid") or is_player_guide(role, raw)):
         return None
     scene = activity_scene(snapshot)
     if scene is None or scene[0] not in {"free", "guarding"}:
         return None
-    return (world, world_uuid, raw.get("instanceId"), generation), sampled
+    return proof
 
 
 def reaction_choices(role: NpcRole, context: PlanContext) -> dict[str, Step]:
@@ -1984,6 +2023,9 @@ class NpcHost:
         self.next_plan = 0.0
         self.next_ack = 0.0
         self.next_expedition_resume = 0.0
+        self.travel_review: dict | None = None
+        self.next_travel_reply = 0.0
+        self.last_ambient_warning = None
         self._last_guide_failure_at: float | None = None
         self._guide_notice_until = 0.0
         self.last_danger = False
@@ -2019,6 +2061,8 @@ class NpcHost:
             state = "loop_stalled"
         elif unknown:
             state = "waiting_for_original_receipt"
+        elif self.travel_review:
+            state = "waiting_for_travel_review"
         elif active is not None and active.state == "active":
             state = "planning" if active.planning_status == "pending" else "executing"
         elif self.pending_requests:
@@ -2042,7 +2086,8 @@ class NpcHost:
                                               if self.pending_dialogue else None),
                 "decisionTimings": ({kind: dict(timing) for kind, timing in self.planner.last_decision_timings.items()}
                                     if isinstance(self.planner, NpcPlanner) else None),
-                "needsAttention": self.last_plan_outcome == "failed" or state in {
+                "travelReview": self.travel_review,
+                "needsAttention": bool(self.travel_review) or self.last_plan_outcome == "failed" or state in {
                     "loop_stalled", "waiting_for_original_receipt", "body_unavailable", "waiting_for_host"},
                 "life": None if self.last_life_view is None else self.life_loop.view(
                     self.role, self.life_loop.load(str(self.role.character_id), self.role.body_kind), self.last_life_view)}
@@ -2070,20 +2115,143 @@ class NpcHost:
                 and self.pending_dialogue[key].data.get("maidId") == str(self.role.body_id)
                 and not self.journal.acknowledged(str(self.role.body_id), key)]
 
-    def _expire_dialogue(self, body_id: str, events: list[str]) -> None:
+    def _expire_dialogue(self, body_id: str, events: list[str]) -> list[str]:
         if self.role.body_kind not in {"maid", "villager"}:
-            return
-        cutoff = int(time.time() * 1000) - NATIVE_DIALOGUE_TTL_MS
+            return []
+        now = int(time.time() * 1000)
         expired = []
         for key in events:
             data = self.pending_dialogue[key].data
             received = timestamp(data.get("occurredAt") if self.role.body_kind == "villager" else data.get("receivedAt"))
             scoped = (data.get("bodyId") == body_id if self.role.body_kind == "villager" else data.get("maidId") == body_id)
-            if (data.get("serverAttributed") is True and scoped and received is not None
-                    and received < cutoff and not self.journal.handled(body_id, key)):
+            expired_stamp = received is not None and now - received > NATIVE_DIALOGUE_TTL_MS
+            if self.travel_review and self.role.body_kind == "maid":
+                expired_stamp = expired_stamp or received is None or received > now + 1000
+            if data.get("serverAttributed") is True and scoped and expired_stamp and not self.journal.handled(body_id, key):
                 expired.append(key)
         if expired:
             self.journal.listen(body_id, expired, "expired-native-dialogue")
+        return expired
+
+    def _nearby_media_batch(self, body_id: str, anchor: str, candidates: list[str]) -> list[str]:
+        if self.role.body_kind != "maid":
+            return [anchor]
+
+        def origin(key: str):
+            event = self.pending_dialogue.get(key)
+            if event is None or event.kind != "dialogue":
+                return None
+            data = event.data
+            speaker, world = canonical_uuid(data.get("speakerId")), canonical_uuid(data.get("worldId"))
+            channel, occurred = data.get("channel"), timestamp(data.get("occurredAt"))
+            if (data.get("serverAttributed") is not True or data.get("maidId") != body_id
+                    or data.get("listenerId") != body_id or data.get("deliveryScope") != "nearby"
+                    or channel not in {"chat", "voice"} or not speaker or not world or occurred is None
+                    or not key.startswith("qdvoice:" + speaker + ":")):
+                return None
+            return (speaker, world), channel, occurred
+
+        first = origin(anchor)
+        if first is None:
+            return [anchor]
+        identity, medium, occurred = first
+        matches = []
+        for key in candidates:
+            if key == anchor:
+                continue
+            other = origin(key)
+            if other is not None and other[0] == identity and other[1] != medium and abs(other[2] - occurred) <= 2500:
+                matches.append(key)
+        if len(matches) != 1:
+            return [anchor]
+        selected = {anchor, matches[0]}
+        return [key for key in candidates if key in selected]
+
+    def _stale_maid_turn(self, body_id: str, events: list[str]) -> list[Step] | None:
+        if self.role.body_kind != "maid" or not events:
+            return None
+        if any(key not in self.pending_dialogue for key in events):
+            return []
+        expired = self._expire_dialogue(body_id, events)
+        return self._ack_steps(expired) if expired else None
+
+    def _observe_travel_review(self, snapshot, native):
+        if self.role.body_kind != "maid":
+            return
+        resident = native.get("resident")
+        if hold := expedition_hold(resident):
+            reason, original = hold
+            self.travel_review = {"reason": reason, "requestHash": correlation_hash(original) if original else None,
+                                  "retryAllowed": False}
+        elif (self.travel_review and isinstance(resident, dict) and resident.get("loaded") is True
+              and resident.get("maidId") == str(self.role.body_id)
+              and isinstance(resident.get("expedition"), dict) and resident["expedition"].get("state")
+              and _native_maid_scope(self.role, self.body, snapshot)):
+            # Only the native ledger can release this fence. Replan; do not replay a trip.
+            self.travel_review = None
+            self.next_plan = self.next_travel_reply = 0.0
+
+    def _travel_reply_sample(self, snapshot):
+        proof = _native_maid_scope(self.role, self.body, snapshot)
+        if not proof:
+            return None
+        native = snapshot.raw
+        resident = native.get("resident")
+        hold = expedition_hold(resident)
+        life = self.life_loop.load(str(self.role.character_id), "maid")
+        if (not hold or not hold[1] or resident["expedition"].get("state") not in
+                ("inspect_original_travel", "not_delegated", "travel_unconfirmed_check_ledger")
+                or resident.get("maidId") != str(self.role.body_id)
+                or resident.get("loaded") is not True or resident.get("activeRequest") != "none"
+                or resident.get("downed") or resident.get("sleeping") or native.get("activity") == "rest"
+                or native.get("sitting") or (native.get("follow") or {}).get("temporaryWait")
+                or (life and life.status == "paused")
+                or self.pausing or self.closed or self.desktop_request_id or self.pending_requests
+                or self.journal.unresolved(str(self.role.body_id))):
+            return None
+        return proof[0], hold[1], proof[1]
+
+    def _travel_speaker(self, event, native):
+        data = event.data
+        body_id = str(self.role.body_id)
+        return (event.text and data.get("channel") in ("voice", "chat")
+                and data.get("maidId") == data.get("listenerId") == body_id
+                and data.get("ownerId") == str(self.role.native_owner_id)
+                and data.get("worldId") in (None, native.get("worldUuid"))
+                and canonical_uuid(data.get("speakerId")) and data["speakerId"] != body_id)
+
+    async def _travel_dialogue(self, intent, context, dialogue):
+        """A held trip may not start any work. Native speak and inbox ack are independent."""
+        if (intent.goal != DIALOGUE_GOAL or not isinstance(self.planner, NpcPlanner)
+                or "body:chat" not in self.role.allowed_tools or step_support(Step(tool="body:chat"), context.capabilities)
+                or time.monotonic() < self.next_travel_reply):
+            return []
+        sample = self._travel_reply_sample(context.snapshot)
+        if not sample:
+            return []
+        body_id = str(self.role.body_id)
+        direct = next((e for e in dialogue if addressed_dialogue(e, body_id, (self.role.name, self.role.id))), None)
+        if (not direct or not self._travel_speaker(direct, context.snapshot.raw)
+                or direct.data["eventId"] not in intent.source_events
+                or self._nearby_media_batch(body_id, direct.data["eventId"], intent.source_events) != intent.source_events
+                or any(self.journal.handled(body_id, key) for key in intent.source_events)):
+            return []
+        self.next_travel_reply = time.monotonic() + 10
+        before = set(self.pending_dialogue)
+        decision = await self.planner.prepare_dialogue(direct.text, None, public=True, travel_hold=True)
+        latest = await self._observe()
+        checked = self._travel_reply_sample(latest)
+        if (not checked or checked[:2] != sample[:2] or checked[2] < sample[2]
+                or self._has_new_addressed_turn(before)):
+            return []
+        if (cleanup := self._stale_maid_turn(body_id, intent.source_events)) is not None:
+            return cleanup
+        reply = decision["reply"]
+        steps = reviewed_steps(self.role, context.model_copy(update={"snapshot": latest}),
+                               [{"tool": "body:chat", "args": {"text": reply}}] if reply else [])
+        if not steps:
+            self.journal.listen(body_id, intent.source_events, intent.id)
+        return steps + self._ack_steps(intent.source_events)
 
     def _rendezvous_step(self, kind: str | None, context: PlanContext, body_id: str) -> Step | None:
         snapshot = context.snapshot
@@ -2176,6 +2344,10 @@ class NpcHost:
             if self.role.body_kind == "maid":
                 context.maid_cast_review = self._maid_cast_review(cast_scene)
             steps = await self._prepare_plan(intent, context)
+            if (self.role.body_kind == "villager" and steps and intent.goal in (IDLE_GOAL, DANGER_GOAL)
+                    and not context.dialogue and not intent.source_events and any(s.tool == "body:chat" for s in steps)
+                    and (key := feedback.audience_scene(context.snapshot))):
+                self.last_ambient_warning = (intent, key, time.monotonic())
             if cast_scene is not None and steps and any(step.tool in MAID_CAST_TOOLS for step in steps):
                 cast_scene = maid_combat_observation(context.snapshot) or cast_scene
                 self.maid_cast_attempts = [*self.maid_cast_attempts[-5:], (intent, cast_scene, time.monotonic())]
@@ -2313,6 +2485,11 @@ class NpcHost:
     async def _prepare_plan(self, intent: Intent, context: PlanContext):
         body_id = str(self.role.body_id)
         dialogue = [self.pending_dialogue[key] for key in intent.source_events if key in self.pending_dialogue]
+        self._observe_travel_review(context.snapshot, current_native_state(context))
+        if self.travel_review:
+            if (cleanup := self._stale_maid_turn(body_id, intent.source_events)) is not None:
+                return cleanup
+            return await self._travel_dialogue(intent, context, dialogue)
         if self.role.body_kind == "villager" and isinstance(self.planner, NpcPlanner):
             if dialogue:
                 return await self._villager_dialogue_turn(intent, context, dialogue)
@@ -2461,6 +2638,17 @@ class NpcHost:
         life_state = self.life_loop.observe(self.role, life_view)
         context.life_view = self.life_loop.view(self.role, life_state, life_view)
         context.life_state = life_state.model_dump() if life_state else None
+        if self.role.body_kind == "villager" and not dialogue and not intent.source_events:
+            if intent.goal == IDLE_GOAL and not danger(context.snapshot):
+                routes = feedback.journal_routes(context.snapshot, body_id, self.journal)
+                if routes:
+                    context.life_view = {**(context.life_view or {}), "patrolRoutes": routes}
+            if self.last_ambient_warning and intent.goal in (IDLE_GOAL, DANGER_GOAL):
+                previous, key, created = self.last_ambient_warning
+                if time.monotonic() - created >= 180 or feedback.audience_scene(context.snapshot) != key:
+                    self.last_ambient_warning = None
+                elif feedback.refused_warning(self.journal, body_id, previous):
+                    context.life_view = {**(context.life_view or {}), "recentlyNoAudience": True}
         pending_check_in = self.planner.pending_companion_check_in if isinstance(self.planner, NpcPlanner) else None
         if pending_check_in is not None:
             for request_id in pending_check_in[0].action_receipts:
@@ -2624,7 +2812,8 @@ class NpcHost:
                 danger_blocked = False
             else:
                 audience_ready = (companion_check_in(self.role, latest_context) is not None
-                                  if companion_turn else nearby_maid_listener(latest))
+                                  if companion_turn else feedback.nearby_villager_listener(latest)
+                                  if self.role.body_kind == "villager" else nearby_maid_listener(latest))
                 if not companion_turn and isinstance(self.planner, NpcPlanner) and self.planner.resident_turns is None and self.role.default_native_guard:
                     audience_ready = audience_ready and quiet_native_guard(latest_context)
                 danger_blocked = danger(latest)
@@ -2990,13 +3179,18 @@ class NpcHost:
                 if self.pausing:
                     continue
                 native = current_native_state(PlanContext(snapshot=snapshot))
+                self._observe_travel_review(snapshot, native)
                 life_view = observe_life(self.role, snapshot, native, [], [])
                 respawn_finished = (self.last_life_view is not None and self.last_life_view.activity == WAITING_FOR_RESPAWN
                                     and native_respawn_state(native) == "ready")
                 self.last_life_view = life_view
-                for action, receipt in self.journal.recent(identity.body_id, 6):
-                    self.life_loop.record_outcome(self.role, action, receipt, life_view)
-                life_state = self.life_loop.observe(self.role, life_view)
+                if self.travel_review:
+                    # Movement since the unknown trip cannot prove progress or the outcome of that trip.
+                    life_state = self.life_loop.load(str(self.role.character_id), self.role.body_kind)
+                else:
+                    for action, receipt in self.journal.recent(identity.body_id, 6):
+                        self.life_loop.record_outcome(self.role, action, receipt, life_view)
+                    life_state = self.life_loop.observe(self.role, life_view)
                 threatened = danger(snapshot)
                 activity_changed = False
                 if self.role.activity_review_seconds is not None:
@@ -3015,13 +3209,32 @@ class NpcHost:
                                             and self.journal.reply_settled(identity.body_id, key))
                         if self.journal.handled(identity.body_id, key) or finished_private:
                             self.pending_dialogue.pop(key, None)
-                events = list(self.pending_dialogue)[:8]
-                # A named speaker gets one turn and a receipt of their own, even with ambient chatter queued.
-                direct = next((key for key, event in self.pending_dialogue.items()
-                               if addressed_dialogue(event, identity.body_id, (self.role.name, self.role.id))), None)
+                candidates = list(self.pending_dialogue)
+                cleanup = []
+                acknowledged_this_turn = False
+                if self.role.body_kind == "maid":
+                    self._expire_dialogue(identity.body_id, candidates)
+                    candidates = []
+                    for key, event in list(self.pending_dialogue.items()):
+                        if not self.journal.handled(identity.body_id, key):
+                            candidates.append(key)
+                        elif (event.data.get("maidId") == identity.body_id
+                              and not self.journal.acknowledged(identity.body_id, key)):
+                            cleanup.append(key)
+                        else:
+                            self.pending_dialogue.pop(key, None)
+                            acknowledged_this_turn = True
+                events = candidates[:8]
+                # Fresh direct dialogue takes precedence over ambient chatter and past acknowledgements.
+                direct = next((key for key in candidates if addressed_dialogue(
+                    self.pending_dialogue[key], identity.body_id, (self.role.name, self.role.id))
+                    and (not self.travel_review or self._travel_speaker(self.pending_dialogue[key], native))), None)
                 if direct:
-                    events = [direct]
-                self._expire_dialogue(identity.body_id, events)
+                    events = self._nearby_media_batch(identity.body_id, direct, candidates) if self.travel_review else [direct]
+                elif self.travel_review:
+                    events = []  # No unaddressed turns, but handled/expired inbox entries can still drain.
+                if self.role.body_kind != "maid":
+                    self._expire_dialogue(identity.body_id, events)
                 acknowledged = [event for event in events if self.journal.handled(identity.body_id, event)]
                 desktop_ready = bool(self.desktop_request_id and snapshot and snapshot.life_state == "alive" and not threatened)
                 if self.role.body_kind in {"numen", "villager"}:
@@ -3064,33 +3277,35 @@ class NpcHost:
                 priority_turn = bool(events or desktop_ready or activity_changed or respawn_finished
                                      or (threatened and not self.last_danger) or guide_wake)
                 expedition_resume = None
-                if (not priority_turn and not self.desktop_request_id and not (self.companions and self.companions.active)
+                if (not self.travel_review and not priority_turn and not self.desktop_request_id and not (self.companions and self.companions.active)
                         and snapshot is not None and snapshot.life_state == "alive"
                         and -1 <= time.time() - snapshot.sampled_at.timestamp() <= 5
                         and self.body.health().connected and self.body.health().lifecycle == "ready"
                         and now >= self.next_expedition_resume):
                     expedition_resume = resume_expedition_guard(
                         self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()))
-                if acknowledged and self.role.body_kind == "maid":
-                    # Submission is not confirmation. Retain the original inbox event
-                    # through definite refusals; unresolved acks use the original-ID
-                    # reconciliation above, never a second dispatch or repeated speech.
-                    for event in acknowledged:
-                        if self.journal.acknowledged(identity.body_id, event):
-                            self.pending_dialogue.pop(event, None)
+                travel_ready = bool(self.travel_review and direct and now >= self.next_travel_reply
+                                    and self._travel_reply_sample(snapshot))
+                if cleanup and (not events or self.travel_review and not travel_ready
+                                or not direct and not threatened and now >= self.next_ack and not desktop_ready):
+                    # Drain bounded ACK batches; fresh direct requests have priority.
+                    # Retain the original event until its acknowledgement has a terminal receipt.
                     if (snapshot is not None and snapshot.life_state == "alive"
                             and 0 <= time.time() - snapshot.sampled_at.timestamp() <= 5
                             and self.body.health().connected and self.body.health().lifecycle == "ready" and now >= self.next_ack):
-                        ack_steps = self._ack_steps(acknowledged)
+                        ack_steps = self._ack_steps(cleanup[:8])
                         if ack_steps:
                             self.runtime.submit_intent("Acknowledge already handled dialogue without repeating speech.", agent=self.role.id,
                                                        steps=[step.model_dump() for step in ack_steps])
-                            self.next_ack = now + 5  # Ack-only bounded lifecycle-race backoff.
+                            self.next_ack = now + 5
+                elif self.travel_review and not travel_ready:
+                    # No speculative work or empty "completed" plans while a native trip is unconfirmed.
+                    pass
                 elif expedition_resume:
                     self.runtime.submit_intent("Resume native expedition guard and follow.", agent=self.role.id,
                                                steps=[step.model_dump() for step in expedition_resume])
                     self.next_expedition_resume = now + GUARD_RESTORE_RETRY_SECONDS
-                elif priority_turn or now >= self.next_plan:
+                elif priority_turn or (now >= self.next_plan and not acknowledged_this_turn):
                     goal = DIALOGUE_GOAL if events else DANGER_GOAL if threatened else DESKTOP_GOAL if desktop_ready else IDLE_GOAL
                     intent = self.runtime.submit_intent(goal, agent=self.role.id)
                     intent.source_events = events
