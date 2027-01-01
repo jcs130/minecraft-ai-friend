@@ -196,7 +196,7 @@ it('uses the same single-item floor for holds, material reservation and current 
       expect(acquisitionValid(s,'实测随身 flint ×2',{via:'item',item:'flint',count:2,observedAt:1,dimension:world})).toBe(false);
     }
     for (const judgment of ['队友背包出现 flint ≥1','背包曾有燧石≥3','背包里没有燧石≥1','箱里有 flint≥2','背包里有燧石或羽毛≥1',
-      '背包空格≥2','背包出现 flint ≥1 或定位砂砾','背包中 flint >= 2 组','背包现有 flint≥0']) {
+      '背包空格≥2','背包出现 flint ≥1 或定位砂砾','背包中 flint >= 2 组','背包现有 flint≥0','背包实收同伴的红石粉≥8','背包实收红石粉或青金石≥8','箱中实收红石粉≥8']) {
       expect(inventoryMinimum(judgment)?.personal).not.toBe(true);
       expect(acquisitionRequest(step({...minimum,judgment}))).toBeUndefined();
     }
@@ -215,6 +215,7 @@ it('does not promote a legacy self-report or an unrelated pickup into a measured
 });
 
 it.each([
+  ['随身实收 minecraft:oak_log >= 3','oak_log'], ['背包里实收铁锭≥3个','iron_ingot'],
   ['背包内出现甘蔗且≥3根','sugar_cane'],['背包羽毛实收 ≥3','feather'],
   ['随身箭矢≥3','arrow'],['背包箭矢达到3','arrow'],['背包里砂砾不少于3块','gravel'],
 ])('checks localized quantity %s against the registry and carries the same id into evidence',async (judgment,item)=>{
@@ -242,5 +243,37 @@ it('rejects ambiguous aliases and never substitutes a similar item for an unknow
     f.stock({paper:12});
     expect(f.write('纸够了')).toContain('无法唯一识别');
     expect(goalPlanSummary(f.goal.plan).completed).toBe(0);
+  } finally { f.close(); }
+});
+
+it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and never attests an inferred donor on %s',async version=>{
+  const {pickupRequirement,heldInventoryChecks}=await import('../core/goal-materials.ts');
+  const f=fixture(version,{do:'从伙伴处取得红石粉×8',judgment:'背包实收红石粉≥8'});
+  try {
+    f.stock({redstone:7});
+    const ctx=f.w.goalInventoryContext();
+    expect(pickupRequirement(f.goal.plan.steps[0],ctx.inventoryRegistry)).toEqual({item:'redstone',required:8});
+    expect(heldInventoryChecks([{...f.goal,status:'blocked'}],ctx)[0])
+      .toMatchObject({item:'redstone',carried:7,required:8,missing:1});
+    expect(f.write('我已经收齐了')).toContain('redstone 随身实收 7/8');
+    expect(goalPlanSummary(f.goal.plan).completed).toBe(0);
+    const {currentStockReview,goalContinuity}=await import('../core/goal-attention.ts');
+    expect(currentStockReview(f.goal,ctx,world,Date.now())).toBeUndefined();
+    f.stock({redstone:8});
+    const fresh=f.w.goalInventoryContext(), now=Date.now();
+    const review=currentStockReview(f.goal,fresh,world,now);
+    expect(review).toContain('redstone 8/8');
+    const card=goalContinuity([f.goal],f.goal,world,undefined,review)!;
+    expect(card.focus).toContain('先核对 mc_goal milestone');
+    expect(card.focus).not.toContain('从伙伴处取得');
+    expect(currentStockReview(f.goal,fresh,'other',now)).toBeUndefined();
+    expect(currentStockReview(f.goal,fresh,world,now+4000)).toBeUndefined();
+    for(const patch of [{inventoryInFlight:true},{cursorClear:()=>false},{eligibleStock:new Map([['redstone',6]])}])
+      expect(currentStockReview(f.goal,{...fresh,...patch},world,now)).toBeUndefined();
+    expect(goalPlanSummary(f.goal.plan).completed).toBe(0);
+    expect(f.write('背包实收红石粉≥8，背包实读 redstone×8')).toContain('实测随身 redstone ×8');
+    const stored=restoreGoalCheckpoint(createGoalCheckpoint(scope,[f.goal]),scope)[0]!.plan;
+    expect(goalPlanSummary(stored).completed).toBe(1);
+    expect(JSON.stringify(stored.steps[0]!.evidence)).not.toContain('伙伴');
   } finally { f.close(); }
 });

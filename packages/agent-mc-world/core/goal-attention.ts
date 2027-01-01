@@ -2,7 +2,9 @@ import type { GoalContinuity } from '../src/contracts/host.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
-import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
+import { acquisitionRequest, readAcquisition } from './goal-acquisition.ts';
+import { stockLabels } from './goal-delivery.ts';
+import { goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -124,11 +126,29 @@ function clip(value: string, size: number) {
   return evidenceExcerpt(s,size);
 }
 
+/** Reuse the checkpoint's exact, settled inventory proof to recommend
+ * verification before another pickup. It says nothing about the source of
+ * the stacks, delivery to another person, or completion of the project. */
+export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeContext|undefined,
+  worldKey:string|null, now:number):string|undefined {
+  if (!goal || !ctx || !ctx.realm || !worldKey || ctx.dimension!==worldKey ||
+      goal.status==='paused' || goal.status==='blocked' || goal.recheckHold || goal.materialHold
+      || goalRegionIssue(goal.plan,worldKey)) return;
+  const step=goalPlanSummary(goal.plan).next;
+  if (!step || step.state!=='pending' || step.blocker) return;
+  const request=acquisitionRequest(step);
+  if (request?.via!=='minimum') return;
+  const since=Math.max(goal.at,goal.revisionStartedAt??0,goal.recoveredAt??0,goal.resumedAt??0,now-3000);
+  const observed=readAcquisition(step,request,'',ctx,since,now,stockLabels,goal.target);
+  if (observed?.via!=='item' || (goalInventory(ctx).get(observed.item)??0)<request.required) return;
+  return '随身 '+observed.item+' '+observed.count+'/'+request.required+'，先核对 mc_goal milestone，勿重采；不证明来源';
+}
+
 /** Reuse the scheduler's ordering, exclusion policy and inventory projection.
  * This projection does not run probes or reselect the foreground task. */
 export function goalContinuity(
   goals: readonly MinecraftGoal[], first: MinecraftGoal | undefined, worldKey: string | null,
-  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g,
+  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string,
 ): GoalContinuity | undefined {
   if (!worldKey || !goals.length) return;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
@@ -166,7 +186,7 @@ export function goalContinuity(
       const advance=issue ? '核验条件待修订 '+clip(issue,56)
         : !next ? '待验收' : next.blocker ? '先核实阻碍 '+clip(next.blocker.reason,52)
         : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
-        : '第'+(step+1)+'步待做 '+clip(next.do,60);
+        : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
       focus=label+site+' · '+advance;
     }
   }
@@ -176,7 +196,7 @@ export function goalContinuity(
 /** Put the actionable step, versioned index and any hold before the host's
  * text limit. Full evidence and coordinates stay in the scoped goal query. */
 export function goalContinuityLine(attention: ReturnType<typeof goalAttention> & { regionReviewSlots?: readonly number[] },
-  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g): string {
+  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string): string {
   const { first, ordered } = attention;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
   const index = ordered.map(g => ref(g) + (g.status === 'blocked' ? '阻' : g.status === 'paused'
@@ -189,7 +209,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next,first.plan.steps.indexOf(plan.next)) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
-      }) : '') + ' 下一步:' + clip(plan.next.do, 64) + passageHint(plan.next)
+      }) : '') + ' 下一步:' + (stockReview || clip(plan.next.do, 64)) + passageHint(plan.next)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')

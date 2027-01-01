@@ -232,7 +232,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -3081,6 +3081,9 @@ export class MinecraftWorld implements World {
     const inventoryContext = snap.invSynced ? this.goalInventoryContext() : undefined;
     const verified = snap.invSynced ? verifiedStock(goals,inventoryContext) : [];
     const heldInventory = heldInventoryChecks(goals,inventoryContext);
+    const worldKeyForGoals = this.goalWorld();
+    const stockReview = attention.first && goals.includes(attention.first)
+      ? currentStockReview(attention.first, inventoryContext, worldKeyForGoals, Date.now()) : undefined;
     const readings = snap.invSynced ? this.liveGoalStock(goals, 'display') : [];
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
@@ -3099,8 +3102,8 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention,displayGoal) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
+      { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (stockReview || attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
+        ? goalContinuityLine(attention,displayGoal,stockReview) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
@@ -3454,7 +3457,7 @@ export class MinecraftWorld implements World {
         + `\n当前没有活动旅途观察；原任务#${running.id} 正在前往 [${dest}]（赶路时大脑保持清醒：P0紧急危险用 now/stop，P1高价值发现如村庄/宝箱用 afterCheckpoint 顺路停看，P2常规行进勿打断、可边走边聊后 end_turn）；mc_policy 可查询和调整行走/垫脚/主动战斗策略。` });
     } else parts.push({ key: 'journey', text: movementPolicy + '\n当前没有活动旅途观察；mc_policy 可查询和调整行走/垫脚/主动战斗策略。' });
     return { text: parts.map(part => part.text).filter(Boolean).join('\n'), parts, partKeys: REQUEST_FACT_KEYS,
-      goalContinuity: goalContinuity(goals,attention.first,this.goalWorld(),displayGoal),
+      goalContinuity: goalContinuity(goals,attention.first,worldKeyForGoals,displayGoal,stockReview),
       partDependencies: { gear: ['equip', 'inventoryIds', 'carriedInventory'], equip: ['gear'], inventoryIds: ['gear'] },
       decisionBoundary: JSON.stringify([this.connectionGeneration, this.decisionPositionEpoch,
         (bot as Bot & { deathLifecycle?: { episodeId?: string; phase?: string } })?.deathLifecycle?.episodeId ?? null,

@@ -112,7 +112,7 @@ type Request = NonNullable<ReturnType<typeof harvestRequirement>> | {via:'drop';
 export function inventoryMinimum(judgment:string|null) {
   if (!judgment || typeof judgment !== 'string') return;
   const text=judgment.normalize('NFKC').trim().toLowerCase();
-  const prefix=/^(?:(?:自己(?:的)?|我的)?(?:随身|身上|背包[里中内]?)|mc_bag(?:\s*中)?|(?:my )?inventory\b)\s*(?:实测\s*)?(?:(?:现有|已有|持有|出现了?|有)\s*|(?:has|contains)\s+)?/u.exec(text);
+  const prefix=/^(?:(?:自己(?:的)?|我的)?(?:随身|身上|背包[里中内]?)|mc_bag(?:\s*中)?|(?:my )?inventory\b)\s*(?:实测\s*)?(?:(?:现有|已有|持有|出现了?|实收|有)\s*|(?:has|contains)\s+)?/u.exec(text);
   const body=prefix ? text.slice(prefix[0].length) : text;
   const match=/^(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数?)?\s*(?:且\s*)?(?:达到|至少|>=|≥|不少于|at least)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u.exec(body);
   if (!match) return;
