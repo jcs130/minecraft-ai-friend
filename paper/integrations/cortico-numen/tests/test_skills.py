@@ -79,6 +79,26 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
     def controller(self):
         return SkillSequence(self.body, self.journal, "synthetic-qa", Control(), nullcontext, self.sent.append)
 
+    async def test_partial_recipe_is_a_measured_effect_not_a_blank_attempt(self):
+        steps = [dict(skill="craft", item="stick", count=8)]
+        async def partial(action):
+            self.body.calls.append(action)
+            return ActionReceipt(request_id=action.request_id, verb=action.verb, status="completed", terminal=True,
+                                 data=dict(kind="craft", recipeId="minecraft:stick", requested=8, crafted=4,
+                                           carrying=7, remaining=4, goalStatus="partial", ignoredField="private"))
+        self.body.act = partial
+        self.sequence.submit("craft_partial_01", steps)
+        await self.sequence.task
+        view = self.sequence.state()
+        self.assertEqual(view["reason"], "requested_craft_quantity_not_verified")
+        effect = view["outcomes"][0]["effect"]
+        self.assertEqual((effect["crafted"], effect["remaining"]), (4, 4))
+        self.assertNotIn("ignoredField", effect)
+        self.sequence = self.controller()
+        retry = self.sequence.submit("craft_partial_02", steps)
+        self.assertEqual(retry["reason"], "same_sequence_already_changed_world_resume_only_remaining_steps")
+        self.assertEqual(len(self.body.calls), 1)
+
     def delayed_walk(self, *, finish=None, bad_id=False, after=None, status="completed"):
         self.body.outcome = "accepted"
         probes = []
@@ -653,6 +673,32 @@ class SequenceTest(unittest.IsolatedAsyncioTestCase):
         tools = {row["name"]: row["parameters"]["properties"] for row in catalogue["tools"]}
         self.assertEqual(tools["numen_craft"]["useNearbyTable"]["type"], "boolean")
         self.assertEqual(tools["numen_do"]["steps"]["items"]["properties"]["useNearbyTable"]["type"], "boolean")
+
+    def test_craft_missing_prerequisite_is_diagnostic_only(self):
+        import json
+        for recipe, ingredient, variant in (("stick", "planks", "(any)"), ("stone_sword", "stick", "")):
+            text = (f"The script stopped at line 63 after 3 calls: numen_hosted.inv.craft: no_material — "
+                    f"not enough materials for {recipe} — missing: 2x {ingredient}{variant} (have 0)\nstderr:\n...")
+            data = {"state":"blocked", "id":"t4", "message":json.dumps({"success": False, "message": text})}
+            source = PortResult("rejected", text, data, "t4")
+            out = _craft_receipt(source, "minecraft:" + recipe, 4)
+            self.assertEqual(out.data["shortage"], dict(ingredient=ingredient, anyVariant=bool(variant), needed=2, available=0))
+            self.assertEqual((out.status, out.data["reason"], out.execution_id), ("rejected", "no_material", "t4"))
+            self.assertNotIn("crafted", out.data)
+            self.assertEqual(out.data["message"], data["message"])
+            self.assertEqual(source.data, data)
+
+    def test_craft_unverified_or_other_error_never_yields_shortage(self):
+        import json
+        text = ("The script stopped at line 63 after 3 calls: numen_hosted.inv.craft: no_material — "
+                "not enough materials for stick — missing: 2x planks(any) (have 0)")
+        data = {"state":"blocked", "message":json.dumps({"success": False, "message": text})}
+        original = PortResult("rejected", text, data)
+        for result, item in [(original, "mod:stick"), (original, "minecraft:stone_sword"),
+                             (PortResult("unknown", text, data), "minecraft:stick"),
+                             (PortResult("rejected", text+"!", data), "minecraft:stick"),
+                             (PortResult("rejected", text, {}), "minecraft:stick")]:
+            self.assertIs(_craft_receipt(result, item, 1), result)
 
     def test_craft_receipt_keeps_original_output_despite_failed_cleanup(self):
         denied = _craft_receipt(PortResult("completed", "stdout:\nQD_CRAFT_REJECT crafting_table_not_reachable"),

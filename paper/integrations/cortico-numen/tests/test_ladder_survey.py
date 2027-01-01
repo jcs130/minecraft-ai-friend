@@ -1,7 +1,8 @@
 import unittest
 
 from test_direct_move import HostedPort
-from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA
+from agent_mc_harness.body.adventure import SURVEY
+from workshop import VISIBLE_SURVEY
 from agent_mc_harness.body.numen import PortResult
 from agent_mc_harness.models import BodyAction, Scope
 from ladder_survey import LADDER_SURVEY_LUA, ladder_result
@@ -95,7 +96,7 @@ class LadderSurveyTest(unittest.IsolatedAsyncioTestCase):
         for request_id, args in (("survey_default", {}), ("survey_disabled", {"ladders": False})):
             original = BodyAction(verb="native", name=SURVEY, args=args, request_id=request_id)
             default = await body.act(original)
-            self.assertEqual(port.writes[-1], ("lua", {"code": SURVEY_LUA}, request_id))
+            self.assertEqual(port.writes[-1], ("lua", {"code": VISIBLE_SURVEY}, request_id))
             self.assertEqual(default.status, "completed")
             self.assertNotIn("ladders", default.data["survey"])
 
@@ -114,7 +115,7 @@ class LadderSurveyTest(unittest.IsolatedAsyncioTestCase):
             for status in ("accepted", "unknown"):
                 with self.subTest(ladders=ladders, status=status):
                     port = SurveyPort()
-                    code = LADDER_SURVEY_LUA if ladders else SURVEY_LUA
+                    code = LADDER_SURVEY_LUA if ladders else VISIBLE_SURVEY
                     initial = PortResult(status, "Query original read.", {"reason": "native_rpc_unconfirmed"})
                     late = transcript(SAMPLE, "QD_LADDERS_END ok") if ladders else planar_sample()
 

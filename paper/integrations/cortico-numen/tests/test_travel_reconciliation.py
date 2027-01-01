@@ -196,6 +196,64 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.position, FAR)
 
+    async def test_help_flags_are_local_receipts_not_unconfirmed_teleports(self):
+        from tracked_travel import travel_target, tracked_command
+        for i, line in enumerate(("/mycli goto --help", "mycli teleport -H --json",
+                                  "/mycli 传送  --HELP --JSON", "/mycli goto －－ｈｅｌｐ")):
+            rid = f"not_a_trip_{i}"
+            with self.subTest(line=line):
+                action = BodyAction(verb="command", args={"line": line}, request_id=rid)
+                if "--" in line or "-H" in line:
+                    self.assertIsNone(travel_target(action))
+                    with self.assertRaisesRegex(ValueError, "not_a_tracked_travel_action"):
+                        tracked_command(BODY, action)
+                gate = (await self.exchange(request_id=rid, line=line))["result"]
+                self.assertEqual(gate["status"], "rejected")
+                self.assertEqual(gate["reason"], "unknown_destination")
+                self.assertEqual(gate["next_safe_args"], {"line": "/mycli waypoint"})
+                self.assertEqual(gate["next_safe_command"], "/mycli waypoint")
+                self.assertTrue(gate["terminal"] and gate["dispatch_skipped"])
+                self.assertFalse(gate["retry_allowed"])
+                self.assertEqual((await self.exchange("result", rid))["result"], gate)
+                self.assertEqual((await self.exchange(request_id=rid, line=line))["result"], gate)
+                self.assertEqual((await self.exchange(request_id=rid))["error"], "request_id_conflict")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.position, FAR)
+
+    def test_help_does_not_capture_other_actions_or_force_new_tracking(self):
+        from tracked_travel import invalid_destination, travel_target
+        for line in ("/mycli status --help", "/mycli goto", "/mycli goto --json",
+                     "/mycli goto result " + self.server_id, "/mycli goto personal:--help",
+                     "/mycli goto shared:help", "/mycli goto village --json",
+                     "/mycli goto village --request-id " + self.server_id):
+            with self.subTest(line=line):
+                action = BodyAction(verb="command", args={"line":line}, request_id=NEW)
+                self.assertIsNone(invalid_destination(action, travel_target(action)))
+        action = BodyAction(verb="chat", args={"line":"/mycli goto --help"}, request_id=NEW)
+        self.assertIsNone(invalid_destination(action, None))
+
+    async def test_missing_read_can_never_replay_or_settle_trip(self):
+        self.seed()
+        self.original_reply = dict(schemaVersion=1, requestId=self.server_id,
+                                   status="unknown", reason="request_not_found",
+                                   terminal=False, retryable=False)
+        missing = (await self.exchange("result", ORIGINAL))["result"]
+        self.assertEqual(missing["status"], "unknown")
+        self.assertFalse(missing["terminal"] or missing["retry_allowed"])
+        self.assertEqual(missing["data"]["next_safe_args"], {"requestId": ORIGINAL})
+        self.assertIn("不要轮询", missing["text"])
+        gate = (await self.exchange())["result"]
+        self.assertEqual(gate["reason"], "same_goal_has_unconfirmed_outcome")
+        self.assertEqual(gate["previous_request_id"], ORIGINAL)
+        self.assertTrue(gate["dispatch_skipped"])
+        self.assertIn("先做无关的事", gate["text"])
+        self.assertEqual(self.position, FAR)
+        self.original_reply = self.old_arrived
+        recovered = (await self.exchange("result", ORIGINAL))["result"]
+        self.assertEqual((recovered["request_id"], recovered["status"]), (ORIGINAL, "completed"))
+        self.assertNotIn("不要轮询", recovered["text"])
+        self.assertEqual(set(self.calls), {f"/mycli goto result {self.server_id} --json"})
+
     async def test_old_reserved_target_reconciles_before_new_input_gate(self):
         line = "/mycli goto list"
         self.original = BodyAction(verb="command", args={"line": line}, request_id=ORIGINAL)
