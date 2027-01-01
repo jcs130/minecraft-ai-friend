@@ -230,6 +230,94 @@ class CraftFence(IsolatedAsyncioTestCase):
         self.assertIsNone(craft_conflict(self.journal, OWNER, "other_body", verb="craft"))
         self.assertIsNone(craft_conflict(self.journal, BODY, "survey_001", steps=[{"skill": "survey"}]))
 
+    async def test_other_recipe_is_pinned_without_resolving_the_original(self):
+        from craft_fence import independent_recipe
+        original = self.journal.receipt(BODY, RID)
+        for item in ("stone_sword", "stick"):
+            step = dict(STEP, item="minecraft:" + item, useNearbyTable=True)
+            pin = independent_recipe(self.port, [step])
+            self.assertEqual(pin[2:6], (PARENT, RID, STEP["item"], step["item"]))
+            self.assertNotEqual(pin, independent_recipe(self.port, [dict(step, count=3)]))
+            for invalid in ([dict(STEP, count=3)], [dict(step, item="mod:stick")],
+                            [dict(step, item="minecraft:stick_from_bamboo")], [dict(step, count=-1)],
+                            [dict(step, grid=[])], [step, step], [dict(step, skill="eat")], None):
+                self.assertIsNone(independent_recipe(self.port, invalid))
+        self.assertEqual(self.journal.receipt(BODY, RID), original)
+        self.port.ledger.db.execute("UPDATE hosted_stops SET pause_confirmed=0")
+        self.assertIsNone(independent_recipe(self.port, [step]))
+
+    async def test_hold_reports_exact_previous_recipe_without_reissuing_it(self):
+        direct = craft_conflict(self.journal, BODY, "craft_held_01", verb="craft")
+        self.assertEqual(direct["heldRecipeId"], STEP["item"])
+        self.assertFalse(direct["retry_allowed"])
+        self.assertIn("numen_do", direct["nextCheck"])
+        held = craft_conflict(self.journal, BODY, "craft_held_02", steps=[STEP])
+        self.assertEqual(held["heldRecipeId"], STEP["item"])
+        self.assertNotIn("numen_do", held["nextCheck"])
+        self.assertNotIn("next_safe_read", held)
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "unknown")
+
+    async def test_basic_material_chains_use_exact_canonical_ids_only(self):
+        from craft_fence import independent_recipe
+        for item in ("oak_planks", "cherry_planks", "bamboo_planks", "birch_door", "white_bed"):
+            step = dict(STEP, item="minecraft:" + item, count=4)
+            self.assertEqual(independent_recipe(self.port, [step])[5], step["item"])
+        for item in ("minecraft:oak_planks_from_logs", "minecraft:driftwood_planks",
+                     "minecraft:oak_planks/other", "mod:oak_planks", "minecraft:crafting_table"):
+            self.assertIsNone(independent_recipe(self.port, [dict(STEP, item=item)]))
+        self.assertIsNone(independent_recipe(self.port, [dict(STEP, item="minecraft:oak_planks"), STEP]))
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "unknown")
+
+    async def check_new_goal(self, busy=False, switched=False, retry=False):
+        self.session.extra_facts["workPending"] = busy
+        frames, handled = [], []
+        class Control:
+            attached = False
+            def __init__(self, *args): pass
+            def state(self): return "ready"
+            async def run(self, **kwargs): pass
+
+        step = dict(STEP, item="minecraft:stone_sword", useNearbyTable=True)
+        message = dict(id="probe", op="skill_submit", request_id="new_recipe_01",
+                       steps=[dict(STEP, count=4) if retry else step])
+        async def fake_submit(request, steps, *, can_submit):
+            if switched:
+                self.port.stopping.set()
+            if not can_submit():
+                return {"status": "rejected", "reason": "body_busy"}
+            handled.append(steps)
+            return {"status": "accepted"}
+        with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
+              patch.object(hosted, "Control", Control), patch.object(hosted, "send", frames.append),
+              patch.object(hosted.SkillSequence, "submit_with_read_back", side_effect=fake_submit),
+              patch.object(hosted.sys, "stdin", io.StringIO(json.dumps(message) + "\n"))):
+            await hosted.serve(self.file)
+        result = next(row for row in frames if row.get("id") == "probe")["result"]
+        if busy or retry:
+            self.assertEqual(result["reason"], "craft_effect_unverified")
+        elif switched:
+            self.assertEqual(result["reason"], "body_busy")
+        self.assertEqual(handled, [] if busy or retry or switched else [[step]])
+        self.assertFalse(any(op in ("call", "result") for op, _ in self.session.ops))
+        journal = hosted.ActionJournal(self.file.parent / "cortico-actions.sqlite3")
+        try:
+            for rid in (PARENT, RID):
+                self.assertEqual(journal.receipt(BODY, rid).status, "unknown")
+        finally:
+            journal.close()
+
+    async def test_submit_new_recipe_only_after_idle(self):
+        await self.check_new_goal()
+
+    async def test_different_recipe_still_needs_native_idle(self):
+        await self.check_new_goal(busy=True)
+
+    async def test_lease_lost_after_check_skips_new_recipe(self):
+        await self.check_new_goal(switched=True)
+
+    async def test_same_recipe_with_different_count_stays_quarantined(self):
+        await self.check_new_goal(retry=True)
+
     async def replay(self, busy):
         self.session.extra_facts["workPending"] = busy
         frames = []

@@ -6,6 +6,8 @@ server-authored effect; it never retries an uncertain action.
 """
 from __future__ import annotations
 
+import hashlib
+import math
 import json
 import re
 import time
@@ -14,8 +16,9 @@ from dataclasses import replace
 
 from agent_mc_harness.body import adventure, commission_craft, village_commissions
 from agent_mc_harness.body.base import ArgumentError
-from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult
-from goal_attempts import QUOTE_ID, recycle_args, recycle_slot
+from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult, command_lua, measured_attack
+from workshop import NEEDS, Workshop, diagnose, native_failure
+from goal_attempts import PROSPECT, QUOTE_ID, recycle_args, recycle_slot
 from team_travel import ENTRY_LINE, locate_target, structured_command, team_receipt, team_travel, unconfirmed
 from toolkit import program
 from agent_mc_harness.models import ActionReceipt, BodyAction, Capabilities, NativeAction
@@ -102,6 +105,19 @@ def make_action(tool: str, args: dict, request_id: str, capabilities: Capabiliti
     raise ValueError("unknown_gameplay_tool")
 
 
+def command_transcript(port, action, *, current=False):
+    # The public BodyAction text is clipped to 4000. Verify the whole
+    # transcript from the local native ledger, including the command hash.
+    saved = port.ledger.get(action.request_id, port.task_connection)
+    raw = command_lua(action.args["line"], "numen_hosted")
+    digest = hashlib.sha256(json.dumps(["lua", {"code": raw}], sort_keys=True).encode()).hexdigest()
+    if (not saved or saved["status"] != "completed" or saved["execution_id"] is not None
+            or saved["data"].get("fingerprint") != digest or not saved["data"].get("connection")
+            or current and saved["data"]["connection"] != port.task_connection):
+        return None
+    return saved["text"]
+
+
 def _stdout(text: str) -> list[str]:
     # The Numen transcript separates status/stderr from stdout. Match only
     # the program's captured command rows, never unrelated event traffic.
@@ -127,11 +143,35 @@ def _golden_apple_receipt(result: PortResult) -> PortResult:
                    data={"reason": "golden_apple_effect_unconfirmed", "next_safe_read": "numen_inventory"})
 
 
+def _cast_refusal(line, skill):
+    """Only exact, server-authored non-execution responses. No chat matching."""
+    rejected = {"type": "cast_refusal", "skillId": skill, "success": False, "changed": False}
+    if skill in COMMON_CAST:
+        for pattern in (r"法术还需冷却 ([1-9][0-9]{0,3}) 秒；等待结束再施放一次，重复提交不会缩短冷却。",
+                        r"此法术还需 ([1-9][0-9]{0,3}) 秒；等待结束后再施放，重复提交不会缩短冷却。"):
+            if match := re.fullmatch(pattern, line):
+                return dict(rejected, reason="cooldown", waitSeconds=int(match[1]))
+        if skill == "selfheal" and line == "目标已经满血；靠近受伤友军再 /mycli cast heal，当前无需重复治疗。":
+            return dict(rejected, reason="full_health")
+        if skill == "starbolt" and line == "18 格准星和 12 格自动锁定都没找到怪物；未消耗魔力。":
+            return dict(rejected, reason="no_valid_target")
+        if line == "施法资源不足；/mycli skills info <ID> 查费用，备齐材料/经验；/mycli status 查魔力，等恢复足够再施法。":
+            return dict(rejected, reason="missing_reagents")
+    if line == (f"[RPG] [skill_locked] {skill} 尚未满足本职/等级/学习条件；"
+                f"未施法、不扣魔力。下一步：/mycli skills info {skill}"):
+        return dict(rejected, reason="skill_locked")
+    if line == f"[RPG] [class_required] {skill} 需要先选择职业；未施法、不扣魔力。下一步：/mycli profession list":
+        return dict(rejected, reason="class_required")
+    return None
+
+
 def _cast_record(line: str, skill: str) -> dict | None:
-    if skill == "selfheal" and line == "Sacred healing restores your health.":
+    if skill == "selfheal" and line in {"Sacred healing restores your health.", "圣愈术恢复了你的生命。"}:
         # The legacy command acknowledges this cast in its private stdout.
         # The amount restored still belongs to a fresh body observation.
         return {"type": "legacy_selfheal", "success": True}
+    if skill == "food" and line in {"You feel less hungry.", "你感觉不那么饿了。"}:
+        return {"type": "legacy_food", "success": True}
     travel = TRAVEL.fullmatch(line)
     if travel and travel["id"] == skill:
         record = travel.groupdict()
@@ -158,7 +198,7 @@ def _cast_record(line: str, skill: str) -> dict | None:
         # the skill ID. Arbitrary JSON success markers are insufficient.
         if row.get("reason") != "completed" or row.get("saved") is not False or row.get("saveState") != "not_applicable":
             return None
-    return {"type": tag, **row}
+    return {**row, "type": tag}
 
 
 PUBLIC_TRAVEL_RESULT = re.compile(r"MC_TRAVEL target=(\S+) status=(pending|arrived|denied|unknown) reason=([a-z0-9_]+)")
@@ -532,6 +572,34 @@ def _gameplay_command_receipt(receipt: ActionReceipt, line: str, body_id=None) -
     })
 
 
+def prospect_reply(action, receipt, rows):
+    """One scan gate across categories. No ore means no mana cost, not instant rescan."""
+    cmd = action.args["line"]
+    head, sep, _ = receipt.text.replace("\r\n", "\n").partition("stdout:\n")
+    echo = 'numen_command_receipt = {command = "' + cmd + '", output = {'
+    if (not sep or head.count("numen_command_receipt") != 1 or echo not in head
+            or receipt.text.count("stdout:\n") != 1 or "stderr:" in receipt.text
+            or len(receipt.text) >= 4000 or action.request_id != receipt.request_id
+            or not receipt.terminal or receipt.verb != "command" or receipt.execution_id is not None
+            or (receipt.data or {}).get("id", action.request_id) != action.request_id):
+        return None
+    if len(rows) == 1:
+        if rows[0] == "探矿术请稍等 5 秒再试。":
+            return "cooldown", 5
+        wait = re.fullmatch(r"探矿术冷却还剩 ([1-9]|[12][0-9]|30) 秒；等冷却结束再探测，不必连续重发命令。", rows[0])
+        if wait:
+            return "cooldown", int(wait[1])
+        if re.fullmatch(r"周围 [1-9][0-9]? 格内未发现这种矿脉；未耗魔或冷却。先沿安全矿道换一片区域，或 /mycli cast prospect all 探测其他种类。", rows[0]):
+            return "no_matching_ore", 5
+    if (len(rows) == 2 and re.fullmatch(
+            r"✦ 探矿术找到[\u4e00-\u9fff]{1,15}：dimension=[a-z0-9_.-]+:[a-z0-9_./-]+"
+            r" X=-?\d{1,8} Y=-?\d{1,4} Z=-?\d{1,8} ore=minecraft:[a-z0-9_]{1,64}（方块坐标）。", rows[0])
+            and re.fullmatch(r"范围 [1-9][0-9]? 格，挖矿等级 [0-9]{1,5}(?:，刻印工具 \+8)?；"
+                             r"从你当前位置连向矿块的粒子引导线持续 [1-9][0-9]? 秒；消耗 6 魔力，冷却 30 秒。", rows[1])):
+        return "ore_located", 30
+    return None
+
+
 def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -> ActionReceipt:
     """Project an effect only from its original player command transcript.
 
@@ -550,11 +618,37 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -
     if action.verb != "command" or receipt.status != "completed":
         return receipt
     line = action.args.get("line")
+    if isinstance(line, str) and "journal submit " in line:
+        from journal_guide import refusal
+        if denied := refusal(action, receipt, body_id):
+            return denied
+    if isinstance(line, str) and PROSPECT.fullmatch(line):
+        rows = [row for row in _stdout(receipt.text) if row]
+        if outcome := prospect_reply(action, receipt, rows):
+            reason, wait = outcome
+            success = reason == "ore_located"
+            hint = "已有坐标，先按当前位置和保护规则核实矿道。" if success else "本次没耗魔，先走到安全位置。"
+            return receipt.model_copy(update={
+                "status": "completed" if success else "rejected", "terminal": True,
+                "text": f"{hint}各矿种共用间隔，{wait} 秒内不要再探。\n" + "\n".join(rows),
+                "data": {"kind": "prospect_scan", "skillId": "prospect", "reason": reason,
+                         "effectsApplied": success, "waitSeconds": wait},
+                "retry_after_ms": 1000 * wait,
+            })
     command = CAST_LINE.fullmatch(line) if isinstance(line, str) else None
     if not command:
         return _gameplay_command_receipt(receipt, line, body_id) if isinstance(line, str) else receipt
     skill = command[1]
-    records = [record for row in _stdout(receipt.text) if (record := _cast_record(row, skill)) is not None]
+    lines = [row for row in _stdout(receipt.text) if row]
+    records = [record for row in lines if (record := _cast_record(row, skill) or _cast_refusal(row, skill)) is not None]
+    # A bare localised message is a receipt only if it is the sole line
+    # captured by this exact command. Never trust a partial/conflicting row.
+    plain = any(r["type"] in {"legacy_selfheal", "legacy_food", "cast_refusal"} for r in records)
+    if (receipt.request_id != action.request_id or not receipt.terminal
+            or (isinstance(receipt.data, dict) and receipt.data.get("id", action.request_id) != action.request_id)
+            or plain and (len(lines) != 1 or len(receipt.text) >= 4000
+                          or receipt.text.count("stdout:\n") != 1 or "stderr:" in receipt.text)):
+        records = []
     if records and len({record["success"] for record in records}) == 1:
         record = records[0]
         if record["success"]:
@@ -569,9 +663,13 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -
         else:
             status = "unknown"
         if status != "unknown":
+            data = {"kind": "cast", "skillId": skill, "receipt": record}
+            if record["type"] == "cast_refusal":
+                data.update(reason=record["reason"], effectsApplied=False, next_safe_read="numen_status")
             return receipt.model_copy(update={
-                "status": status, "terminal": True,
-                "data": {"kind": "cast", "skillId": skill, "receipt": record},
+                "status": status, "terminal": True, "data": data,
+                "retry_after_ms": 1000 * record["waitSeconds"] if record["type"] == "cast_refusal"
+                                  and record["reason"] == "cooldown" else None,
             })
     return receipt.model_copy(update={
         "status": "unknown", "terminal": False,
@@ -679,9 +777,8 @@ _CRAFT_RESULT = re.compile(r"QD_CRAFT ([a-z0-9_.-]+:[a-z0-9_./-]+) (\d+) (\d+) (
 _CRAFT_REASONS = {
     "grid_and_cursor_must_be_empty": "Put the cursor stack into a free inventory slot and return any crafting ingredients to your pack before crafting. If your pack is full, leave the items where they are.",
     "crafting_grid_required": 'Read numen_container {"operation":"status"}. If canClose is true, call numen_container {"operation":"close","expectedMenu":"<menu from status>"}. Then open an empty crafting grid or use useNearbyTable:true beside a visible crafting table.',
-    "crafting_table_requires_empty_hands": "Free both hands before automatic table use, or open the 3x3 table yourself.",
-    "crafting_table_not_reachable": "Approach an existing Minecraft crafting table and use the same recipe with useNearbyTable:true.",
-    "crafting_table_not_opened": "The existing table did not present a usable 3x3 window. Check the table interaction and any open container.",
+    **{key: NEEDS[key] for key in ("crafting_table_requires_empty_hands", "crafting_table_not_reachable",
+                                    "crafting_table_not_opened")},
 }
 _CRAFT_REJECT = re.compile(r"QD_CRAFT_REJECT (" + "|".join(_CRAFT_REASONS) + r")")
 
@@ -701,15 +798,42 @@ def _craft_code(recipe: str, count: int, *, close_after: bool = False, use_nearb
                               "use_nearby_table": use_nearby_table})
 
 
+# Extract a *diagnosis*, never a count of consumed materials or permission to retry.
+# Match only the native failure envelope for the submitted recipe, not chat text
+# or errors in arbitrary Lua. Keep the original transport evidence for audits.
+_CRAFT_SHORTAGE = re.compile(
+    r"The script stopped at line [0-9]+ after [0-9]+ calls?: numen_hosted\.inv\.craft: "
+    r"no_material [—-] not enough materials for ([a-z0-9_]{1,80}) [—-] missing: "
+    r"([1-9][0-9]{0,3})x ([a-z0-9_]{1,80})(\(any\))? \(have ([0-9]{1,4})\)"
+)
+
+
+def _shortage(result: PortResult, recipe: str, requested: int) -> PortResult | None:
+    match = _CRAFT_SHORTAGE.fullmatch(native_failure(result))
+    if not match or "minecraft:" + match[1] != recipe:
+        return None
+    shortage = {"ingredient": match[3], "anyVariant": bool(match[4]),
+                "needed": int(match[2]), "available": int(match[5])}
+    if shortage["available"] >= shortage["needed"]:
+        return None
+    return replace(result, data={**result.data, "kind": CRAFT, "recipeId": recipe, "requested": requested,
+                                 "reason": "no_material", "shortage": shortage,
+                                 "nextCheck": "先核实背包和缺料；可用现有原料另做前置材料，缺料未变时勿重复提交。"})
+
+
 def _craft_receipt(result: PortResult, recipe: str, requested: int) -> PortResult:
+    if missing := _shortage(result, recipe, requested):
+        return missing
     if result.status != "completed":
-        return result
+        return diagnose(result, recipe=recipe, count=requested)
     rows = _stdout(result.text)
     rejects = [m[1] for row in rows if (m := _CRAFT_REJECT.fullmatch(row))]
     records = [m.groups() for row in rows if (m := _CRAFT_RESULT.fullmatch(row))]
     details = {"kind": CRAFT, "recipeId": recipe, "requested": requested}
     if len(rejects) == 1 and not records:
         reason = rejects[0]
+        if reason in NEEDS:
+            details.update(nextCheck=NEEDS[reason], next_safe_read="numen_survey")
         return replace(result, status="rejected", text=_CRAFT_REASONS[reason],
                        data={**details, "reason": reason, "crafted": 0, "remaining": requested})
     if len(records) == 1 and not rejects and records[0][0] == recipe:
@@ -728,11 +852,61 @@ def _craft_receipt(result: PortResult, recipe: str, requested: int) -> PortResul
                    data={**details, "reason": "craft_effect_unconfirmed", "next_safe_read": "numen_inventory"})
 
 
+def _hostile_lua(args):
+    """Select from the first eight hostiles with native line of sight at dispatch.
+
+    scan.entities is distance ordered and can list entities behind a tree.
+    Sight and attack refer to the same entity within one normal native call.
+    No locations, labels or hidden entities are exported from the scan.
+    """
+    radius = args.get("radius", 16)
+    if (set(args) - {"target", "radius"} or args.get("target", "hostile") != "hostile"
+            or type(radius) not in (int, float) or not 1 <= radius <= 32 or not math.isfinite(radius)):
+        raise ArgumentError("expected a hostile scan with radius 1..32")
+    return ('local n=numen_hosted; local nearby=n.scan.entities("hostile",{radius=' + str(radius) + '}); '
+            'if #nearby==0 then print("QD_NUMEN_ATTACK no_target") return end; '
+            'for i,e in ipairs(nearby) do if i>8 then break end; '
+            'if n.scan.sight(e).visible==true then n.fight.attack(e); return end end; '
+            'print("QD_NUMEN_ATTACK no_clear_sight")')
+
+
+def hostile_fingerprints(args):
+    """Verify the two reviewed launch formats. The older one is never executed."""
+    current = _hostile_lua(args)
+    radius = args.get("radius", 16)
+    previous = (f'local e=numen_hosted.scan.entities("hostile",{{radius={radius}}})[1]; '
+                "if not e then print('QD_NUMEN_ATTACK no_target') return end; numen_hosted.fight.attack(e)")
+    return {hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
+            for code in (current, previous)}
+
+
+def measured_hostile(raw: PortResult) -> PortResult:
+    """Only a terminal, unambiguous scan result proves that the attack never ran."""
+    if raw.status != "completed" or "QD_NUMEN_ATTACK" not in raw.text:
+        return raw
+    output = raw.text.replace("\r\n", "\n").strip()
+    # The old body adapter also persisted bare no_target in its local journal.
+    head, separator, message = ("\n" + output).partition("\nstdout:\n")
+    marker = message if separator and "QD_NUMEN_ATTACK" not in head and "stderr:" not in head else output
+    if marker == "QD_NUMEN_ATTACK no_target":
+        return measured_attack(raw)
+    if marker == "QD_NUMEN_ATTACK no_clear_sight":
+        return replace(raw, status="failed",
+                       text="这次视线受阻，没发起攻击。先看周围地形，在本场范围内沿开阔侧面换位。"
+                            "能看清敌人再动手。不要挖墙、改搜索半径重试或重复查询旧攻击。",
+                       data={"reason": "attack_line_obstructed", "effectsApplied": False,
+                             "next_safe_read": "numen_survey", "retryWithoutNewEvidence": False})
+    return replace(raw, status="failed", text="攻击回执不一致。先核实周围情况和本场进度，保留原请求。",
+                   data={"reason": "attack_result_conflict", "next_safe_read": "numen_survey",
+                         "retryWithoutNewEvidence": False})
+
+
 class CraftingNumenBody(NumenBody):
     """Adapt bounded crafting and consumable use through the existing driver."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.workshop = Workshop()
         self._crafts: OrderedDict[str, tuple[str, int]] = OrderedDict()
 
     def capabilities(self) -> Capabilities:
@@ -752,7 +926,10 @@ class CraftingNumenBody(NumenBody):
             self._crafts.popitem(last=False)
 
     async def _do_act(self, action: BodyAction, request_id: str) -> ActionReceipt:
-        if action.verb == "use_item" and action.args.get("item") == GOLDEN_APPLE:
+        if (action.verb == "attack" and action.name is None and self.port.transport == "numen-hosted-mcp"
+                and action.args.get("target", "hostile") == "hostile"):
+            result = measured_hostile(await self.port.call("lua", {"code": _hostile_lua(action.args)}, request_id))
+        elif action.verb == "use_item" and action.args.get("item") == GOLDEN_APPLE:
             if set(action.args) != {"item"} or GOLDEN_APPLE not in self.item_use_ids:
                 raise ArgumentError("Choose one reviewed item offered by this body's use_item catalogue")
             self._remember_item_use(request_id, GOLDEN_APPLE)
@@ -763,6 +940,7 @@ class CraftingNumenBody(NumenBody):
             code = _craft_code(recipe, requested, use_nearby_table=action.args.get("useNearbyTable", False))
             raw = await self.port.call("lua", {"code": code}, request_id)
             result = _craft_receipt(raw, recipe, requested)
+            self.workshop.note(result)
         else:
             return await super()._do_act(action, request_id)
         receipt = self.receipt(request_id, action.verb, result.status, result.text[:4000],
@@ -780,6 +958,12 @@ class CraftingNumenBody(NumenBody):
     async def _do_result(self, request_id: str, previous: ActionReceipt) -> ActionReceipt:
         parameters = self._crafts.get(request_id)
         golden_apple = previous.verb == "use_item" and self._item_uses.get(request_id) == GOLDEN_APPLE
+        if previous.verb == "attack" and self.port.transport == "numen-hosted-mcp":
+            raw = await self.port.result(request_id)
+            if raw is None or raw.status == "accepted" or (raw.status == previous.status == "unknown"):
+                return previous
+            measured = measured_hostile(raw)
+            return self.settle(request_id, measured.status, measured.text[:4000], measured.data) or previous
         if parameters is None and not golden_apple:
             return await super()._do_result(request_id, previous)
         raw = await self.port.result(request_id)

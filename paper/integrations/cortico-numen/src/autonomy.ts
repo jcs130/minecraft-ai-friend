@@ -33,23 +33,24 @@ type Column = NonNullable<ReturnType<typeof directColumn>>;
 
 // Only for comparing the horizontal footprint. Keep the original 3-D
 // destination, walking policy and arrival check in the skill sequence.
-function walkingWaypoint(op:Row) {
+function walkingWaypoint(op:Row, proposal=false) {
   if (op.op!=='skill_submit' || Object.keys(op).length!==3 || typeof op.request_id!=='string' ||
       !/^[\w-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) || op.steps.length!==1) return;
   const step=op.steps[0];
   if (step?.skill!=='goto' || step.walkOnly!==true || !Array.isArray(step.at) || step.at.length!==3 ||
       !step.at.every((v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && Math.abs(v)<=30_000_000) ||
-      Object.keys(step).some(k=>!['skill','at','walkOnly','dimension'].includes(k)) ||
+      Object.keys(step).some(k=>!['skill','at','walkOnly','dimension','radius'].includes(k)) ||
+      ('radius' in step && (!proposal || !Number.isSafeInteger(step.radius) || step.radius<1 || step.radius>4)) ||
       ('dimension' in step && (typeof step.dimension!=='string' || step.dimension.length>128 ||
         !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(step.dimension)))) return;
-  return {x:step.at[0],y:step.at[1],z:step.at[2],dimension:step.dimension};
+  return {x:step.at[0],y:step.at[1],z:step.at[2],dimension:step.dimension,margin:Number(step.radius ?? 0)};
 }
 
 // A recovery_check is the bridge's lease-scoped read, never a model/tool payload.
 // The shared SDK applies its freshness budget to the *native* sample time.
 type Waypoint = NonNullable<ReturnType<typeof walkingWaypoint>>;
 type Landing = {target:Waypoint;released:boolean;currentWorldKey?:string};
-type ReadySeat = SeatCheck & {releasedWaypoints?:unknown;idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
+type ReadySeat = SeatCheck & {recheckColumns?:unknown;releasedWaypoints?:unknown;idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
 export function verifiedSeatCheck(raw:unknown, now=Date.now()):ReadySeat | false {
   const gate=raw as ReadySeat | undefined;
   if (gate?.idle!==true || typeof gate.idleWork?.worldKey!=='string' ||
@@ -72,7 +73,7 @@ export class NumenRecovery {
   private readonly uncertain=new Map<string,string[]>();
   private readonly parked=new Set<string>();
   private body?:string;
-  private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol;currentWorldKey?:string}>();
+  private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol;rechecked?:symbol;currentWorldKey?:string}>();
   // A skill waypoint is never evidence about a direct column, or vice versa.
   private readonly landings=new Map<string,Landing>();
   private readonly lookups=new WeakMap<Row,symbol>();
@@ -84,7 +85,11 @@ export class NumenRecovery {
 
   conflict(op:Row) {
     const actions=this.actions(op);
-    const next=directColumn(op) ?? walkingWaypoint(op);
+    // The bridge still re-verifies native idle. Only proposals get a
+    // margin. A prior radius walk can never be certified as a point.
+    const proposal=walkingWaypoint(op,true);
+    const next=directColumn(op) ?? proposal;
+    const margin=proposal?.margin ?? 0;
     for(const [id,held] of this.uncertain) {
       // A timed-out merchant menu can still be running in the native body.
       // Let original result reads and explicit stops through. While probing,
@@ -97,7 +102,7 @@ export class NumenRecovery {
         // another unresolved movement when a previous walk was stopped.
         if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
             (next.dimension===undefined || next.dimension===(walk.currentWorldKey ?? walk.target.dimension)) &&
-            Math.max(Math.abs(next.x-walk.target.x),Math.abs(next.z-walk.target.z))>4) continue;
+            Math.max(Math.abs(next.x-walk.target.x),Math.abs(next.z-walk.target.z))>4+margin) continue;
         return id;
       }
       if(id!==op.request_id && actions.some(action=>held.includes(action))) return id;
@@ -145,7 +150,7 @@ export class NumenRecovery {
 
   blockedAdvice(id:string) {
     const walk=this.columns.get(id) ?? this.landings.get(id);
-    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选与原目标水平相隔超过4格的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
+    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选择横向间隔超过4格加到达半径的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
     if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
     return {next_safe_read:'numen_result'};
   }
@@ -235,6 +240,25 @@ export class NumenRecovery {
       // the original request or its result. The bridge verifies it again
       // before dispatch. This hint alone can never release a blocked walk.
       const ready=verifiedSeatCheck(gate);
+      // An explicit old-ID lookup can overlap a live job and revoke a prior
+      // release. Only a new, lease-checked idle observation after that lookup
+      // can request one more original read. Never restore from the hint itself.
+      if (ready && Array.isArray(ready.recheckColumns)) {
+        for (const id of ready.recheckColumns.slice(0,64)) {
+          if (typeof id!=='string') continue;
+          const walk=this.columns.get(id);
+          if (!walk?.latest || walk.rechecked===walk.latest || walk.released ||
+              !this.parked.has(id) || this.monitor.has(id)) continue;
+          const token=this.beginLookup(id);
+          walk.rechecked=token;
+          const receipt=await read(id).catch(()=>undefined) as Row | undefined;
+          if (!this.active || generation!==this.epochReadback || this.epoch!==epoch ||
+              this.columns.get(id)!==walk || token!==walk.latest || !this.parked.has(id)) return;
+          if (receipt && this.isTerminal(id,receipt)) this.settled(id,receipt);
+          else this.stoppedColumn(id,receipt,token);
+          return;
+        }
+      }
       if (ready) for (const walk of this.columns.values()) {
         if (walk.released) walk.currentWorldKey=ready.idleWork.worldKey;
       }

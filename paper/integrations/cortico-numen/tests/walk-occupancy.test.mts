@@ -346,7 +346,7 @@ test('a certified column permits only independent, single absolute walk-only way
   assert.equal(r.conflict(go()),undefined);
   assert.equal(r.conflict(go({dimension:currentWorldKey})),undefined);
   for (const patch of [{at:[origin.x+4,1,origin.z-4]},{at:[0,'~1',2]},{at:[1.2,2,3]},{walkOnly:false},
-      {walkOnly:1},{room:{}},{radius:1},{viaLadder:{}},{dimension:origin.dimension},{dimension:null}]) {
+      {walkOnly:1},{room:{}},{radius:5},{viaLadder:{}},{dimension:origin.dimension},{dimension:null}]) {
     assert.equal(r.conflict(go(patch)),id);
   }
   assert.equal(r.conflict({...go(),steps:[step,step]}),id);
@@ -354,6 +354,44 @@ test('a certified column permits only independent, single absolute walk-only way
   r.receipt(read,pending);
   assert.equal(r.conflict(go()),id);
   r.close();
+});
+
+test('include every proposed landing in the exclusion zone, never shrink an unresolved radius',async()=>{
+  const {r}=setup();
+  const go=(at:unknown,radius:unknown,more:object={})=>({op:'skill_submit',request_id:'test_radius_qa',
+    steps:[{skill:'goto',walkOnly:true,at,radius,...more}]});
+  const prior={...origin,x:-441,z:-393};
+  const old=move(id);old.args=prior;
+  r.receipt(old,pending);
+  const independent=go([-490,67,-495],1);
+  assert.equal(r.conflict(independent),id);
+  r.receipt(read,{...stopped,walkOccupancy:{...proof,target:prior}});
+  for(const at of [[-495,67,-499],[-490,67,-495],[-450,67,-400],[-500,67,-500],[-480,67,-480]]) {
+    assert.equal(r.conflict(go(at,1)),undefined);
+    assert.equal(r.conflict(go(at,2)),undefined);
+  }
+  for(let radius=1;radius<=4;radius++) {
+    for(const sign of [-1,1]) {
+      assert.equal(r.conflict(go([prior.x+sign*(radius+4),-25,prior.z],radius)),id);
+      assert.equal(r.conflict(go([prior.x,90,prior.z+sign*(radius+5)],radius)),undefined);
+    }
+  }
+  for(const a of [0,-1,5,NaN,'2',1.5,true,null,undefined]) assert.equal(r.conflict(go([0,1,2],a)),id);
+  for(const extra of [{walkOnly:false},{dimension:'minecraft:aincrad'},{viaLadder:[0,1,2]},{room:{}}])
+    assert.equal(r.conflict(go([0,1,2],2,extra)),id);
+  assert.equal(r.conflict(go([-441,67,-393],1)),id);
+  r.bind('qa-body');
+  assert.equal(r.conflict(independent),id);
+  r.close();
+  const next=new NumenRecovery({pushDeferred(){}},async()=>({idle:true,
+    idleWork:{bodyReady:true,worldKey:origin.dimension,sampledAtMs:Date.now()},
+    releasedWaypoints:[{requestId:'test_radius_qa',at:[-490,67,-495],effects:'unknown',state:'released'}]}));
+  next.bind('qa-body');
+  next.submitted(independent);
+  next.sequence({request_id:'test_radius_qa',status:'unknown',terminal:false},true);
+  for(let i=0;i<6;i++) await next.observeIdle(async()=>pending);
+  assert.equal(next.conflict(proposal),'test_radius_qa');
+  next.close();
 });
 
 test('a late single-step walk may retire occupancy only from its own fresh bridge proof',async()=>{
@@ -395,8 +433,9 @@ test('a late single-step walk may retire occupancy only from its own fresh bridg
       assert.equal(r.conflict(next),undefined);
       assert.equal(r.conflict(proposal),undefined);
       assert.equal(r.conflict({...next,request_id:id}),id);
+      assert.equal(r.conflict(waypoint('new_walk',{at:[at[0]+9,62,at[2]],radius:4})),undefined);
       for(const extra of [{at:[at[0]+4,90,at[2]]},{walkOnly:false},{dimension:'minecraft:aincrad'},
-                         {at:['~6',62,at[2]]}, {radius:1}]) {
+                         {at:['~6',62,at[2]]}, {radius:0}, {radius:1,at:[at[0]+5,62,at[2]]}]) {
         assert.equal(r.conflict(waypoint('new_move',{at:[at[0]+9,62,at[2]],...extra})),id);
       }
       assert.equal(r.conflict({...next,steps:[...next.steps,...next.steps]}),id);
@@ -412,4 +451,53 @@ test('a late single-step walk may retire occupancy only from its own fresh bridg
       r.close();
     }
   }finally{Date.now=clock;}
+});
+
+test('an inconclusive explicit read can only recheck once from fresh internal idle and matching history',async()=>{
+  const other='minecraft:aincrad';
+  const gate:any={idle:true,idleWork:{bodyReady:true,worldKey:other,sampledAtMs:Date.now()},recheckColumns:['different']};
+  const r=new NumenRecovery({pushDeferred(){}},async()=>gate);
+  r.bind('qa-body');
+  r.receipt(move(id),pending);
+  r.receipt(read,stopped);
+  r.receipt({...read},pending);
+  r.attach();
+  const seen:string[]=[];
+  const probe=async(key:string)=>{seen.push(key);return {...stopped,walkOccupancy:{...proof,currentWorldKey:other}};};
+  await r.observeIdle(probe);
+  assert.equal(r.conflict(proposal),id);
+  gate.recheckColumns=[id];
+  gate.idleWork.sampledAtMs=Date.now()-11000;
+  await r.observeIdle(probe);
+  assert.equal(r.conflict(proposal),id);
+  assert.deepEqual(seen,[]);
+  gate.idleWork.sampledAtMs=Date.now();
+  await r.observeIdle(probe);
+  await r.observeIdle(probe);
+  assert.deepEqual(seen,[id]);
+  assert.equal(r.conflict(proposal),id);
+  assert.equal(r.conflict({...proposal,args:{...proposal.args,dimension:other}}),undefined);
+  assert.equal(r.conflict(move('same_column')),id);
+  r.close();
+});
+
+test('recheck hint does not grant progress, force polling or transfer across a rebind',async()=>{
+  for (const rebind of [false,true]) {
+    const gate={idle:true,idleWork:{bodyReady:true as const,worldKey:origin.dimension,sampledAtMs:Date.now()},recheckColumns:[id]};
+    const r=new NumenRecovery({pushDeferred(){}},async()=>gate);
+    r.bind('qa-body');
+    r.receipt(move(id),pending);
+    r.receipt(read,stopped);
+    r.receipt({...read},pending);
+    r.attach();
+    const seen:string[]=[];
+    for (let i=0;i<4;i++) await r.observeIdle(async key=>{
+      seen.push(key);
+      if (rebind) {r.bind('qa-body');return stopped;}
+      return {...stopped,walkOccupancy:{...proof,requestId:'another-request'}};
+    });
+    assert.deepEqual(seen,[id]);
+    assert.equal(r.conflict(proposal),id);
+    r.close();
+  }
 });

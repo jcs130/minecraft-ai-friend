@@ -10,6 +10,7 @@ import time
 from agent_mc_harness.models import BodyAction
 from team_travel import TEAM_GOAL, team_delay, team_travel
 
+PROSPECT = re.compile(r"/mycli cast prospect(?: (all|coal|iron|copper|gold|gems|diamond|redstone|ancient))?(?: --json)?")
 SHOP_BROKE_GOAL = "command:trade_shop_buy_insufficient_balance"
 GUILD_SLOT = "command:guild:contract_slot"
 RECYCLE_SLOT = "command:recycle_quote:"
@@ -128,6 +129,22 @@ class GoalAttempts:
             return None
         if goal == TEAM_GOAL:
             cooldown = team_delay(receipt)
+        if (goal.startswith("command:journal submit ") and receipt.status == "rejected"
+                and (receipt.data or {}).get("kind") == "journal_refusal"
+                and reason == "task_not_submittable"):
+            # Only this original run and stage. Unknown effects above retain
+            # their indefinite original-ID guard. An elapsed delay never submits.
+            cooldown = 60
+        if goal == "command:cast prospect" and (receipt.data or {}).get("kind") == "prospect_scan":
+            seconds = receipt.data.get("waitSeconds")
+            if type(seconds) is int and 1 <= seconds <= 30:
+                cooldown = seconds
+        if goal.startswith("command:cast ") and receipt.status == "rejected" and reason == "cooldown":
+            record = receipt.data.get("receipt") or {}
+            if (record.get("type") == "cast_refusal" and record.get("changed") is False
+                    and goal == "command:cast " + str(record.get("skillId"))
+                    and type(record.get("waitSeconds")) is int and 1 <= record["waitSeconds"] <= 9999):
+                cooldown = record["waitSeconds"]
         if goal.startswith(RECYCLE_SALE):
             # Quotes are single use. Never replace an uncertain sale with a fresh write.
             return request_id, receipt, "recycle_sale_already_attempted", None
@@ -182,6 +199,11 @@ def command_goal(line):
         return GUILD_SLOT, 0
     if words[:3] == ["guild", "exam", "start"] and len(words) >= 4:
         return "command:" + " ".join(words), 120
+    if len(words) >= 4 and [s.casefold() for s in words[:2]] == ["dungeon", "rejoin"]:
+        # The original run ID, not flag placement or aliases, owns this effect.
+        parts = [word.casefold() for word in words if word.casefold() != "--json"]
+        if len(parts) == 4:
+            return "command:" + " ".join(parts), 0
     if len(words) >= 3 and tuple(words[:2]) in {("dungeon", "start"), ("dungeon", "choose"), ("dungeon", "rejoin"), ("journal", "submit")}:
         return "command:" + " ".join(words), 0
     if len(words) >= 4 and words[:3] == ["trade", "shop", "buy"]:
@@ -190,6 +212,8 @@ def command_goal(line):
         return "command:trade_board:" + " ".join(word.casefold() for word in words[1:]), 60
     # Asynchronous travel completion is delivered separately by the server.
     # Its command only advises checking live state while that event is unlinked.
+    if PROSPECT.fullmatch(line):
+        return "command:cast prospect", 0
     if len(words) >= 2 and words[0] == "cast":
         return "command:" + " ".join(words), 0
     return None

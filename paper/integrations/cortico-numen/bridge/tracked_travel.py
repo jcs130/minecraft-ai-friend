@@ -14,7 +14,7 @@ TARGET_ALIASES = {"公会": "guild", "工会": "guild", "试炼场": "arena"}
 NON_DESTINATIONS = {"list", "help", "overworld", "minecraft:overworld"}
 
 
-def travel_target(action: BodyAction) -> str | None:
+def _goto_argument(action: BodyAction) -> str | None:
     if action.verb != "command":
         return None
     line = action.args.get("line")
@@ -26,8 +26,12 @@ def travel_target(action: BodyAction) -> str | None:
     if (len(words) != 3 or words[0].casefold() not in {"/mycli", "mycli"}
             or words[1].casefold() not in {"goto", "teleport", "传送"}):
         return None
-    target = words[2]
-    if target.startswith("-") or target.casefold() == "result":
+    return words[2]
+
+
+def travel_target(action: BodyAction) -> str | None:
+    target = _goto_argument(action)
+    if target is None or target.startswith("-") or target.casefold() == "result":
         return None
     return TARGET_ALIASES.get(target, target)
 
@@ -48,11 +52,16 @@ def _denial_guidance(target: str, reason: str) -> tuple[str, str]:
     return command, "从目录核实可用地点和完整目标名，不要原样重试。"
 
 
-def invalid_destination(action: BodyAction, target: str) -> ActionReceipt | None:
-    # Keep these tokens parseable for pre-upgrade result lookups. Only new
-    # dispatches are refused; explicit names like personal:list remain valid.
-    if normalize("NFKC", target).lower() not in NON_DESTINATIONS:
+def invalid_destination(action: BodyAction, target: str | None) -> ActionReceipt | None:
+    # Check help switches here, not in travel_target: a pre-upgrade untracked
+    # command must never acquire a derived server ticket when it is read back.
+    candidate = target if target is not None else _goto_argument(action)
+    if candidate is None:
         return None
+    normalized = normalize("NFKC", candidate).casefold()
+    if normalized not in NON_DESTINATIONS and normalized not in {"--help", "-h"}:
+        return None
+    target = candidate
     command = "/mycli waypoint"
     return ActionReceipt(
         request_id=action.request_id, verb=action.verb, status="rejected", terminal=True,
@@ -76,6 +85,8 @@ def tracked_command(body_id: str, action: BodyAction) -> BodyAction:
 
 
 def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> ActionReceipt:
+    if refusal := blocked_before_dispatch(body_id, action, native):
+        return refusal
     server_id = server_request_id(body_id, action)
     target = travel_target(action)
     canonical_target = normalize("NFKC", target or "").lower()
@@ -102,7 +113,10 @@ def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> A
     text = f"Travel {status} for {target}: {reason}."
     data = {"kind": "tracked_travel", "serverRequestId": server_id, "target": target, "reason": reason, "receipt": result}
     if not terminal:
-        text += f' Check this travel with numen_result {{"requestId":"{action.request_id}"}}.'
+        if status == "unknown" and reason == "request_not_found":
+            text += " 服务器暂查不到原单，不能据此判定抵达或失败。保留原编号，先做无关的事，不要轮询或重发。"
+        else:
+            text += f' Check this travel with numen_result {{"requestId":"{action.request_id}"}}.'
         data.update(next_safe_read="numen_result", next_safe_args={"requestId": action.request_id})
     elif status == "rejected":
         command, guidance = _denial_guidance(canonical_target, reason)
@@ -116,8 +130,8 @@ def skipped_travel(action, original_id, previous, retry_after_ms, *, team=False)
     settled = previous is not None and previous.terminal and previous.status in {"completed", "rejected"}
     if team and retry_after_ms is not None:
         reason = "cooldown"
-        text = ("Team travel shares one cooldown across destinations. This request was not sent. "
-                "Continue locally or inspect your position. Do not retry before retry_after_ms.")
+        text = ("队友传送共用冷却，本次没传送。冷却结束不代表需要再传。已经会合就一起活动，未会合可先做别的事。"
+                "不要反复传送、查人、倒计时或重复喊话。")
     elif retry_after_ms is not None:
         reason = "same_goal_recently_attempted"
         text = "This request did not move you. The same destination was just attempted. Check your position and wait for the cooldown."
@@ -132,6 +146,9 @@ def skipped_travel(action, original_id, previous, retry_after_ms, *, team=False)
             "previousRequestId": original_id, "previousStatus": previous.status if previous else "unknown",
             "previousReceipt": previous_data.get("receipt"), "nextSafeRead": "numen_status" if settled else "numen_result",
             "nextSafeArgs": {} if settled else {"requestId": original_id}}
+    if (not settled and previous and previous.request_id == original_id and previous.status == "unknown"
+            and previous_data.get("kind") == "tracked_travel" and previous_data.get("reason") == "request_not_found"):
+        text = "本次未传送。上次原单暂查不到，不能认定成功或失败。保留原编号，等新证据再核对，先做无关的事。"
     if settled and previous.status == "rejected" and not team and target:
         command, guidance = _denial_guidance(target, previous_data.get("reason", ""))
         text = f"本次未发送，上次传送已被拒绝。{guidance}只读查询 {command}。"
@@ -239,3 +256,96 @@ async def read_travel(body, body_id: str, action: BodyAction, *, strict=False) -
         return None
     return result
 
+
+# Trial defeat can prevent the command before adding a travel request to
+# the server journal. Never use a chat line, expiry, position, another
+# request's refusal or a bare "request_not_found" as proof of this.
+_DOWNED = ("你是倒地、尚未死亡，背包装备没有掉落；不能移动、攻击或施法。"
+           "队友在4格内停留10秒，或清完本层/本室即可复活；全队倒下才撤离。")
+_DENIED = "MC_TRIAL_RESCUE status=denied reason=downed radius=4 seconds=10"
+
+
+def blocked_before_dispatch(body_id, action, native):
+    target = travel_target(action)
+    if (not target or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", target)
+            or native.request_id != action.request_id or native.verb != "command"
+            or native.status != "completed" or not native.terminal or native.execution_id is not None
+            or not isinstance(native.text, str) or len(native.text) >= 4000
+            or (native.data or {}).get("id", action.request_id) != action.request_id):
+        return None
+    command = tracked_command(body_id, action).args["line"]
+    reply = ('returned: {numen_command_receipt = {command = "' + command
+             + '", output = {"' + _DOWNED + '", "' + _DENIED + '"}, result = 1}}\n'
+             + 'stdout:\n' + _DOWNED + '\n' + _DENIED)
+    header, sep, body = native.text.replace("\r\n", "\n").partition("\n")
+    if (not sep or not re.fullmatch(r"ok · 1 call · [0-9]{1,4}(?:\.[0-9]{1,3})? s", header)
+            or body.removesuffix("\n") != reply):
+        return None
+    return ActionReceipt(
+        request_id=action.request_id, verb="command", status="rejected", terminal=True,
+        text="发出这次请求时角色倒地，传送未执行。先核实当前状态，若仍倒地请等救援。",
+        data={"kind": "tracked_travel", "serverRequestId": server_request_id(body_id, action),
+              "target": target, "reason": "downed", "effectsApplied": False,
+              "source": "original_native_command", "next_safe_read": "numen_status",
+              "receipt": {"type": "MC_TRIAL_RESCUE", "status": "denied", "reason": "downed"}},
+    )
+
+
+def _prior_downed(port, attempts, goal, rid):
+    from gameplay import command_transcript
+    journal, actor = attempts.journal, attempts.body_id
+    if (port.body != actor or port.cfg["bodyId"] != actor or port.ledger.body != actor
+            or port.action_journal is not journal):
+        return None
+    prior, action = journal.receipt(actor, rid), journal.action(actor, rid)
+    if (not prior or prior.terminal or prior.status != "unknown" or prior.request_id != rid
+            or prior.verb != "command" or prior.execution_id is not None
+            or not action or action.request_id != rid or action.name is not None
+            or set(action.args) != {"line"} or not (target := travel_target(action))
+            or goal != "travel:" + target.casefold()):
+        return None
+    sid = server_request_id(actor, action)
+    data = prior.data or {}
+    record = data.get("receipt") or {}
+    if (data.get("kind") != "tracked_travel" or data.get("serverRequestId") != sid
+            or data.get("target") != target or data.get("reason") != "request_not_found"
+            or type(record.get("schemaVersion")) is not int or record["schemaVersion"] != 1
+            or record.get("requestId") != sid or record.get("target") is not None
+            or record.get("reason") != "request_not_found" or record.get("status") != "unknown"
+            or record.get("terminal") is not False or "arrival" in record or "spentMana" in record):
+        return None
+    text = command_transcript(port, tracked_command(actor, action))
+    if not text:
+        return None
+    native = ActionReceipt(request_id=rid, verb="command", status="completed", terminal=True, text=text)
+    denied = blocked_before_dispatch(actor, action, native)
+    if denied:
+        return denied.model_copy(update={"data": {**denied.data, "previousReason": "request_not_found"}})
+    return None
+
+
+def reconcile_downed_travel(port, attempts):
+    import sqlite3
+    from fenced_walk import lease
+    journal, actor = attempts.journal, attempts.body_id
+    changed = 0
+    try:
+        fence = lease(port)
+        if not fence:
+            return 0
+        pending = journal.db.execute(
+            "SELECT g.goal,g.request FROM cortico_goal_attempts g JOIN dispatch d "
+            "ON g.body=d.body AND g.request=d.id WHERE g.body=? AND g.goal LIKE 'travel:%' "
+            "AND json_extract(d.receipt,'$.data.reason')='request_not_found'", (actor,)).fetchall()
+        for goal, rid in pending:
+            try:
+                proof = _prior_downed(port, attempts, goal, rid)
+                if (proof and lease(port) == fence and attempts.original(goal)[0] == rid
+                        and proof == _prior_downed(port, attempts, goal, rid)):
+                    journal.settle(actor, proof)
+                    changed += 1
+            except (AttributeError, KeyError, ValueError, TypeError):
+                continue
+    except (RuntimeError, sqlite3.Error, AttributeError, OSError):
+        return changed
+    return changed

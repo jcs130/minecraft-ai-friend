@@ -19,8 +19,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
@@ -57,9 +59,11 @@ final class VillagerBodyPort implements Listener {
     private record Event(long sequence, String eventId, UUID speakerId, String speaker, String text, String channel,
                          String deliveryScope, long occurredAt, String world, String generation, UUID speakerSession) {}
     private record Walk(String residentId, UUID bodyId, String controllerId, String generation, String operationId,
-                        Location target, long deadline) {
+                        Location start, Location target, long deadline, GuidePatrol patrol) {
         JsonObject observation(long now) {
-            JsonObject row = position(target);
+            JsonObject row = new JsonObject();
+            row.add("target", position(target));
+            row.addProperty("measuredArrival", false);
             row.addProperty("observedAt", now);
             return row;
         }
@@ -532,6 +536,8 @@ final class VillagerBodyPort implements Listener {
         data.addProperty("health", v.getHealth());
         data.addProperty("maxHealth", v.getAttribute(Attribute.GENERIC_MAX_HEALTH).getValue());
         data.add("position", position(at));
+        if (GuidePatrol.applies(binding.residentId()))
+            data.add("campPatrol", GuidePatrol.context(binding.residentId(), v));
         data.addProperty("dimension", at.getWorld().getKey().toString());
         data.addProperty("world", at.getWorld().getName());
         data.addProperty("gameTime", at.getWorld().getTime());
@@ -563,6 +569,8 @@ final class VillagerBodyPort implements Listener {
             row.addProperty("dimension", player.getWorld().getKey().toString());
             players.add(row);
         }
+        markTextAudience(players, () -> nearbyAudience(binding, view).stream()
+                .map(listener -> listener.getUniqueId().toString()).toList());
         for (var entity : v.getNearbyEntities(16, 8, 16)) if (entity instanceof Enemy hostile) {
             JsonObject row = new JsonObject();
             row.addProperty("id", hostile.getUniqueId().toString());
@@ -640,14 +648,24 @@ final class VillagerBodyPort implements Listener {
             blocked.add("target", position(target));
             return blocked;
         }
-        if (!walk.move(view.villager, target)) throw new IllegalArgumentException("native_walk_unavailable");
-        pendingWalks.put(binding.bodyId(), new Walk(binding.residentId(), binding.bodyId(), binding.controllerId().toString(),
-                generation, operationId, target, now + VillagerBodyRules.WALK_TIMEOUT_MS));
+        boolean staffedPost = GuidePatrol.applies(binding.residentId());
+        long timeout = staffedPost ? GuidePatrol.TIMEOUT_MS : VillagerBodyRules.WALK_TIMEOUT_MS;
+        GuidePatrol patrol = staffedPost
+                ? GuidePatrol.begin(binding.residentId(), view.villager, target) : null;
+        try {
+            if (at.distanceSquared(target) > 4 && !walk.move(view.villager, target))
+                throw new IllegalArgumentException("native_walk_unavailable");
+            pendingWalks.put(binding.bodyId(), new Walk(binding.residentId(), binding.bodyId(), binding.controllerId().toString(),
+                    generation, operationId, at, target, now + timeout, patrol));
+        } catch (RuntimeException | LinkageError failure) {
+            if (patrol != null) patrol.close();
+            throw failure;
+        }
         JsonObject data = new JsonObject();
         data.addProperty("status", "accepted");
         data.addProperty("terminal", false);
         data.addProperty("arrivalTolerance", 2);
-        data.addProperty("timeoutMs", VillagerBodyRules.WALK_TIMEOUT_MS);
+        data.addProperty("timeoutMs", timeout);
         data.add("target", position(target));
         return data;
     }
@@ -669,29 +687,55 @@ final class VillagerBodyPort implements Listener {
         return data;
     }
 
+    // Keep the main controller cadence for ordinary walkers. Only borrowed speed
+    // needs a short release interval, including when a visitor interrupts the walk.
+    void checkGuidePatrols() {
+        if (pendingWalks.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        for (Walk pending : List.copyOf(pendingWalks.values()))
+            if (pending.patrol() != null) observeWalk(pending, now);
+    }
+
     private void observeWalk(Walk pending, long now) {
         Lease lease = leases.get(pending.bodyId());
-        if (lease == null || !lease.generation().equals(pending.generation())) {
+        if (lease == null || !lease.generation().equals(pending.generation())
+                || !VillagerBodyRules.leaseActive(lease.expiresAt(), now)) {
+            if (pending.patrol() != null) pending.patrol().close();
             pendingWalks.remove(pending.bodyId());
             finish(pending.operationId(), Status.FAILED, "lease_lost", pending.observation(now));
             return;
         }
         EntityView view = body(lease.binding(), BodyAccess.ACT);
-        if (view == null) {
+        if (view == null || (pending.patrol() != null
+                && !pending.patrol().continuing(pending.residentId(), view.villager))) {
+            if (pending.patrol() != null) clearWalk(pending);
             pendingWalks.remove(pending.bodyId());
-            finish(pending.operationId(), Status.FAILED, "body_unavailable", pending.observation(now));
+            finish(pending.operationId(), Status.FAILED,
+                    view == null ? "body_unavailable" : "guide_patrol_interrupted", pending.observation(now));
             return;
         }
         Location at = view.villager.getLocation();
+        if (!at.getWorld().equals(pending.target().getWorld())) {
+            if (pending.patrol() != null) clearWalk(pending);
+            pendingWalks.remove(pending.bodyId());
+            finish(pending.operationId(), Status.FAILED, "world_changed", pending.observation(now));
+            return;
+        }
         var measured = VillagerBodyRules.near(at.getX(), at.getY(), at.getZ(), pending.target().getX(), pending.target().getY(), pending.target().getZ());
         var observation = VillagerBodyRules.walkObservation(measured.allowed(), now, pending.deadline());
-        if (!observation.terminal()) return;
+        boolean diverted = !observation.terminal() && pending.patrol() != null && !pending.patrol().onRoute();
+        if (!observation.terminal() && !diverted) return;
+        if (pending.patrol() != null) clearWalk(pending);
         pendingWalks.remove(pending.bodyId());
         JsonObject data = observedWalkPosition(at, now);
         data.addProperty("measuredArrival", observation.arrived());
+        double moved = at.distance(pending.start());
+        data.addProperty("movedBlocks", moved);
+        data.addProperty("positionChanged", moved >= 0.25);
+        data.addProperty("alreadyInRange", pending.start().distanceSquared(pending.target()) <= 4);
         data.addProperty("distance", Math.sqrt(at.distanceSquared(pending.target())));
         finish(pending.operationId(), observation.arrived() ? Status.COMPLETED : Status.FAILED,
-                observation.arrived() ? null : "timeout", data);
+                observation.arrived() ? null : diverted ? "guide_path_changed" : "timeout", data);
     }
 
     private JsonObject stop(VillagerBodyRules.Binding binding, String generation, EntityView view) {
@@ -711,8 +755,26 @@ final class VillagerBodyPort implements Listener {
     }
 
     private boolean clearWalk(Walk pending) {
+        if (pending.patrol() != null) {
+            boolean stillOurs = pending.patrol().onRoute();
+            pending.patrol().close();
+            if (!stillOurs) return true; // Never erase another native schedule's destination.
+        }
+        if (pending.start().distanceSquared(pending.target()) <= 4) return true;
         Entity entity = Bukkit.getEntity(pending.bodyId());
         return entity instanceof Villager villager && walk.clear(villager);
+    }
+
+    // One lookup per occupied scene, none for an empty post. Retain the original
+    // perception scope even when a player is behind a wall or otherwise ineligible.
+    // This predicts public text eligibility only. speak() always rechecks at dispatch.
+    static void markTextAudience(JsonArray players, Supplier<List<String>> lookup) {
+        if (players.isEmpty()) return;
+        Set<String> audience = Set.copyOf(lookup.get());
+        for (JsonElement player : players) {
+            JsonObject row = player.getAsJsonObject();
+            row.addProperty("canHearNearbyText", audience.contains(row.get("uuid").getAsString()));
+        }
     }
 
     private List<Player> nearbyAudience(VillagerBodyRules.Binding binding, EntityView view) {

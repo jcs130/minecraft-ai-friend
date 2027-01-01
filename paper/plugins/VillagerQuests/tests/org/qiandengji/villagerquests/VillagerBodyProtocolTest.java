@@ -18,6 +18,7 @@ public final class VillagerBodyProtocolTest {
     private static int checks;
 
     public static void main(String[] args) throws Exception {
+        textAudience();
         rules();
         deliveryRange();
         deliverySettlement();
@@ -65,7 +66,43 @@ public final class VillagerBodyProtocolTest {
                 .getAsJsonObject("properties").getAsJsonObject("action").getAsJsonArray("enum");
     }
 
+    private static void textAudience() {
+        var players = new JsonArray();
+        VillagerBodyPort.markTextAudience(players, () -> { throw new AssertionError("empty scene must not query voice"); });
+        String a = UUID.randomUUID().toString(), b = UUID.randomUUID().toString();
+        for (String id : List.of(a, b)) {
+            var row = new JsonObject();
+            row.addProperty("uuid", id);
+            players.add(row);
+        }
+        int[] calls = {0};
+        VillagerBodyPort.markTextAudience(players, () -> {
+            calls[0]++;
+            return List.of(b, UUID.randomUUID().toString());
+        });
+        check(calls[0] == 1, "one audience query for all nearby players");
+        check(players.size() == 2 && players.get(0).getAsJsonObject().get("uuid").getAsString().equals(a),
+                "no new identities or lost presence");
+        check(!players.get(0).getAsJsonObject().get("canHearNearbyText").getAsBoolean()
+                && players.get(1).getAsJsonObject().get("canHearNearbyText").getAsBoolean(), "intersection by UUID");
+        VillagerBodyPort.markTextAudience(players, () -> List.of(a));
+        check(players.get(0).getAsJsonObject().get("canHearNearbyText").getAsBoolean()
+                && !players.get(1).getAsJsonObject().get("canHearNearbyText").getAsBoolean(), "audience changes refresh immediately");
+    }
+
     private static void rules() {
+        String name = "spawn-trade-guide";
+        check(GuidePatrol.marked(name, java.util.Set.of(name, "qd_spawn_guide")), "post and role");
+        check(!GuidePatrol.marked(name, java.util.Set.of(name)), "requires marker");
+        check(!GuidePatrol.marked("spawn-skill-guide", java.util.Set.of(name,"qd_spawn_guide")), "same role");
+        check(!GuidePatrol.marked("guild", java.util.Set.of("guild","qd_spawn_guide")), "no generic posts");
+        check(GuidePatrol.frozen(0,0,0), "legacy zero");
+        check(!GuidePatrol.frozen(0.5,0,1), "do not override debuffs");
+        check(!GuidePatrol.frozen(0,0,1), "do not stack");
+        check(!GuidePatrol.frozen(0,0.2,0), "do not speed up");
+        check(GuidePatrol.nearPost(3,2,4,5), "at post boundary");
+        check(!GuidePatrol.nearPost(3,0,4.01,5), "too far");
+        check(!GuidePatrol.nearPost(3,3,4,5), "wrong floor");
         var observation = VillagerBodyPort.BodyAccess.OBSERVE;
         var bindingAccess = VillagerBodyPort.BodyAccess.BIND;
         var actionAccess = VillagerBodyPort.BodyAccess.ACT;

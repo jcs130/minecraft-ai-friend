@@ -167,6 +167,7 @@ public final class VillagerQuestsPlugin extends JavaPlugin {
         var vq = getCommand("vq");
         if (vq != null) { vq.setExecutor(questCommand); vq.setTabCompleter(questCommand); }
         Bukkit.getScheduler().runTaskTimer(this, this::tick, 40L, 40L);
+        Bukkit.getScheduler().runTaskTimer(this, bodyPort::checkGuidePatrols, 2L, 2L);
     }
 
     /** Optional plugin-local bridge for the Adventurers' Guild menu and commands. */

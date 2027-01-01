@@ -99,6 +99,87 @@ class FencedWalk(IsolatedAsyncioTestCase):
     async def proof(self):
         return await walk_occupancy(self.port, self.walk, self.unknown)
 
+    def admit_column(self):
+        receipt = self.body.receipt(RID, "move", "accepted",
+            data=dict(reason="walk_in_progress", originalRequestId=RID, targetReached=False, nextSafeRead="result"))
+        with self.journal.db:
+            self.journal.db.execute("UPDATE dispatch SET receipt=? WHERE id=?", (receipt.model_dump_json(), RID))
+        return receipt
+
+    async def test_late_column_finish_settles_from_same_local_ledger_once(self):
+        original = self.admit_column()
+        cols = UnresolvedColumns(self.journal, BODY)
+        before = self.session.ops[:]
+        self.assertEqual(cols.restore(), [dict(requestId=RID, target=TARGET)])
+        await cols.reconcile_delayed(self.body, lambda: True)
+        self.assertEqual(self.journal.receipt(BODY, RID), original)
+        self.assertEqual(cols.finished_hints(self.port), [])
+        self.port.ledger.save(RID, "completed", "arrived within 2 blocks", "t154")
+        saved = self.port.ledger.get(RID, self.window)
+        await cols.reconcile_delayed(self.body, lambda: True)
+        final = self.journal.receipt(BODY, RID)
+        self.assertEqual((final.verb, final.status, final.execution_id), ("move", "completed", "t154"))
+        self.assertNotIn("targetReached", final.data)
+        self.assertEqual(cols.finished_hints(self.port), [RID])
+        await cols.reconcile_delayed(self.body, lambda: True)
+        self.assertEqual(list(cols.outstanding()), [])
+        self.assertEqual(self.session.ops, before)
+        self.assertEqual(self.port.ledger.get(RID, self.window), saved)
+        self.assertEqual(cols.restore(), [])
+        self.assertEqual(cols.finished_hints(self.port), [])
+
+    async def test_malformed_placeholder_does_not_consume_a_finished_walk(self):
+        original = self.admit_column()
+        self.port.ledger.save(RID, "completed", "arrived within 2 blocks", "t104")
+        cols = UnresolvedColumns(self.journal, BODY)
+        cols.restore()
+        before = self.session.ops[:]
+        for change in ({"originalRequestId":"unrelated_move"}, {"nextSafeRead":"move"},
+                       {"targetReached":True}, {"unrelated":"sibling_step"}):
+            bad = original.model_copy(update={"data": {**original.data, **change}})
+            with self.journal.db:
+                self.journal.db.execute("UPDATE dispatch SET receipt=? WHERE id=?", (bad.model_dump_json(), RID))
+            await cols.reconcile_delayed(self.body, lambda: True)
+            self.assertEqual(self.journal.receipt(BODY, RID), bad)
+            self.assertEqual(cols.finished_hints(self.port), [])
+        self.assertEqual(self.session.ops, before)
+
+    async def test_late_inline_finish_without_task_id(self):
+        self.admit_column()
+        cols = UnresolvedColumns(self.journal, BODY)
+        with self.port.ledger.db:
+            self.port.ledger.db.execute("UPDATE calls SET task=NULL,status='completed',text='at radius' WHERE id=?", (RID,))
+        before = self.session.ops[:]
+        await cols.reconcile_delayed(self.body, lambda: True)
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "completed")
+        self.assertIsNone(self.journal.receipt(BODY, RID).execution_id)
+        self.assertEqual(self.session.ops, before)
+
+    async def test_delayed_walk_requires_scope_current_generation_and_both_records(self):
+        original = self.admit_column()
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.port.ledger.save(RID, "failed", "cannot reach", "t154")
+        before = self.session.ops[:]
+        for db, sql in (
+            (self.port.ledger.db, "UPDATE calls SET epoch='elsewhere' WHERE id=?"),
+            (self.port.ledger.db, "UPDATE calls SET fingerprint='other' WHERE id=?"),
+            (self.port.ledger.db, "UPDATE calls SET status='unknown' WHERE id=?"),
+            (self.journal.db, "UPDATE dispatch SET action=json_set(action,'$.args.x',9) WHERE id=?"),
+            (self.journal.db, "UPDATE dispatch SET action=json_set(action,'$.args.dimension','minecraft:overworld') WHERE id=?"),
+            (self.journal.db, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.originalRequestId','other') WHERE id=?"),
+            (self.journal.db, "UPDATE dispatch SET receipt=json_set(receipt,'$.status','unknown') WHERE id=?")):
+            with self.subTest(sql=sql):
+                db.execute(sql, (RID,))
+                await cols.reconcile_delayed(self.body, lambda: True)
+                self.assertEqual(cols.finished_hints(self.port), [])
+                db.rollback()
+        allowed = iter([True, False])
+        await cols.reconcile_delayed(self.body, lambda: next(allowed))
+        self.assertEqual(self.journal.receipt(BODY, RID), original)
+        await cols.reconcile_delayed(self.body, lambda: True)
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "failed")
+        self.assertEqual(self.session.ops, before)
+
     async def test_pause_collects_finish_despite_failing_sibling(self):
         self.port.ledger.begin("sibling_survey", "other", self.window)
         self.session.rows.append(finish())
@@ -360,6 +441,73 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.port.stopping.clear()
         self.assertIsNone(await columns.idle(self.port))
 
+    async def test_old_launch_does_not_disappear_if_second_read_overlaps_new_native_work(self):
+        await self.stop("pause_after")
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.assertTrue(await cols.check_result(self.port, self.walk, self.unknown))
+        self.session.extra_facts["workPending"] = True
+        self.assertIsNone(await cols.check_result(self.port, self.walk, self.unknown))
+        self.assertIsNone(await cols.idle(self.port))
+        reads = self.session.ops.count(("result", RID))
+        self.session.extra_facts["workPending"] = False
+        self.assertTrue((await cols.idle(self.port))["bodyReady"])
+        self.assertEqual(self.session.ops.count(("result", RID)), reads)
+        self.assertEqual(cols.conflict(TARGET), RID)
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
+    async def test_recheck_on_new_confirmed_halt_after_busy_read_is_once_and_only_by_original(self):
+        await self.stop("pause_after")
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.session.extra_facts["workPending"] = True
+        self.assertIsNone(await cols.check_result(self.port, self.walk, self.unknown))
+        self.assertIsNone(await cols.idle(self.port))
+        await self.stop("pause_again")
+        before = self.session.ops.count(("result", RID))
+        for _ in range(3):
+            self.assertIsNone(await cols.recheck_after_stop(self.port))
+        self.assertEqual(self.session.ops.count(("result", RID)), before+1)
+        self.session.extra_facts["workPending"] = False
+        self.assertTrue((await cols.idle(self.port))["bodyReady"])
+        self.assertEqual(self.session.ops.count(("result", RID)), before+1)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        cols.restore()
+        self.assertIsNone(await cols.idle(self.port))
+        self.assertIsNone(await cols.recheck_after_stop(self.port))
+
+    async def test_bad_launch_revokes_previous_witness_even_after_idle(self):
+        await self.stop("pause_after")
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.assertTrue(await cols.check_result(self.port, self.walk, self.unknown))
+        self.session.launch = LAUNCH.replace("t154", "t155")
+        self.assertIsNone(await cols.check_result(self.port, self.walk, self.unknown))
+        self.assertIsNone(await cols.idle(self.port))
+        self.assertIsNone(await cols.recheck_after_stop(self.port))
+        self.assertIsNone(await cols.idle(self.port))
+        self.assertEqual(cols.conflict(TARGET), RID)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
+    async def test_matching_launch_never_overrides_later_fingerprint_change(self):
+        await self.stop("pause_after")
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.session.extra_facts["workPending"] = True
+        self.assertIsNone(await cols.check_result(self.port, self.walk, self.unknown))
+        self.session.extra_facts["workPending"] = False
+        self.port.ledger.db.execute("UPDATE hosted_stops SET pause_confirmed=0 WHERE id='pause_after'")
+        self.assertFalse(cols.checked(RID, self.port))
+        self.assertIsNone(await cols.idle(self.port))
+        self.assertEqual(cols.conflict(TARGET), RID)
+
+    async def test_changed_lease_during_read_cannot_release_or_retain_witness(self):
+        await self.stop("pause_after")
+        cols = UnresolvedColumns(self.journal, BODY)
+        self.session.after_read = lambda: cols.restore()
+        self.assertIsNone(await cols.check_result(self.port, self.walk, self.unknown))
+        self.session.after_read = None
+        self.assertIsNone(await cols.idle(self.port))
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
     async def test_restart_restores_identity_not_occupancy_and_never_polls_a_parked_walk(self):
         await self.stop("pause_after")
         columns = UnresolvedColumns(self.journal, BODY)
@@ -450,6 +598,25 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertEqual(self.session.ops[-3:], [("facts", None), ("battlefield", None), ("facts", None)])
         self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
 
+    async def test_arrival_radius_is_added_to_the_existing_column_guard(self):
+        columns = UnresolvedColumns(self.journal, BODY)
+        for radius in range(1, 5):
+            near = dict(TARGET, x=TARGET["x"] + 4 + radius)
+            self.assertEqual(columns.conflict(near, margin=radius), RID)
+            self.assertIsNone(columns.conflict(dict(near, x=near["x"] + 1), margin=radius))
+        for bad in (True, -1, 5, None, 2.0):
+            with self.assertRaises(ValueError):
+                columns.conflict(TARGET, margin=bad)
+
+    def test_radius_is_not_a_point_for_recovery_or_a_floor_exemption(self):
+        step = dict(skill="goto", walkOnly=True, at=[31, 80, 0], radius=2)
+        self.assertIsNone(hosted.single_waypoint([step]))
+        self.assertEqual(hosted.single_waypoint([step], allow_radius=True), step)
+        scene = dict(dimension=WORLD, block=[30, 80, 0])
+        target = dict(x=31, z=0, dimension=WORLD, column=True)
+        self.assertEqual(hosted.landing_conflict(target, {RID: (25, 64, 0)}, waypoint=step, scene=scene), RID)
+        self.assertIsNone(hosted.landing_conflict(target, {RID: (24, 64, 0)}, waypoint=step, scene=scene))
+
     async def test_single_waypoint_checks_original_world_fence_and_pins_y(self):
         import queue
         await self.stop("pause_after")
@@ -478,7 +645,13 @@ class FencedWalk(IsolatedAsyncioTestCase):
             go("too_close", at=[TARGET["x"] + 4, 90, TARGET["z"]]), go("rel_step", at=["~1", 68, 3]),
             go("denied_world", dimension=WORLD), go("after_transfer"), go("while_busy"),
             go("new_independent"),
+            go("two_step_overlap", at=[TARGET["x"] + 6, 68, TARGET["z"]], radius=2),
+            go("too_wide", radius=5), go("flag_radius", radius=True),
+            go("ordinary_radius", at=[-490, 67, -495], radius=2),
+            go("allow_dig", radius=1, walkOnly=False),
+            dict(op="result", request_id=RID), go("while_executing", radius=2), go("after_running", radius=2),
         ]
+        busy = False
 
         def emit(row):
             frames.append(row)
@@ -486,21 +659,39 @@ class FencedWalk(IsolatedAsyncioTestCase):
                 return
             index = row.get("id", -1) + 1
             self.change_level(WORLD if index == 5 else current)
+            nonlocal busy
+            busy = index in (13, 14)
             self.session.extra_facts["workPending"] = index == 6
             stream.put(json.dumps(dict(id=index, **sequence[index])) + "\n" if index < len(sequence) else "")
 
         with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
               patch.object(hosted, "Control", Control), patch.object(hosted, "send", emit),
+              patch.object(hosted.SkillSequence, "busy", property(lambda _: busy)),
               patch.object(hosted.SkillSequence, "submit_with_read_back", submit),
               patch.object(hosted.sys, "stdin", SimpleNamespace(readline=lambda _: stream.get(timeout=3)))):
             await hosted.serve(self.file)
         data = {row["id"]: row["result"] for row in frames if "id" in row}
         self.assertEqual(data[1]["walkOccupancy"]["currentWorldKey"], current)
-        for i in (0, 2, 3, 4, 5, 6):
+        for i in (0, 2, 3, 4, 5, 6, 8, 9, 10, 12):
             self.assertEqual(data[i]["original_request_id"], RID)
             self.assertTrue(data[i]["dispatch_skipped"])
-        self.assertEqual(seen, [("new_independent", [dict(skill="goto", walkOnly=True,
-                                                          at=[-314, 68, -2], dimension=current)], True)])
+        self.assertEqual(data[13]["status"], "unknown")
+        self.assertNotIn("walkOccupancy", data[13])
+        self.assertIn("另一项操作", data[13]["nextCheck"])
+        self.assertEqual(data[14]["reason"], "skill_sequence_active_use_numen_queue")
+        self.assertEqual(seen, [
+            ("new_independent", [dict(skill="goto", walkOnly=True,
+                                     at=[-314, 68, -2], dimension=current)], True),
+            ("ordinary_radius", [dict(skill="goto", walkOnly=True, radius=2,
+                                     at=[-490, 67, -495], dimension=current)], True),
+            ("after_running", [dict(skill="goto", walkOnly=True, radius=2,
+                                   at=[-314, 68, -2], dimension=current)], True),
+        ])
+        journal = hosted.ActionJournal(self.file.parent / "cortico-actions.sqlite3")
+        try:
+            self.assertEqual(journal.receipt(BODY, RID), self.unknown)
+        finally:
+            journal.close()
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
 
     async def replay(self, current, quiet=False):

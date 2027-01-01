@@ -24,12 +24,38 @@ export function emptyRecycleList(op:Row,r:Row) {
     && Array.isArray(receipt.eligibleSlots) && !receipt.eligibleSlots.length;
 }
 
+// This is the receipt of a READ. A successful lookup that says "unknown"
+// does not settle the travel. Never use this key to wait for a background
+// event, rotate a failed tool, skip dispatch or modify the receipt.
+export function commandReadScope(op: Row, r: Row): string | undefined {
+  const args = record(op.args), line = args?.line, data = record(r.data);
+  if (op.op !== 'act' || op.verb !== 'command' || !args || Object.keys(args).length !== 1
+      || typeof line !== 'string' || !requestId(op.request_id) || r.request_id !== op.request_id
+      || r.verb !== 'command' || r.status !== 'completed' || r.terminal !== true || r.dispatch_skipped
+      || r.retry_allowed !== false || typeof r.text !== 'string' || !r.text || r.text.length > 4096
+      || /[\r\n]/.test(r.text) || data?.id !== op.request_id || data.state !== 'partial'
+      || Object.keys(data).some(k => k !== 'id' && k !== 'state')) return;
+  const skill = /^\/mycli skills info ([a-z0-9_-]{1,64})$/.exec(line);
+  if (skill && r.text.startsWith('[技能] ') && r.text.includes('（' + skill[1] + '）'))
+    return 'skill:' + skill[1];
+  const id = /^\/mycli goto result ([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})(?: --json)?$/.exec(line)?.[1];
+  const tag = 'MC_TRAVEL_REQUEST ';
+  if (!id || !r.text.startsWith(tag)) return;
+  let row: Row | undefined;
+  try { row = record(JSON.parse(r.text.slice(tag.length))); } catch { return; }
+  if (row?.schemaVersion === 1 && row.requestId === id && row.status === 'unknown'
+      && row.reason === 'request_not_found' && row.terminal === false && row.retryable === false
+      && row.arrival == null && row.spentMana == null)
+    return 'travel_read:' + id;
+}
+
 interface Sequence {
   id: string;
   accepted: boolean;
   steps: {skill: string; id: string; goto?: Row}[];
   index: number;
   world?: string;
+  generation?: string;
   sample?: {at:number; x:number; z:number} | false;
 }
 
@@ -122,6 +148,8 @@ export class NumenTurnPoll {
       return;
     }
     if (op.op === 'status') return this.status(r, started, now);
+    const scope = !job && commandReadScope(op, r);
+    if (scope) return {repeatReadKey:sha256(JSON.stringify([this.run,this.body,scope]))};
     if (emptyRecycleList(op,r)) {
       return {repeatReadKey:sha256(JSON.stringify([this.run,this.body,'recycle_empty']))};
     }
@@ -140,6 +168,30 @@ export class NumenTurnPoll {
     if (r.terminal !== false || r.status !== 'accepted') {
       this.reset();
       return;
+    }
+    // An unresolved child in the journal is NOT an admission. Only the
+    // matching live parent can promise to emit a skill_result after its
+    // ongoing call. This is a yield hint, never an effect or completion.
+    if ('waitingForCall' in r) {
+      const w=record(r.waitingForCall), i=r.steps_completed, outcomes=r.outcomes;
+      if (!w || r.reason!=null || typeof i!=='number' || !Number.isSafeInteger(i)
+          || i<job.index || i>=job.steps.length || !Array.isArray(outcomes) || outcomes.length!==i+1
+          || w.parentId!==job.id || w.childId!==job.steps[i].id || w.stepIndex!==i
+          || w.event!=='numen.skill_result' || w.skill!==job.steps[i].skill
+          || (w.skill!=='craft' && w.skill!=='use') || !worldKey(w.worldKey)
+          || (job.world && job.world!==w.worldKey)
+          || typeof w.generation!=='string' || !/^[a-f0-9]{64}$/.test(w.generation)
+          || (job.generation && job.generation!==w.generation)) return;
+      for(let j=0;j<=i;j++) {
+        if (outcomes[j]?.request_id!==job.steps[j].id || outcomes[j].skill!==job.steps[j].skill
+            || outcomes[j].status!==(j===i?'unknown':'completed')) return;
+      }
+      job.index=i;
+      job.world=w.worldKey;
+      job.generation=w.generation;
+      return polls.runningTaskPoll({run:this.run,scope:{scope:this.body,world:w.worldKey},
+        id:job.id,stepIndex:i,skill:w.skill,emitsTerminalEvent:true,observedAt:started,
+        context:[w.childId,w.generation]},now);
     }
     const current = currentStep(job, r);
     if (!current || (job.world && job.world !== current.world)) return;

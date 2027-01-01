@@ -17,6 +17,30 @@ NATIVE_EVIDENCE = "server_observed_native_action"
 DUNGEON_REVIEW_MS = 5 * 60 * 1000
 
 
+def unavailable_dungeon(row, target):
+    """The preflight already contains a private answer. Never start a known closed site."""
+    advice = row.get("guidance")
+    if (not isinstance(advice, dict) or row.get("activityType") != "site_dungeon"
+            or row.get("commandRoot") != "/mycli dungeon" or row.get("id") != target
+            or type(row.get("schemaVersion")) is not int or row["schemaVersion"] != 1
+            or not row.get("recipient") or row.get("participant") is not False):
+        return None
+    state = advice.get("state"), advice.get("reason")
+    if (state == ("paused", "RETURN_TO_RUN") and row.get("active") is True and row.get("paused") is True
+            and row.get("run")):
+        return {"reason":"dungeon_paused", "retry_allowed":False,
+                "nextAction":"已有场次暂停。核对原场次的返场资格，未确认本人资格不要重新开场或代人报名。"}
+    if state != ("cooldown","DUNGEON_COOLDOWN") or row.get("active") is not False or row.get("run"):
+        return None
+    ms, clock = advice.get("retryAfterMs"), row.get("encounter")
+    if (not isinstance(clock,dict) or clock.get("joinable") is not False
+            or type(ms) is not int or not 0 < ms <= 86_400_000
+            or not all(type(clock.get(key)) is int and clock[key] == ms for key in ("cooldownMs","reopensInMs"))):
+        return None
+    return {"reason":"site_cooldown", "retry_allowed":False, "retry_after_ms":ms,
+            "nextAction":f"副本还要恢复 {(ms+999)//1000} 秒。先做别的事，到期后查一次状态，勿重复开场。"}
+
+
 class ProgressGate:
     def __init__(self, journal, body_id):
         self.db = journal.db
@@ -57,6 +81,8 @@ class ProgressGate:
         if row.get("participant") is True or isinstance(step, dict) and step.get("kind") == "return_to_run":
             return {"reason": "resume_original_dungeon", "nextStep": step,
                     "nextAction": row.get("nextAction") or (row.get("guidance") or {}).get("nextAction")}
+        if kind == "dungeon" and (blocked := unavailable_dungeon(row, target)):
+            return blocked
         outcome = row.get("lastOutcome")
         reason = outcome.get("reason", outcome.get("endReason")) if isinstance(outcome, dict) else None
         if reason in ("return_grace_expired", "time_limit", "attempts_exhausted"):

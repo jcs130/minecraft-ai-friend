@@ -23,9 +23,76 @@ def craft_conflict(journal, body, rid, *, steps=(), verb=None):
         return None
     pending = unresolved(journal, body)
     if pending:
-        return dict(request_id=rid, status="rejected", terminal=True, dispatch_skipped=True, retry_allowed=False,
-                    reason="craft_effect_unverified", original_request_id=pending[0],
-                    nextCheck="上次制作的材料和产出未核实。只查原单，不要重新制作。可以先探索或联络队友。")
+        result = dict(request_id=rid, status="rejected", terminal=True, dispatch_skipped=True, retry_allowed=False,
+                      reason="craft_effect_unverified", original_request_id=pending[0],
+                      nextCheck="原制作效果未知。不要重做或循环查单；换独立的探索、交流或休息。")
+        if len(pending) == 1:
+            try:
+                old, _ = _craft_parameters(journal.action(body, pending[0]).args)
+            except (AttributeError, TypeError, ValueError, KeyError):
+                return result
+            if old in _DISTINCT_OUTPUTS:
+                result["heldRecipeId"] = old
+                if verb == "craft" or len(steps) > 1:
+                    result["nextCheck"] += ("若背包核实另缺不同产物，可单独选择 numen_do 的一步 craft"
+                                            "（item、count），须经原生停手和空闲复查。被拒后不要换入口反复试。")
+        return result
+
+
+# Only standard exact-output recipes. No alternate recipes, custom aliases,
+# manual grids, mixed queues or implicit crafting of missing prerequisites.
+# This is a *restriction* on recovery. It never restricts ordinary crafting.
+# Material chains must also be resumable: the stick recipe depends on planks,
+# and in turn the tool depends on sticks. These are exact vanilla 1.21.1 IDs,
+# not a suffix rule. E.g. stick_from_bamboo is not a separate output.
+_WOODS = ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak",
+          "mangrove", "cherry", "crimson", "warped", "bamboo")
+_DISTINCT_OUTPUTS = frozenset("minecraft:" + item for item in (
+    *(wood + "_" + product for wood in _WOODS
+      for product in ("planks", "slab", "stairs", "door", "trapdoor", "fence", "fence_gate",
+                      "button", "pressure_plate", "sign", "hanging_sign")),
+    *(colour + "_bed" for colour in ("white", "orange", "magenta", "light_blue", "yellow", "lime",
+                                     "pink", "gray", "light_gray", "cyan", "purple", "blue",
+                                     "brown", "green", "red", "black")),
+    "campfire", "lantern", "barrel", "paper", "book", "bookshelf", "iron_bars", "glass_pane",
+    "cobblestone_slab", "cobblestone_stairs", "stone_bricks", "stone_brick_stairs", "stone_brick_slab",
+    "crafting_table", "stick", "torch", "bread", "furnace", "chest", "ladder",
+    "shield", "bucket", "bow", "arrow", "shears", "bowl", "fishing_rod",
+    *(material + "_" + tool for material in ("wooden", "stone", "iron", "golden", "diamond")
+      for tool in ("sword", "axe", "pickaxe", "hoe", "shovel")),
+))
+
+
+def independent_recipe(port, steps):
+    """Return a pin, never permission to dispatch. Must also re-prove local and native idle."""
+    if not (isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict)
+            and steps[0].get("skill") == "craft" and not set(steps[0]) - {
+                "skill", "item", "count", "useNearbyTable"}):
+        return None
+    try:
+        proposed = compile_step(steps[0], "recipe_check_01")
+        new, count = _craft_parameters(proposed.args)
+        if proposed.name != CRAFT or new not in _DISTINCT_OUTPUTS:
+            return None
+        journal, body = port.action_journal, port.body
+        rid, = unresolved(journal, body)
+        original = journal.action(body, rid)
+        old, _ = _craft_parameters(original.args)
+        if old not in _DISTINCT_OUTPUTS or old == new:
+            return None
+        # _stopped_recipe re-derives the child ID, recompiles the original Lua
+        # and checks the first subsequent stop in BOTH ledgers.
+        row = journal.db.execute(
+            "SELECT id FROM dispatch WHERE body=? AND rowid < "
+            "(SELECT rowid FROM dispatch WHERE body=? AND id=?) ORDER BY rowid DESC LIMIT 1",
+            (body, body, rid)).fetchone()
+        generation = lease(port)
+        if not generation or not row or not stopped_recipe(port, row[0]):
+            return None
+        head = journal.db.execute("SELECT MAX(rowid) FROM dispatch WHERE body=?", (body,)).fetchone()[0]
+        return (generation, head, row[0], rid, old, new, count, proposed.args.get("useNearbyTable"))
+    except (KeyError, AttributeError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+        return None
 
 
 def stopped_recipe(port, parent):

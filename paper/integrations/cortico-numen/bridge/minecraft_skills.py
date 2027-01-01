@@ -11,7 +11,8 @@ import math
 import re
 
 from agent_mc_harness.models import ActionReceipt, BodyAction, NativeAction
-from agent_mc_harness.body.adventure import SURVEY, SURVEY_LUA, survey_result
+from agent_mc_harness.body.adventure import SURVEY
+from workshop import ClickBackoff, read_survey, diagnose
 from agent_mc_harness.body.base import ArgumentError, xyz
 from agent_mc_harness.body.numen import LUA_DIALECTS, NPC_MEAL_FOODS, lua_num, measured_meal
 from container_view import CONTAINER, CONTAINER_SCHEMA, measured_container, validate_container
@@ -464,7 +465,7 @@ class SkillsBody(CraftingNumenBody):
             if set(action.args) - {"ladders"} or type(action.args.get("ladders", False)) is not bool:
                 raise ArgumentError("survey accepts only an optional ladders boolean")
             self.remember_skill(action)
-            code = LADDER_SURVEY_LUA if action.args.get("ladders") else SURVEY_LUA
+            code = LADDER_SURVEY_LUA if action.args.get("ladders") else self.workshop.script()
             raw = await self.port.call("lua", {"code": code}, request_id)
             return self.skill_receipt(action, raw, request_id)
         direct = action.name == DIRECT_WALK
@@ -518,15 +519,23 @@ class SkillsBody(CraftingNumenBody):
     def skill_receipt(self, action, raw, request_id, *, recovered=False):
         if action.name == SURVEY:
             if raw.status not in {"accepted", "unknown"}:
-                raw = ladder_result(raw) if action.args.get("ladders") else survey_result(raw, recovered=recovered)
+                raw = ladder_result(raw) if action.args.get("ladders") else read_survey(raw, recovered=recovered)
         elif action.name == EXTENDED:
-            raw = measured_extended(raw, action.args["method"])
+            from extended_skills import measured_combat_task
+            background = measured_combat_task(self.port, action, raw) if request_id == action.request_id else None
+            raw = background or measured_extended(raw, action.args["method"])
         elif action.name in (TRANSFER, FISH, COLLECT, BUILD):
             raw = measured_activity(action, raw)
         elif action.name == EAT:
             raw = measured_meal(raw)
         elif action.name == CRAFT:
             raw = _craft_receipt(raw, *_craft_parameters(action.args))
+            if not recovered:
+                self.workshop.note(raw)
+        elif action.name == USE and raw.status == "rejected":
+            raw = diagnose(raw, target=[action.args.get(k) for k in "xyz"])
+            if not recovered:
+                self.workshop.note(raw)
         elif action.name == CONTAINER:
             raw = measured_container(raw, action.args["operation"], request_id)
         elif action.name == TRADE:
@@ -569,6 +578,8 @@ class SkillSequence:
         self.control, self.in_flight, self.emit = control, in_flight, emit
         self.attempts = attempts if attempts is not None else GoalAttempts(journal, body_id)
         self.task = None
+        self.backoff = ClickBackoff()
+        self._live_call = None
         row = journal.db.execute("SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.name')=? "
                                  "ORDER BY rowid DESC LIMIT 1", (body_id, SEQUENCE)).fetchone()
         self.latest = row[0] if row else None
@@ -595,8 +606,26 @@ class SkillSequence:
             outcome = dict(original.data) if original else {}
             return {**outcome, "request_id": request_id, "status": "unknown", "terminal": False,
                     "reason": "sequence_interrupted_check_original_step_ids"}
-        return {"request_id": request_id, "status": original.status, "terminal": original.terminal,
+        view = {"request_id": request_id, "status": original.status, "terminal": original.terminal,
                 **(original.data or {})}
+        # Volatile, read-time evidence of a pending parent event, never a
+        # journal state or an assertion that Minecraft accepted the child.
+        if view.get("reason") == "workbenches_timed_out_switch_activity":
+            view.update(retry_allowed=False, nextCheck=(
+                "两处工作台都在交互前超时。暂缓这个配方，不再换台或反复查询。"
+                "先推进其他委托、补给或探索，普通背包合成仍可用。"))
+        view.pop("waitingForCall", None)
+        if (self._live_call and self.busy and request_id == self.latest and original.status == "accepted"
+                and not original.terminal and self.control.state() == "ready"):
+            port, fence, proof = self._live_call
+            outcomes = view.get("outcomes", [])
+            if (proof["parentId"] == request_id and proof["stepIndex"] == view.get("steps_completed")
+                    and len(outcomes) == proof["stepIndex"] + 1 and outcomes[-1]["status"] == "unknown"
+                    and outcomes[-1]["request_id"] == proof["childId"] and outcomes[-1]["skill"] == proof["skill"]
+                    and port is getattr(self.body, "port", None) and port.attached
+                    and port.generation() == fence and not port.closing and not port.lost and not port.transport_recovering):
+                view["waitingForCall"] = dict(proof)
+        return view
 
     async def _check_room(self, room, require_inside=False):
         if not room:
@@ -861,13 +890,20 @@ class SkillSequence:
                         return {**original, "reason": "same_goto_no_path_from_current_block"}
         if can_submit is not None and not can_submit():
             return {"request_id": request_id, "status": "rejected", "reason": "body_busy"}
-        view = self.submit(request_id, steps)
+        meal_parent = None
+        if (isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict)
+                and steps[0].get("skill") == "eat"):
+            from meal_read import fresh_appetite
+            meal_parent = await fresh_appetite(self, request_id, steps, can_submit)
+            if can_submit is not None and not can_submit():
+                return {"request_id": request_id, "status": "rejected", "reason": "body_busy"}
+        view = self.submit(request_id, steps, meal_parent=meal_parent)
         if view["status"] != "unknown":
             return view
         settled = await self.read_back(view["request_id"])
         return view if settled["status"] == "unknown" else settled
 
-    def submit(self, request_id, steps):
+    def submit(self, request_id, steps, *, meal_parent=None):
         if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
             raise ValueError("provide 1..6 ordered skill steps")
         actions = []
@@ -892,8 +928,13 @@ class SkillSequence:
             original_attempt = self.attempts.original(goal)
             previous_id = original_attempt[0] if original_attempt else self.latest
             previous = self.journal.action(self.body_id, previous_id) if previous_id else None
-            if previous is not None and previous.args == parent.args:
+            if (previous is not None and previous.args == parent.args
+                    and not (meal_parent == previous_id and len(actions) == 1 and actions[0].name == EAT)):
                 last = self.state(previous_id)
+                if (len(actions) == 1 and actions[0].name == EAT
+                        and (last.get("reason") == "meal_finished_consumption_unverified")):
+                    return {**last, "retry_allowed":False, "nextCheck":
+                            "旧进食消耗未核实，勿重发。先看当前饱食度和背包。身体空闲且饱食度≤14时，可用 numen_nourish 按现状补给；不要重复查询旧单。"}
                 if last["status"] == "unknown":
                     return {**last, "reason": "same_sequence_has_unconfirmed_outcome"}
                 partial = last["status"] in {"failed", "rejected"} and (
@@ -978,10 +1019,27 @@ class SkillSequence:
                             child.update(scope)
                             child["target"] = action.args
                             child["origin_scene"] = goto_scene(before)
+                        click = self.backoff.key(scope, goto_scene(before), step, action)
+                        if held := self.backoff.held(click):
+                            status = "failed" if done else "rejected"
+                            reason = {"multiple_sites": "workbenches_timed_out_switch_activity",
+                                      "table": "same_workbench_timed_out_twice_switch_activity",
+                                      "feet": "same_click_timeout_check_inventory_or_change_position"}[held]
+                            return
                         outcomes.append(child)
                         self.save(request_id, "accepted", done, outcomes)
                         self.journal.begin(self.body_id, action)
-                        receipt = await self.body.act(action)
+                        port = getattr(self.body, "port", None)
+                        if (action.name in (USE, CRAFT) and isinstance(self.body, SkillsBody)
+                                and re.fullmatch(r"[0-9a-f]{64}", scope.get("generation") or "")):
+                            self._live_call = (port, port.generation(), dict(
+                                event="numen.skill_result", parentId=request_id, childId=action.request_id,
+                                stepIndex=done, skill=step["skill"], worldKey=scope["worldKey"],
+                                generation=scope["generation"]))
+                        try:
+                            receipt = await self.body.act(action)
+                        finally:
+                            self._live_call = None
                         # The existing driver correlates and reads the original action. A
                         # late/unverified effect never causes a new dispatch or runs the tail.
                         if receipt.request_id != action.request_id or receipt.verb != action.verb:
@@ -991,13 +1049,37 @@ class SkillSequence:
                             child["status"] = "accepted"
                             self.save(request_id, "accepted", done, outcomes)
                         receipt = await self._await_step(action, receipt)
+                        self.backoff.record(click, receipt)
                         child.update(status=receipt.status, text=receipt.text[:240])
                         if action.name in (TRANSFER, FISH, COLLECT, BUILD, EXTENDED) and isinstance(receipt.data, dict):
                             child["effect"] = receipt.data
+                        if (action.name == USE and isinstance(receipt.data, dict)
+                                and receipt.data.get("reason") == "block_interaction_timeout"):
+                            child["effect"] = {key: receipt.data[key] for key in (
+                                "reason", "attemptedBlock", "nextCheck", "next_safe_read") if key in receipt.data}
+                        if action.name == CRAFT and isinstance(receipt.data, dict):
+                            measured = receipt.data
+                            if (measured.get("kind") == "craft" and measured.get("recipeId") == action.args["recipeId"]
+                                    and measured.get("requested") == action.args["count"]):
+                                # The adapter already validated the native batch. Persist
+                                # partial effects too so the next ID cannot repeat them.
+                                child["effect"] = {k: measured[k] for k in (
+                                    "recipeId", "requested", "crafted", "carrying", "remaining",
+                                    "goalStatus", "reason", "tableCleanupUnconfirmed", "shortage", "nextCheck",
+                                    "next_safe_read", "attemptedBlock") if k in measured}
+                                if type(measured.get("crafted")) is int and measured["crafted"] > 0:
+                                    child["effect"]["effectsPossible"] = True
+                        if self.backoff.held(click) == "table":
+                            child["text"] = "同一处交互已连续超时两次，换站位也无效。先核对背包，改选其他任务或到另一处，不要反复重试。"
+                            if child.get("effect"):
+                                child["effect"]["nextCheck"] = child["text"]
                         if receipt.status != "completed" or not receipt.terminal:
                             remember_no_path(steps, action, receipt, child)
                             status = "unknown" if not receipt.terminal else "failed"
-                            reason = "step_not_verified"
+                            reason = ("no_material" if action.name == CRAFT and receipt.terminal
+                                      and receipt.status == "rejected"
+                                      and child.get("effect", {}).get("reason") == "no_material"
+                                      else "step_not_verified")
                             return
                         if action.name == CRAFT and (receipt.data or {}).get("goalStatus") != "complete":
                             child["status"] = "partial"
