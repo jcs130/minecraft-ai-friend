@@ -107,6 +107,8 @@ final class FoodCycle {
             snapshots.put(role.get().substring(ROLE.length()), Map.of(
                     "foodLevel", body.foodLevel(),
                     "packBread", nativeBody.get().pack().countMatching(i -> plain(i, Items.BREAD)),
+                    "packCarrots", nativeBody.get().pack().countMatching(i -> plain(i, Items.CARROT)),
+                    "packApples", nativeBody.get().pack().countMatching(i -> plain(i, Items.APPLE)),
                     "doing", nativeBody.get().doing().map(d -> d.what().toString()).orElse("")));
         }
         return snapshots;
@@ -146,6 +148,7 @@ final class FoodCycle {
         CompoundTag original = data.contains(JOURNAL) ? data.getCompound(JOURNAL) : null;
         var ledger = original == null ? new CompoundTag() : original.copy();
         for (var key : List.of("baked", "planted", "harvested", "composted", "fertilized",
+                "carrotsReplanted", "carrotsStored",
                 "lastTick", "lastRole", "lastJob")) {
             out.put(key, key.startsWith("last") && !key.equals("lastTick") ? ledger.getString(key) : ledger.getLong(key));
         }
@@ -156,6 +159,11 @@ final class FoodCycle {
         var stock = new FoodRules.Stock(inventory.count(Items.BREAD), inventory.count(Items.WHEAT),
                 inventory.count(Items.WHEAT_SEEDS), held(colony, level, at, Items.WHEAT), held(colony, level, at, Items.WHEAT_SEEDS));
         out.put("wheat", stock.wheat()); out.put("bread", stock.bread()); out.put("seeds", stock.seeds());
+        int carrots = inventory.count(Items.CARROT);
+        boolean localMenu = LocalProduce.defaultMenu(colony);
+        out.put("localMenu", localMenu);
+        out.put("carrots", carrots);
+        out.put("apples", inventory.count(Items.APPLE));
         out.put("wheatHeld", stock.wheatHeld()); out.put("seedsHeld", stock.seedsHeld());
         if (!execute) {
             int reserved = held(colony, level, at, Items.BREAD);
@@ -166,6 +174,8 @@ final class FoodCycle {
         var empty = new ArrayList<BlockPos>();
         var ripe = new ArrayList<BlockPos>();
         var growing = new ArrayList<BlockPos>();
+        var ripeCarrots = new ArrayList<BlockPos>();
+        int growingCarrots = 0;
         for (var dirt : hub.farmCells()) {
             if (ChunkPos.asLong(dirt) != chunk || !district.get().cells().contains(new SurfaceCell(dirt, Direction.UP))) continue;
             var soil = level.getBlockState(dirt);
@@ -176,9 +186,13 @@ final class FoodCycle {
             if (block.is(Blocks.WHEAT)) {
                 if (((CropBlock) Blocks.WHEAT).isMaxAge(block)) ripe.add(pos);
                 else growing.add(pos);
+            } else if (block.is(Blocks.CARROTS)) {
+                if (((CropBlock) Blocks.CARROTS).isMaxAge(block)) ripeCarrots.add(pos);
+                else growingCarrots++;
             }
         }
         out.put("empty", empty.size()); out.put("ripe", ripe.size()); out.put("growing", growing.size());
+        out.put("ripeCarrots", ripeCarrots.size()); out.put("growingCarrots", growingCarrots);
         var compost = bin.west();
         var composter = ChunkPos.asLong(compost) == chunk ? level.getBlockState(compost) : null;
         int compostLevel = composter != null && composter.is(Blocks.COMPOSTER)
@@ -197,10 +211,14 @@ final class FoodCycle {
         var previous = "baked".equals(ledger.getString("lastJob")) ? Job.BAKE : Job.WAIT;
         Job job = FoodRules.next(stock, hub.isMain(), !empty.isEmpty(), !ripe.isEmpty(),
                 !growing.isEmpty(), compostLevel, inventory.room(Items.WHEAT_SEEDS), previous);
+        job = FoodRules.withCarrots(job, localMenu && StoreRule.admits(inventory.rules, new ItemStack(Items.CARROT)),
+                !ripeCarrots.isEmpty(), carrots, inventory.room(Items.CARROT),
+                "carrotsReplanted".equals(ledger.getString("lastJob")));
         out.put("next", job.name().toLowerCase(Locale.ROOT));
         if (job == Job.WAIT || !execute) return state(out, job == Job.WAIT ? "waiting" : "ready");
 
         BlockPos target = null;
+        int carrotGain = 0;
         String key;
         if (job == Job.BAKE) {
             var input = CraftingInput.of(3, 1, List.of(new ItemStack(Items.WHEAT),
@@ -223,6 +241,17 @@ final class FoodCycle {
         } else if (job == Job.FERTILIZE) {
             target = growing.getFirst();
             key = "fertilized";
+        } else if (job == Job.CARROTS) {
+            target = ripeCarrots.getFirst();
+            int yield = 0;
+            for (var item : Block.getDrops(level.getBlockState(target), level, target, null)) {
+                if (!plain(item, Items.CARROT) || item.getCount() > 5) return state(out, "nonstandard_harvest");
+                yield += item.getCount();
+            }
+            carrotGain = FoodRules.carrotSurplus(yield);
+            if (carrotGain < 1) return state(out, "nonstandard_harvest");
+            if (!inventory.add(Items.CARROT, carrotGain)) return state(out, "storage_full");
+            key = "carrotsReplanted";
         } else {
             target = ripe.getFirst();
             var drops = Block.getDrops(level.getBlockState(target), level, target, null);
@@ -241,14 +270,15 @@ final class FoodCycle {
             key = "harvested";
         }
 
-        var wheat = Blocks.WHEAT.defaultBlockState();
-        if (target != null && !SettlementProtection.mayWriteResidentBlock(level, target, wheat)) {
+        var crop = (CropBlock) (job == Job.CARROTS ? Blocks.CARROTS : Blocks.WHEAT);
+        var replanted = crop.defaultBlockState();
+        if (target != null && !SettlementProtection.mayWriteResidentBlock(level, target, replanted)) {
             return state(out, "crop_protected");
         }
         if (!inventory.unchanged()) return state(out, "store_changed");
         BlockState before = target == null ? null : level.getBlockState(target);
         if (job == Job.PLANT && !before.is(Blocks.AIR)
-                || job == Job.HARVEST && (!before.is(Blocks.WHEAT) || !((CropBlock) Blocks.WHEAT).isMaxAge(before))) {
+                || (job == Job.HARVEST || job == Job.CARROTS) && (!before.is(crop) || !crop.isMaxAge(before))) {
             return state(out, "field_changed");
         }
         try {
@@ -269,13 +299,14 @@ final class FoodCycle {
                     level.setBlock(compost, composter, Block.UPDATE_CLIENTS);
                     return state(out, "fertilizer_refused");
                 }
-            } else if (target != null && (!level.setBlock(target, wheat, Block.UPDATE_CLIENTS)
-                    || !level.getBlockState(target).equals(wheat))) return state(out, "field_changed");
+            } else if (target != null && (!level.setBlock(target, replanted, Block.UPDATE_CLIENTS)
+                    || !level.getBlockState(target).equals(replanted))) return state(out, "field_changed");
             if (level.getBlockEntity(bin) != blockEntity || !inventory.unchanged()) {
                 throw new IllegalStateException("store changed during farm action");
             }
             inventory.apply();
             ledger.putLong(key, ledger.getLong(key) + 1);
+            if (carrotGain > 0) ledger.putLong("carrotsStored", ledger.getLong("carrotsStored") + carrotGain);
             ledger.putString("lastJob", key);
             ledger.putString("lastRole", role);
             ledger.putLong("lastTick", tick);
@@ -284,7 +315,7 @@ final class FoodCycle {
         } catch (RuntimeException error) {
             if (original == null) data.remove(JOURNAL);
             else data.put(JOURNAL, original);
-            if (target != null && level.getBlockState(target).is(Blocks.WHEAT)) level.setBlock(target, before, Block.UPDATE_CLIENTS);
+            if (target != null && level.getBlockState(target).is(crop)) level.setBlock(target, before, Block.UPDATE_CLIENTS);
             if ((job == Job.COMPOST || job == Job.FERTILIZE) && level.getBlockState(compost).is(Blocks.COMPOSTER)) {
                 level.setBlock(compost, composter, Block.UPDATE_CLIENTS);
             }
@@ -292,9 +323,9 @@ final class FoodCycle {
             throw error;
         }
         InventoryFeedback.store(level, at);
-        LogUtils.getLogger().info("QD_FOLKWAYS_FOOD hub={} farmer={} job={} count={} wheat={} seeds={} bread={}",
+        LogUtils.getLogger().info("QD_FOLKWAYS_FOOD hub={} farmer={} job={} count={} wheat={} seeds={} bread={} carrots={} carrotGain={}",
                 hub.id(), role, key, ledger.getLong(key), inventory.count(Items.WHEAT),
-                inventory.count(Items.WHEAT_SEEDS), inventory.count(Items.BREAD));
+                inventory.count(Items.WHEAT_SEEDS), inventory.count(Items.BREAD), inventory.count(Items.CARROT), carrotGain);
         return state(out, key);
     }
 

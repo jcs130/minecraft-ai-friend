@@ -215,6 +215,8 @@ public final class Settlement {
     private static final FoodCycle food = new FoodCycle();
     private static final boolean SMALL_MEALS = Boolean.parseBoolean(
             System.getProperty("qiandeng.folkways.meals", "true"));
+    private static final boolean FRESH_FOOD = Boolean.parseBoolean(
+            System.getProperty("qiandeng.folkways.fresh", "true"));
     private static final Map<String, Map<String, Object>> mealPlans = new LinkedHashMap<>();
 
     public Settlement() {
@@ -244,7 +246,8 @@ public final class Settlement {
     private int foodReport(CommandSourceStack source, Boolean enabled) {
         if (enabled != null) food.setEnabled(enabled);
         var report = Map.of("world", WORLD.location().toString(), "enabled", food.enabled(),
-                "smallMeals", food.enabled() && SMALL_MEALS, "lastMealPlan", Map.copyOf(mealPlans),
+                "smallMeals", food.enabled() && SMALL_MEALS, "freshFood", freshFood(),
+                "lastMealPlan", Map.copyOf(mealPlans),
                 "hubs", inspectFood(source.getServer(), false));
         source.sendSuccess(() -> Component.literal("QD_FOLKWAYS_FOOD " + new Gson().toJson(report)), false);
         return 1;
@@ -268,6 +271,8 @@ public final class Settlement {
         String hub = colony.kept(INSTALL).getString("hub");
         return verifiedHubs(level.getServer()).get(hub) == colony ? hub : null;
     }
+
+    static boolean freshFood() { return food.enabled() && SMALL_MEALS && FRESH_FOOD; }
 
     public static boolean mealResident(ServerLevel level, Colony colony, String hub, ResidentEntity body) {
         return SettlementProtection.ownsBody(level, body) && body.getTags().contains(HUB_TAG + hub)

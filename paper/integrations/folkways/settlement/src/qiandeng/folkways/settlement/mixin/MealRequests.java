@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.UUID;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -24,6 +26,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import qiandeng.folkways.settlement.FoodRules;
+import qiandeng.folkways.settlement.LocalProduce;
 import qiandeng.folkways.settlement.Settlement;
 
 @Mixin(targets = "io.github.izakyl.folkways.vanilla.person.living.LivingPresence", remap = false)
@@ -33,6 +36,16 @@ abstract class MealRequests {
     @Shadow private static UUID idOf(UUID resident, ItemSpec spec) { throw new AssertionError(); }
     @Shadow private int nourishing(List<SlotSnapshot> pack, ItemSpec spec, LivingEntity entity) {
         throw new AssertionError();
+    }
+
+    // This call site follows FoodSafety.usable and Hunger.canEatMeal, immediately before
+    // the whitelist test. Keep all vanilla and Folkways eligibility checks in place.
+    @Inject(method = "wouldEat(Ljava/util/UUID;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/food/FoodProperties;)Z",
+            at = @At(value = "INVOKE", target = "Lio/github/izakyl/folkways/vanilla/person/living/FoodSafety;matches(Lio/github/izakyl/folkways/core/front/api/Settings;Lnet/minecraft/world/item/ItemStack;)Z"),
+            cancellable = true)
+    private void qiandeng$localFood(UUID recipient, ItemStack stack, FoodProperties food,
+            CallbackInfoReturnable<Boolean> callback) {
+        if (LocalProduce.accepts(colony, recipient, stack)) callback.setReturnValue(true);
     }
 
     @Inject(method = "goals", at = @At("RETURN"), cancellable = true)
@@ -68,15 +81,16 @@ abstract class MealRequests {
             boolean observed = resident != null && resident.state() == InventorySnapshot.State.OBSERVED;
             boolean pending = live.contains(order.spec().id());
             if (pending) existing++;
-            int packed = observed && !pending ? nourishing(resident.pack(), order.goods().spec(), body) : -1;
             var goods = order.goods();
+            var choices = observed && !pending ? LocalProduce.choices(colony, goods.spec()) : goods.spec();
+            int packed = observed && !pending ? nourishing(resident.pack(), choices, body) : -1;
             largest = Math.max(largest, goods.count());
             switch (FoodRules.meal(observed, pending, goods.count(), body.foodLevel(), packed)) {
                 case ORIGINAL -> unchanged.add(goal);
                 case DEFER -> deferred++;
                 case SINGLE -> {
-                    // Keep the exact worker constraints, location, food filters, original ID and callback.
-                    var meal = new Delivery(order.spec(), new Need(goods.spec(), 1L, goods.carried()),
+                    // Keep the exact worker constraints, location, original ID and callback.
+                    var meal = new Delivery(order.spec(), new Need(choices, 1L, goods.carried()),
                             order.arrived(), order.source(), order.destination());
                     singles.put(FoodRules.mealOrder(body.foodLevel(), i, goals.size(), now), Grown.of(meal));
                 }

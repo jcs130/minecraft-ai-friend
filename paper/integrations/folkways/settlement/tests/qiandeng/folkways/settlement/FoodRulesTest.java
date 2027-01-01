@@ -47,6 +47,24 @@ public final class FoodRulesTest {
         check(Arrays.stream(roster).distinct().count() == 6, "no fixed first resident");
         check(mealOrder(0, 0, 6, 101) < mealOrder(5, 1, 6, 101), "hungrier before turn");
 
+        check(withCarrots(Job.WAIT, false, true, 24, 40, false) == Job.WAIT, "fresh extension disabled");
+        check(withCarrots(Job.COMPOST, true, false, 24, 40, false) == Job.COMPOST, "immature crop");
+        check(withCarrots(Job.WAIT, true, true, 24, 40, false) == Job.CARROTS, "harvest ripe carrots");
+        check(withCarrots(Job.BAKE, true, true, 24, 40, true) == Job.BAKE, "preserve bread production");
+        check(withCarrots(Job.WAIT, true, true, 61, 40, false) == Job.WAIT, "cap crop inventory");
+        check(withCarrots(Job.WAIT, true, true, 24, 3, false) == Job.WAIT, "full storage refuses");
+        check(withCarrots(Job.WAIT, true, true, 60, 4, false) == Job.CARROTS, "exact room sufficient");
+        for (int drops : new int[]{-1, 0, 1, 6, Integer.MAX_VALUE}) {
+            check(carrotSurplus(drops) == -1, "reject empty or nonstandard harvest");
+        }
+        int raw = 0, stored = 0, replanted = 0;
+        for (int drops : new int[]{2, 3, 4, 5}) {
+            raw += drops;
+            stored += carrotSurplus(drops);
+            replanted++;
+            check(raw == stored + replanted, "replant from actual yield, no extra carrots");
+        }
+
         var city = new Stock(0, 74, 163, 0, 0);
         var village = new Stock(0, 20, 56, 0, 0);
         check(next(city, true, true, false, false, 2, 100, Job.WAIT) == Job.BAKE, "city makes food first");

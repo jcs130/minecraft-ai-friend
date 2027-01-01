@@ -22,7 +22,17 @@ public final class FoodRules {
         return ((long) Float.floatToIntBits(fullness) << 32) | Math.floorMod(slot - tick / PERIOD, size);
     }
 
-    enum Job { BAKE, PLANT, HARVEST, COMPOST, FERTILIZE, WAIT }
+    enum Job { BAKE, PLANT, HARVEST, COMPOST, FERTILIZE, CARROTS, WAIT }
+
+    static Job withCarrots(Job planned, boolean enabled, boolean ripe, int stored, int space, boolean lastCarrots) {
+        // An unenchanted vanilla crop drops at most five; one goes back into the same cell.
+        if (!enabled || !ripe || stored < 0 || stored > 60 || space < 4) return planned;
+        return lastCarrots && planned != Job.WAIT ? planned : Job.CARROTS;
+    }
+
+    static int carrotSurplus(int drops) {
+        return drops >= 2 && drops <= 5 ? drops - 1 : -1;
+    }
     record Stock(int bread, int wheat, int seeds, int wheatHeld, int seedsHeld) {
         int spareSeeds() { return (int) Math.max(0L, (long) seeds - MIN_SEEDS - seedsHeld); }
         int reserve(boolean main) { return main ? 12 : 6; }
