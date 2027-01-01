@@ -64,7 +64,7 @@ final class CompanionRespawn implements AutoCloseable {
                 held.put(maid.getUUID(),new Held(world,x,z,world.addPluginChunkTicket(x,z,plugin),System.currentTimeMillis()+12000));
             }catch(RuntimeException unavailable){warn(unavailable);}
             Player partner=Bukkit.getPlayer(maid.getOwnerUUID());
-            if(partner!=null)partner.sendMessage("§e[伙伴重生] "+maid.getName().getString()+" 倒下了，5秒后在你附近安全重生，装备保留；无需墓碑、遗物或魂符。");
+            if(partner!=null)partner.sendMessage("§e[伙伴重生] "+maid.getName().getString()+" 倒下了，5秒后开始寻找安全落点，装备保留。");
             plugin.getLogger().info("Companion respawn waiting: maid="+maid.getUUID()+" owner="+maid.getOwnerUUID()+" event="+data.getCompound(TAG).getString("eventId"));
         }
     }
@@ -80,7 +80,7 @@ final class CompanionRespawn implements AutoCloseable {
             recovery.addProperty("eventId",phase.getString("eventId"));
             recovery.addProperty("readyAt",java.time.Instant.ofEpochMilli(phase.getLong("readyAt")).toString());
             context.addProperty("nextStep",plugin.explicitUnifiedBody(maid.getUUID())
-                ?"托管伙伴会尝试在绑定玩家附近、或玩家离线时在原位置附近的安全地面重生。找不到安全地面时保留原身份、装备及重生记录。"
+                ?"托管伙伴会尝试在绑定玩家附近重生。玩家离线或旁观时，在伙伴原位置附近寻找安全地面。无安全落点时保留原身份、装备和重生记录。"
                 :"伙伴倒下后会在绑定玩家附近安全重生，保留原身份和装备。玩家离线或落点不安全时会等待。");
         }
         context.add("respawn",recovery);
@@ -95,12 +95,15 @@ final class CompanionRespawn implements AutoCloseable {
             if(System.currentTimeMillis()<phase.getLong("readyAt"))continue;
             UUID owner=maid.getOwnerUUID();
             Player partner=Bukkit.getPlayer(owner);
-            if(partner!=null&&(!partner.isOnline()||partner.isDead()||partner.getGameMode()==org.bukkit.GameMode.SPECTATOR))continue;
-            if(partner==null&&!plugin.explicitUnifiedBody(maid.getUUID()))continue;
+            boolean online=partner!=null&&partner.isOnline();
+            boolean dead=online&&partner.isDead();
+            var route=CompanionRespawnRoute.select(plugin.explicitUnifiedBody(maid.getUUID()),partner!=null,
+                    online,dead,online&&!dead&&partner.getGameMode()==org.bukkit.GameMode.SPECTATOR);
+            if(route==CompanionRespawnRoute.WAIT)continue;
             try{
-                // An explicitly hosted companion can belong to a service account
-                // that never spawns as a player. Recover on nearby loaded ground.
-                var landing=partner!=null?travel.recallLanding(partner):nearbyLoadedLanding(maid.getBukkitEntity().getLocation());
+                // Never use a spectator camera as a destination or grant a new recall permission.
+                var landing=route==CompanionRespawnRoute.OWNER?travel.recallLanding(partner)
+                        :nearbyLoadedLanding(maid.getBukkitEntity().getLocation());
                 if(landing==null||!travel.transfer(maid,landing))continue;
                 EntityMaid arrived=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(maid.getUUID()));
                 if(arrived==null||!owner.equals(arrived.getOwnerUUID()))continue;
@@ -108,7 +111,8 @@ final class CompanionRespawn implements AutoCloseable {
                 arrived.setInvulnerable(phase.getBoolean("invulnerable"));arrived.setNoAi(phase.getBoolean("noAI"));
                 arrived.getPersistentData().remove(TAG);plugin.rememberResidenceDeparture(arrived);
                 Held ticket=held.remove(arrived.getUUID());if(ticket!=null)ticket.release(plugin);
-                if(partner!=null)partner.sendMessage("§a[伙伴重生] "+arrived.getName().getString()+" 已回到你身边，原身份和装备保持，可以继续冒险。");
+                if(partner!=null)partner.sendMessage("§a[伙伴重生] "+arrived.getName().getString()+
+                        (route==CompanionRespawnRoute.LOCAL?" 已在原位置附近安全重生，装备保留。":" 已回到你身边，原身份和装备保持，可以继续冒险。"));
                 plugin.getLogger().info("Companion respawn completed: maid="+arrived.getUUID()+" owner="+owner+" event="+phase.getString("eventId"));
             }catch(local.tlmcompat.core.CompatibilityException noLanding){/* Retain this original body and retry when the partner has a safe landing. */}
             catch(RuntimeException unavailable){warn(unavailable);}
