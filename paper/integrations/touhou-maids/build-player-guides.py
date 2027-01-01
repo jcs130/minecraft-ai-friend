@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 MAID_CLASSES = (
-    "CompanionRespawn", "GuideCompanions", "HybridMaidPlugin", "MaidBodyControl",
+    "CompanionRespawn", "CompanionRespawnRoute", "GuideCompanions", "HybridMaidPlugin", "MaidBodyControl",
     "NativeMaidBodyPort", "NativeMaidKit", "NativeMaidNearbyChat", "NativeMaidSpeech", "NativeMaidVoices",
 )
 MAID_BASELINE = "c5665cf43af340a2533995486a28c30008afa8e09a3a2f881771bb196183bf3d"
