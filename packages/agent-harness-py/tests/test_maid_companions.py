@@ -662,3 +662,95 @@ def test_missing_tracking_fact_does_not_upgrade_previous_contract(loop):
     snap.raw["socialNavigationTargetUuid"] = ""
     assert navigation.choose("follow", ALICE, snap)
     assert "trackCharacter" not in navigation.next_step(snap).args
+
+
+def guide_follow(distance, *, generation="a", stamp=None, tick=0):
+    here = compass(player(x=distance))
+    if stamp is None:
+        stamp = (utcnow() - timedelta(seconds=3) + timedelta(milliseconds=tick * 100)).isoformat()
+    here.raw.update(socialNavigationTargetUuid="", ownerId=ALICE, maidId=BOB,
+                    generationSha256=generation, sampledAt=stamp,
+                    follow={"active": True, "temporaryWait": False},
+                    guideCompanion={"ownerId": ALICE, "maidId": BOB, "ready": True, "following": True,
+                                    "source": "native_player_guide"})
+    return here
+
+
+def test_verified_native_leader_follow_closes_without_a_competing_walk(loop):
+    tracking, now = loop
+    start = guide_follow(14)
+    assert tracking.choose("follow", ALICE, start)
+    for tick, gap in ((0,14), (2,11), (4,8), (6,5), (8,2)):
+        now[0] = tick
+        assert tracking.next_step(guide_follow(gap, tick=tick), can_teleport=True) is None
+    assert tracking.status == "alongside" and tracking.attempts == 0
+    assert not tracking.remote_sent and tracking.last_goal is None
+
+
+def test_native_follow_stall_needs_new_sample_and_returns_to_checked_walk(loop):
+    tracking, now = loop
+    start = guide_follow(11)
+    assert tracking.choose("follow", ALICE, start)
+    assert tracking.next_step(start) is None
+    now[0] = 4
+    assert tracking.next_step(start) is None
+    fresh = guide_follow(11.5, tick=4)
+    move = tracking.next_step(fresh, can_teleport=True)
+    assert move.tool == "body:move" and move.args["x"] == 11.5 and move.args["targetUuid"] == ALICE
+
+
+def test_expired_native_sample_does_not_gain_time_from_inventory_read(loop):
+    tracking, now = loop
+    fresh = guide_follow(16)
+    assert tracking.choose("follow", ALICE, fresh)
+    assert tracking.next_step(fresh) is None
+    now[0] = 5
+    for stamp in ("invalid", 123, utcnow().replace(tzinfo=None).isoformat(),
+                  (utcnow() - timedelta(seconds=15)).isoformat()):
+        assert tracking.next_step(guide_follow(16, stamp=stamp)) is None
+    assert tracking.next_step(guide_follow(16, tick=5)).tool == "body:move"
+
+
+def test_native_follow_does_not_reuse_observations_after_switch_or_stop(loop):
+    tracking, now = loop
+    first = guide_follow(16)
+    assert tracking.choose("follow", ALICE, first)
+    assert tracking.next_step(first) is None
+    now[0] = 5
+    assert tracking.next_step(guide_follow(16, generation="b")) is None
+    assert tracking.choose("stop", None, None)
+    now[0] = 10
+    second = guide_follow(16, generation="b")
+    assert tracking.choose("follow", ALICE, second)
+    assert tracking.next_step(second) is None
+    assert tracking.choose("approach", ALICE, second)
+    assert tracking.next_step(second).tool == "body:move"
+
+
+def test_bounded_delegate_wait_does_not_follow_a_runner_forever(loop):
+    tracking, now = loop
+    assert tracking.choose("follow", ALICE, guide_follow(10))
+    for tick in (0,3,6):
+        now[0] = tick
+        assert tracking.next_step(guide_follow(10+tick, tick=tick)) is None
+    now[0] = 9
+    move = tracking.next_step(guide_follow(19, tick=9))
+    assert move.tool == "body:move" and move.args["x"] == 19
+
+
+@pytest.mark.parametrize("kind", ["no_guard","foreign","not_following","far","explicit","cross_world"])
+def test_yield_only_to_proven_local_native_follow(loop, kind):
+    tracking, _ = loop
+    snap = guide_follow(14 if kind != "far" else 40)
+    if kind == "no_guard":
+        snap.raw.pop("guideCompanion")
+    if kind == "foreign":
+        snap.raw["guideCompanion"]["ownerId"] = BOB
+    if kind == "not_following":
+        snap.raw["follow"]["active"] = False
+    if kind == "cross_world":
+        snap.raw["characterDirectory"][0]["dimension"] = NETHER
+    direct = kind == "explicit"
+    assert tracking.choose("follow", ALICE, snap, travel="teleport" if direct else "auto")
+    expected = "body:native:rendezvous" if direct or kind == "cross_world" else "body:move"
+    assert tracking.next_step(snap, can_teleport=True).tool == expected
