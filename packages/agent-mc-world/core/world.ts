@@ -101,6 +101,7 @@ import type {
 } from './support/host-contract.ts';
 import { readHeldMap } from './map-inspect.ts';
 import type { MobDeathReceipt } from '../src/contracts/mob-death.ts';
+import { damageIds, type DamagePacket } from './damage-attribution.ts';
 import { selfDamageText, takeSelfDamage } from './damage-source.ts';
 import { readMapDat } from './level-dat.ts';
 import { Vec3 } from 'vec3';
@@ -4478,7 +4479,7 @@ export class MinecraftWorld implements World {
       antiLava: () => this.resolveReflexPolicy('antiLava', this.cfg.reflex.antiLava),
       currentTask: () => this.executor?.currentTask ?? null,
       taskHurt: (id, name) => this.executor?.onCombatHurt(id, name) ?? false,
-      combatHurt: (id, name, projectile) => this.combat?.onHurtBy(id, name, projectile) ?? false,
+      combatHurt: (id, name, projectile, sourceType) => this.combat?.onHurtBy(id, name, projectile, sourceType) ?? false,
       diag: this.diag,
     });
 
@@ -15477,12 +15478,11 @@ export class MinecraftWorld implements World {
       };
     };
     let nativeOwnDamage: { targetId: number } | null = null;
-    const onNativeDamage = (packet: { entityId?: number; sourceCauseId?: number; sourceDirectId?: number }): void => {
+    const onNativeDamage = (packet: DamagePacket): void => {
       const ownId = bot.entity?.id;
       const targetId = packet.entityId;
+      const { causeId, directId } = damageIds(packet);
       if (typeof targetId === 'number') {
-        const causeId = typeof packet.sourceCauseId === 'number' && packet.sourceCauseId > 0 ? packet.sourceCauseId - 1 : null;
-        const directId = typeof packet.sourceDirectId === 'number' && packet.sourceDirectId > 0 ? packet.sourceDirectId - 1 : null;
         const victim = bot.entities[targetId];
         if (!victim || victim.isValid === false) {
           recentEntityDamage.delete(targetId);
@@ -15492,12 +15492,11 @@ export class MinecraftWorld implements World {
         }
       }
       if (this.rangedBot !== bot || typeof ownId !== 'number' || typeof targetId !== 'number'
-        || packet.sourceCauseId !== ownId + 1 || typeof packet.sourceDirectId !== 'number') return;
+        || causeId !== ownId || directId === null) return;
       const current = { targetId };
       nativeOwnDamage = current;
       queueMicrotask(() => { if (nativeOwnDamage === current) nativeOwnDamage = null; });
       const taskOwns = this.executor?.claimsCombat(targetId) ?? false;
-      const directId = packet.sourceDirectId - 1;
       if (directId === ownId) {
         if (taskOwns) this.executor?.noteCombatTargetHurt(targetId);
       } else if (Number.isSafeInteger(directId) && directId >= 0) {

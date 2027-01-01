@@ -102,17 +102,21 @@ describe('271 fix 1: zero-dimension entity safety & unknown provoked ranged comb
       log: { debug() {}, info() {}, warn() {}, error() {} },
     });
     try {
-      expect(session.onHurtBy(unknownArcher.id, '伤害来源', true)).toBe(true);
+      expect(session.onHurtBy(unknownArcher.id, 'unknown', true, 'minecraft:arrow')).toBe(true);
+      expect(emitted.join(' ')).toContain('中箭了，没看清射手');
+      expect(emitted.join(' ')).not.toMatch(/伤害来源|unknown|盔甲架|骷髅/);
       expect(session.fighting).toBe(true);
       const scanned = (session as any).scan(bot, tuning);
       expect(scanned.some((f: { id: number; visible: boolean }) => f.id === unknownArcher.id && f.visible)).toBe(true);
+      Object.assign(bot.entities, { [unknownArcher.id]: { ...unknownArcher, name:'cow', type:'animal' } });
+      expect((session as any).scan(bot, tuning).some((f: { id: number }) => f.id === unknownArcher.id)).toBe(false);
     } finally {
       session.stop();
     }
   });
 });
 
-describe('271 fix 2: viewer streams verified active unknown aggressors while suppressing ghost shells', () => {
+describe('271 fix 2: viewer separates verified impacts from unspawned shells', () => {
   let assetsDir: string;
   const version = '1.21.1';
 
@@ -153,7 +157,7 @@ describe('271 fix 2: viewer streams verified active unknown aggressors while sup
     if (assetsDir) await rm(assetsDir, { recursive: true, force: true });
   });
 
-  it('viewerEntity keeps ghost shells unknown but renders verified native aggressors as armor_stand fallback', () => {
+  it('viewerEntity never invents a body for an unidentified attacker, and preserves a real armor stand', () => {
     const { bot } = viewerBot(version);
     const bare = {
       id: 72142850, position: new Vec3(3, 64, 0), velocity: new Vec3(0, 0, 0),
@@ -165,15 +169,16 @@ describe('271 fix 2: viewer streams verified active unknown aggressors while sup
     noteNativeAggressor(bot, bare);
     expect(isNativeAggressor(bot, bare)).toBe(true);
     const rendered = viewerEntity(bot as any, bare as any);
-    expect(rendered.name).toBe('armor_stand');
-    expect(rendered.username).toBe('未知攻击者');
+    expect(rendered.name).toBe('unknown');
+    expect(rendered.username).toBeUndefined();
+    expect(viewerEntity(bot as any, { ...bare, name: 'armor_stand' } as any).name).toBe('armor_stand');
     expect(rendered.metadata).toBeUndefined();
     expect(rendered.height).toBeGreaterThan(0);
     // Must never mutate the live mineflayer entity object.
     expect((bare as any).name).toBeUndefined();
   });
 
-  it('streams verified damage_event unknown aggressor to viewer socket while dropping random unknown ghost', async () => {
+  it('shows one transient impact, never streams a placeholder, then streams the real spawn', async () => {
     const { bot, protocol } = viewerBot(version);
     const ghost = { id: 8801, position: new Vec3(4, 64, 0), velocity: new Vec3(0, 0, 0), width: 0, height: 0, isValid: true };
     const attacker = { id: 8802, position: new Vec3(5, 64, 0), velocity: new Vec3(0, 0, 0), width: 0, height: 0, isValid: true };
@@ -187,12 +192,14 @@ describe('271 fix 2: viewer streams verified active unknown aggressors while sup
     });
     const socket = io(viewer.url, { autoConnect: false, reconnection: false, transports: ['websocket'] });
     const received = new Map<number, Record<string, unknown>>();
+    const alerts: string[] = [];
+    socket.on('gameMessage', (row) => { if (row.kind === 'actionbar') alerts.push(row.text); });
     socket.on('entity', (row: Record<string, unknown>) => {
       if (typeof row.id === 'number' && !row.delete) received.set(row.id, row);
     });
     try {
       socket.connect();
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await expect.poll(() => protocol.listenerCount('damage_event')).toBeGreaterThan(0);
       // Neither unspawned ghost nor non-aggressor shell should be streamed before damage_event.
       expect(received.has(8801)).toBe(false);
       expect(received.has(8802)).toBe(false);
@@ -204,9 +211,17 @@ describe('271 fix 2: viewer streams verified active unknown aggressors while sup
         sourceCauseId: 8802 + 1,
         sourceDirectId: 0,
       });
-      await expect.poll(() => received.has(8802), { timeout: 3000 }).toBe(true);
-      expect(received.get(8802)?.name).toBe('armor_stand');
-      expect(received.get(8802)?.username).toBe('未知攻击者');
+      await expect.poll(() => alerts).toEqual(['受到攻击，没看清对方']);
+      protocol.emit('damage_event', { entityId: bot.entity.id, sourceCauseId: 8803 });
+      bot.emit('entityUpdate', attacker);
+      bot.emit('actionBar', '任务提示');
+      await expect.poll(() => alerts.at(-1)).toBe('任务提示');
+      expect(alerts.length).toBe(2);
+      expect(received.has(8802)).toBe(false);
+      Object.assign(attacker, {name:'skeleton', type:'hostile', width:0.6, height:1.99});
+      bot.emit('entitySpawn', attacker);
+      await expect.poll(() => received.get(8802)?.name, {timeout:3000}).toBe('skeleton');
+      expect(received.get(8802)?.username).toBeUndefined();
       expect(received.has(8801)).toBe(false);
     } finally {
       socket.disconnect();

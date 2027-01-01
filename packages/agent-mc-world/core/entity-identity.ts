@@ -63,7 +63,7 @@ export function entityDisplayLabel(name: string, customName?: string | null, ide
 }
 
 /** Callers must suppress metadata for nearby, non-visible observations. */
-export function observedEntityLabel(bot: object, entity: IdentityEntity, includeCustomName = true): string {
+export function observedEntityLabel(bot: object, entity: IdentityEntity, includeCustomName = true, species = entity.name): string {
   if (entity.type === 'player' || entity.name === 'player') {
     if (displayOnlyPlayerProfile(entity.username ?? '', entity.uuid)) {
       const identity = observedEntityIdentity(bot, entity);
@@ -71,7 +71,7 @@ export function observedEntityLabel(bot: object, entity: IdentityEntity, include
     }
     return entity.username ?? '玩家';
   }
-  return entityDisplayLabel(entity.name ?? 'unknown',includeCustomName ? entityCustomName(bot,entity) : null,
+  return entityDisplayLabel(species ?? 'unknown',includeCustomName ? entityCustomName(bot,entity) : null,
     observedEntityIdentity(bot, entity));
 }
 

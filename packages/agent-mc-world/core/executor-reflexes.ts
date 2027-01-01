@@ -10,6 +10,8 @@ import { progressingSwim } from './swim-route.ts';
 import { ascentShoulderOffset, findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
 import { breathingReadout } from './breathing.ts';
 import { headWaterObservation } from './water-observation.ts';
+import { unresolvedImpact } from './damage-attribution.ts';
+import { nativeEntityTrace } from './entity-native-state.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import { Vec3 } from 'vec3';
 import { eyeObstruction } from './eye-obstruction.ts';
@@ -86,7 +88,7 @@ export interface ReflexOptions {
    * 反应冷却);false = 会话进不了场(关着/冷却/环境自保),退回反射的降级行为。
    */
   taskHurt?: (attackerId: number, name: string) => boolean;
-  combatHurt?: (attackerId: number, name: string, projectile?: boolean) => boolean;
+  combatHurt?: (attackerId: number, name: string, projectile?: boolean, sourceType?: string | null) => boolean;
   /** World 日志;不给就不记 */
   diag?: MinecraftLog;
 }
@@ -1956,6 +1958,7 @@ export class Reflexes {
       return;
     }
     const attacker = actor.entity;
+    const impact = actor.name === 'unknown' ? unresolvedImpact(evidence.sourceType, evidence.projectile) : null;
     const attackerRecord = attacker as (typeof attacker & {
       entityType?: unknown; kind?: unknown; width?: unknown; height?: unknown; metadata?: unknown;
     }) | undefined;
@@ -1965,6 +1968,8 @@ export class Reflexes {
         causeId: evidence.causeId, directId: evidence.directId, projectile: evidence.projectile,
         loaded: !!attacker?.isValid, attacker: actor.name, health: bot.health,
         ...(!attacker?.name || attacker.name === 'unknown' ? {
+          identity: impact ? 'unresolved' : 'registry',
+          impact, nativeTrace: nativeEntityTrace(bot, actor.id),
           entityName: attacker?.name ?? null,
           entityType: attacker?.type ?? null,
           entityProtocolType: attackerRecord?.entityType ?? null,
@@ -1979,13 +1984,13 @@ export class Reflexes {
     if (onHurtMode === 'ignore') return;
     if (onHurtMode === 'report') {
       this.opts.report({ kind: 'reflex', hurt: true,
-        text: `[反射] 被 ${zhEntity(actor.name)} 打到(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)})，当前受击策略为只报不接管。` });
+        text: `[反射] ${impact ?? `被 ${zhEntity(actor.name)} 打到`}(生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)})，当前受击策略为只报不接管。` });
       return;
     }
     const retaliate = onHurtMode === 'fight'
       ? !inPlayerRound(bot, attacker)
       : onHurtMode === 'flee' ? false : this.opts.fightBack() && !inPlayerRound(bot, attacker);
-    if ((retaliate || onHurtMode === 'flee') && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile)) return;
+    if ((retaliate || onHurtMode === 'flee') && this.opts.combatHurt?.(actor.id, actor.name, evidence.projectile, evidence.sourceType)) return;
     const contact = retaliate ? deferredPlayerContact(bot, attacker ?? undefined, evidence.projectile, fleeFloor) : null;
     if (contact) {
       this.opts.report({ kind: 'reflex', hurt: true, text: `[反射] ${contact.text}` });

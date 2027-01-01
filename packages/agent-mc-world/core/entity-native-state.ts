@@ -2,16 +2,62 @@ import type { Bot } from 'mineflayer';
 import { onConnectionEnd } from './connection-end.ts';
 type Entry={key:number;type:unknown;value:unknown;at:number;sequence:number};
 type RecordState={id:number;uuid:string|null;spawn:unknown;metadata:Map<number,Entry>;updates:Array<unknown>;attributes:Map<string|number,unknown>;statuses:Array<{at:number;sequence:number;status:number}>;passengers:number[]|null;truncatedUpdates:number};
-const states=new WeakMap<Bot,{records:Map<number,RecordState>;sequence:number;closed:boolean;dispose():void}>();
+type Removal = { at: number; sequence: number; hadSpawn: boolean };
+const states=new WeakMap<Bot,{records:Map<number,RecordState>;removals:Map<number,Removal>;sequence:number;closed:boolean;dispose():void}>();
+
+/** Never infer a species from a weapon, nickname, metadata layout or proximity. */
+export function entitySpecies(bot: Bot, entity?: Bot['entity']): string | null {
+  if (!entity) return null;
+  const raw = entity.name;
+  if (typeof raw === 'string' && raw && raw !== 'unknown' && raw !== 'minecraft:unknown') return raw.startsWith('minecraft:') ? raw.slice(10) : raw;
+  if (entity.type === 'player') return 'player';
+  if (entity.isValid === false || bot.entities?.[entity.id] !== entity) return null;
+  const typeId = entity.entityType;
+  const resolved = typeof typeId === 'number' && Number.isSafeInteger(typeId) && typeId >= 0
+    ? bot.registry?.entities?.[typeId]?.name : null;
+  return resolved && resolved !== 'unknown' ? resolved : nativeSpawnSpecies(bot, entity);
+}
+
+/** Numeric entity IDs are reusable. Only accept a current same-UUID spawn. */
+export function nativeSpawnSpecies(bot: Bot, entity: Bot['entity']): string | null {
+ const state=states.get(bot);
+ if(!state || state.closed || !entity.uuid || bot.entities?.[entity.id]!==entity || entity.isValid===false)return null;
+ const record=state.records.get(entity.id);
+ if(!record || record.uuid!==entity.uuid)return null;
+ const spawn=record.spawn as {type:string|null}|null;
+ return spawn?.type && spawn.type!=='unknown' ? spawn.type : null;
+}
+
+/** Bounded ordering evidence for partial entities, without retaining or logging raw packets. */
+export function nativeEntityTrace(bot: Bot, id: number) {
+ const state=states.get(bot);
+ if(!state || state.closed)return null;
+ const record=state.records.get(id);
+ const spawn=record?.spawn as {sequence:number;typeId:number}|null;
+ const removal=state.removals.get(id);
+ const updates=record?.updates as Array<{sequence:number}>|undefined;
+ return {spawnSeq:spawn?.sequence??null,spawnTypeId:spawn?.typeId??null,
+   firstRetainedMetaSeq:updates?.[0]?.sequence??null,lastMetaSeq:updates?.at(-1)?.sequence??null,
+   lastRemovalSeq:removal?.sequence??null,removedSpawn:removal?.hadSpawn??null,
+   removalAgeMs:removal?Math.max(0,Date.now()-removal.at):null,hasUuid:!!bot.entities?.[id]?.uuid};
+}
 /** In-memory parsed native facts only; never captures auth/chat, writes files or infers NPC safety. */
 export function installEntityNativeState(bot:Bot):()=>void {
  const old=states.get(bot);if(old)return old.dispose;
- const s={records:new Map<number,RecordState>(),sequence:0,closed:false,dispose:()=>{}};states.set(bot,s);const off:Array<()=>void>=[];
+ const s={records:new Map<number,RecordState>(),removals:new Map<number,Removal>(),sequence:0,closed:false,dispose:()=>{}};states.set(bot,s);const off:Array<()=>void>=[];
  const on=(name:string,fn:(p:any)=>void)=>{bot._client.on(name,fn);off.push(()=>bot._client.off(name,fn));};
  const get=(id:number)=>{let r=s.records.get(id);if(!r){if(s.records.size>=256)s.records.delete(s.records.keys().next().value!);r={id,uuid:null,spawn:null,metadata:new Map(),updates:[],attributes:new Map(),statuses:[],passengers:null,truncatedUpdates:0};s.records.set(id,r);}return r;};
- on('login',()=>s.records.clear());on('respawn',()=>s.records.clear());on('entity_destroy',p=>{for(const id of p.entityIds??[])s.records.delete(id);});
+ const clear=()=>{s.records.clear();s.removals.clear();};
+ on('login',clear);on('respawn',clear);on('entity_destroy',p=>{
+  for(const id of p.entityIds??[]){
+   s.removals.delete(id);
+   s.removals.set(id,{at:Date.now(),sequence:++s.sequence,hadSpawn:!!s.records.get(id)?.spawn});
+   if(s.removals.size>256)s.removals.delete(s.removals.keys().next().value!);
+   s.records.delete(id);
+  }
+ });
  on('spawn_entity',p=>{
-  if(bot.registry?.entities?.[p.type]?.type==='player')return;
+  if(bot.registry?.entities?.[p.type]?.type==='player'){s.records.delete(p.entityId);return;}
   const existing=s.records.get(p.entityId);if(existing?.uuid&&existing.uuid!==p.objectUUID)s.records.delete(p.entityId);
   const r=get(p.entityId);r.uuid=p.objectUUID;r.spawn={at:Date.now(),sequence:++s.sequence,entityId:p.entityId,uuid:p.objectUUID,
    typeId:p.type,type:bot.registry?.entities?.[p.type]?.name??null,position:{x:p.x,y:p.y,z:p.z},yaw:p.yaw,pitch:p.pitch,

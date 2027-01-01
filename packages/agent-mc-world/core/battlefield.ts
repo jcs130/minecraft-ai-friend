@@ -1,4 +1,5 @@
-import { suppressSpeciesThreat, potentialCreeperOnly } from './entity-threat.ts';
+import { entitySpecies } from './entity-native-state.ts';
+import { isNativeAggressor, suppressSpeciesThreat, potentialCreeperOnly } from './entity-threat.ts';
 /** Connection-scoped battle facts from native entities and optional server party telemetry. */
 import type { Bot } from 'mineflayer';
 import { declareDecodedChannels } from './decoded-channels.ts';
@@ -31,6 +32,8 @@ export interface BattlefieldActor {
   identity?: EntityIdentity;
   relation: Relation;
   relationSource: 'server' | 'hostile-type' | 'unknown';
+  /** A confirmed incoming hit is evidence, not a species or a team assignment. */
+  recentDamageSource?: true;
   scoreboardTeam: string | null;
   health: Health;
   position: [number, number, number] | null;
@@ -182,11 +185,13 @@ export class BattlefieldObserver {
       const distance = Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z);
       const rawRow = e.uuid ? rows.get(e.uuid.toLowerCase()) : undefined;
       const row = rawRow && (rawRow.entityId === null || rawRow.entityId === e.id) ? rawRow : undefined;
+      const species = entitySpecies(bot, e);
+      const recentHit = isNativeAggressor(bot, e);
       const potential = !suppressSpeciesThreat(bot,e) && potentialCreeperOnly(bot,e);
-      const hostile = !potential && e.type !== 'player' && !suppressSpeciesThreat(bot, e) && (HOSTILE.has(e.name ?? '')
-        || (e.name === 'piglin' && piglinIsHostile(bot, e)));
+      const hostile = !potential && e.type !== 'player' && !suppressSpeciesThreat(bot, e) && (HOSTILE.has(species ?? '')
+        || (species === 'piglin' && piglinIsHostile(bot, e)));
       if (!hostile && (!row || row.relation !== 'hostile')) this.lastSeen.delete(JSON.stringify([e.id, e.uuid ?? null]));
-      if (!row && !hostile && !potential && e.type !== 'player') continue;
+      if (!row && !hostile && !potential && !recentHit && e.type !== 'player') continue;
       if (row) rows.delete(row.uuid.toLowerCase());
       const native = metaOf(bot, e, 'health');
       let visible: boolean | null = observation.lineOfSight;
@@ -196,8 +201,10 @@ export class BattlefieldObserver {
           if (loadedSight(bot, to)) visible = canSeeEntity(bot, e);
         } catch { /* An unloaded ray is unknown. */ }
       }
-      actors.push({ entityId: e.id, uuid: e.uuid ?? null, type: e.name ?? row?.type ?? null,
-        label:observedEntityLabel(bot,e,observation.visibility==='visible'),
+      actors.push({ entityId: e.id, uuid: e.uuid ?? null, type: species ?? row?.type ?? null,
+        ...(recentHit ? { recentDamageSource: true as const } : {}),
+        label:!species && !row && recentHit ? '尚未辨明的受击来源'
+          : observedEntityLabel(bot,e,observation.visibility==='visible',species ?? undefined),
         ...(observation.visibility==='visible'?{customName:entityCustomName(bot,e)}:{}),
         ...(observedEntityIdentity(bot,e)?{identity:observedEntityIdentity(bot,e)!}:{}),
         name: e.username ?? row?.name ?? null, relation: row?.relation ?? (hostile ? 'hostile' : 'unknown'),
