@@ -3088,7 +3088,9 @@ export class MinecraftWorld implements World {
     const worldKeyForGoals = this.goalWorld();
     const stockReview = attention.first && goals.includes(attention.first)
       ? currentStockReview(attention.first, inventoryContext, worldKeyForGoals, Date.now()) : undefined;
-    const revisionNote=this.goalRevisionReview?.read(goals,worldKeyForGoals,Date.now());
+    // Derived holds are display copies. Check the actual current board
+    // with the same assignment filter, never a clone or slot number alone.
+    const revisionNote=this.goalRevisionReview?.read(this.currentAssignments(this.goals().list),worldKeyForGoals,Date.now());
     const {readings,display:displayGoal} = this.currentGoalView(goals, !!snap.invSynced);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
@@ -8849,7 +8851,7 @@ export class MinecraftWorld implements World {
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const {display}=this.currentGoalView(focus.ordered);
-      const reviewNote=this.goalRevisionReview?.read(this.currentAssignments(focus.ordered),this.goalWorld(),Date.now());
+      const reviewNote=this.goalRevisionReview?.read(this.currentAssignments(this.goals().list),this.goalWorld(),Date.now());
       const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(reviewNote?reviewNote+'\n':'')+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
       const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
