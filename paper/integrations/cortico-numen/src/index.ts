@@ -37,7 +37,7 @@ const definition = (
 
 const tools = [
   definition('status', 'Read your live Numen body position, dimension, health, hunger and nearby threats.', ['read', 'snapshot']),
-  definition('inventory', 'Read your carried inventory and equipment.', ['read']),
+  definition('inventory', 'Read carried items. Before a fight check fieldKit for melee or bow and arrows. Check your personal stash before buying. Keep a working loadout.', ['read']),
   definition('container', 'Read the current native menu. Close only the observed menu when canClose is true. Never moves cursor or temporary slot items. Query numen_result if the close is unconfirmed.', ['read', 'act'], {
     operation: {type: 'string', enum: ['status', 'close']},
     expectedMenu: string('Required for close. Copy the exact menu returned by status.'),
@@ -67,7 +67,7 @@ const tools = [
   definition('equip', 'Equip an existing item from your inventory.', ['act'], {
     item: string('Namespaced Minecraft item ID'), hand: string('main, off, head, chest, legs, feet or auto'),
   }),
-  definition('attack', 'Attack a visible hostile entity within the specified distance. Check completion and entity state.', ['act'], {
+  definition('attack', 'Attack the first visible hostile among up to 8 nearest in range. Check weapon and health. If blocked, survey and walk to an open side inside the room before retrying. Changing radius alone cannot clear a wall. A kill is not a room clear.', ['act'], {
     radius: {type: 'number', minimum: 1, maximum: 32, description: 'Maximum distance in blocks.'},
   }),
   definition('chat', 'Start or join nearby Minecraft chat. Use numen_reply for a message with a conversationId.', ['speak'], {text: string('Plain chat message.')}),
@@ -343,7 +343,13 @@ class NumenWorld implements World {
           })};
         }
         const failed = ['rejected', 'failed', 'unsupported', 'unknown', 'cancelled', 'expired', 'blocked_by_safety'].includes(String(result.status));
-        return {text: JSON.stringify(result), ...(wire.pollSignals as TurnPollSignals | undefined), ...(failed ? {failed: true as const} : {})};
+        // The poll signal can only cover a verified, fresh read. Keep the
+        // original lookup and its IDs; don't claim arrival or schedule a retry.
+        const shown = !failed && (wire.pollSignals as TurnPollSignals | undefined)?.repeatReadKey
+            && verb === 'command' && typeof input.line === 'string' && input.line.startsWith('/mycli goto result ')
+          ? {...result, nextCheck:'完成的是查询。服务器查不到原传送单，是否抵达仍未知。保留原编号，本轮不再轮询或重发传送。先做无关的小事，等新证据再核对。'}
+          : result;
+        return {text: JSON.stringify(shown), ...(wire.pollSignals as TurnPollSignals | undefined), ...(failed ? {failed: true as const} : {})};
       },
     }));
   }

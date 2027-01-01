@@ -10,24 +10,29 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fenced_walk import CorticoHostedPort as HostedMcpPort, UnresolvedColumns, _stop, HOSTED_STOP, lease
+from fenced_walk import CorticoHostedPort as HostedMcpPort, UnresolvedColumns, _stop, HOSTED_STOP, lease, confirmed_stop
 from minecraft_skills import bounded_goto_code, goto_scene, lease_digest
-from agent_mc_harness.body.numen import measured_attack, measured_inventory
+from agent_mc_harness.body.numen import measured_inventory
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
 
 from backpack import backpack_intent, make_backpack, project_backpack, read_backpack
 from container_view import CONTAINER, validate_container
-from gameplay import RECYCLE_NEXT, command_display, gameplay_receipt, make_action
+from gameplay import RECYCLE_NEXT, command_display, gameplay_receipt, make_action, measured_hostile, hostile_fingerprints
 from goal_attempts import GUILD_SLOT, RECYCLE_SALE, RECYCLE_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
-from team_travel import TEAM_GOAL, structured_command, team_travel
+from team_travel import TEAM_GOAL, already_met, structured_command, team_travel
 from tracked_travel import invalid_destination, pending_head, recent_pending, project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
-from craft_fence import CRAFT, craft_conflict, stopped_recipe, unresolved
-from meal_read import finished_meal_read, inspection, reconcile_finished_meal
+from rejoin import ReturnCheck
+from field_kit import project_kit
+from sale_read import reconcile_sale
+from craft_fence import CRAFT, craft_conflict, independent_recipe, stopped_recipe, unresolved
+from meal_read import (finished_meal_read, inspection, reconcile_finished_attack, reconcile_finished_find,
+                       reconcile_finished_meal)
+from use_fence import USE, stopped_use, use_conflict, use_fence_stop_id
 from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -62,12 +67,31 @@ async def read_original_during_recovery(body, body_id, action):
     if skill:
         return body.skill_receipt(action, raw, action.request_id, recovered=True)
     if action.verb == "attack":
-        raw = measured_attack(raw)
+        raw = measured_hostile(raw)
     elif action.verb == "inventory":
         raw = measured_inventory(raw)
     return gameplay_receipt(action, body.receipt(
         action.request_id, action.verb, raw.status, raw.text[:4000], execution_id=raw.execution_id, data=raw.data,
     ), body_id)
+
+
+def meal_advice(action, view):
+    """Only project a matching terminal no-op, never infer nutrition from errors."""
+    data = view.get("data")
+    if (action.verb != "native" or action.name != "nourish" or action.args
+            or view.get("verb") != action.verb or view.get("request_id") != action.request_id
+            or view.get("status") != "failed" or view.get("terminal") is not True
+            or view.get("retry_allowed") is not False or not isinstance(data, dict)
+            or data.get("id") != action.request_id or data.get("effectsApplied") is not False):
+        return view
+    reason = view.get("text")
+    if reason == "already_fed":
+        advice = "采样时饱食度高于14，本次没吃也没消耗。受伤不等于饥饿。先避险或按需治疗，饱食度降到14或以下再考虑吃。"
+    elif reason == "no_ordinary_food":
+        advice = "采样时没有可直接食用的普通食物。本次未消耗物品，先换任务或获取补给，不要原地重复进食。"
+    else:
+        return view
+    return {**view, "reason": reason, "nextCheck": advice}
 
 
 def column_receipt(action, view):
@@ -83,9 +107,105 @@ def send(value):
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False), flush=True)
 
 
+def missed_attack(journal, body_id):
+    """The latest command is the occupancy gate. Older stopped moves are separate."""
+    row = journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1", (body_id,)).fetchone()
+    if not row or not REQUEST_ID.fullmatch(row[0]):
+        return None
+    rid = row[0]
+    rec = journal.receipt(body_id, rid)
+    if (not rec or rec.request_id != rid or rec.verb != "attack" or rec.status != "unknown"
+            or rec.terminal or rec.retry_allowed or rec.execution_id or not isinstance(rec.data, dict)
+            or rec.data.get("reason") != "native_rpc_unconfirmed"):
+        return None
+    action = journal.action(body_id, rid)
+    if (action and action.verb == "attack" and action.request_id == rid and action.name is None
+            and action.args.get("target", "hostile") == "hostile"):
+        return rid
+    return None
+
+
+async def reconcile_attack(body, journal, body_id, rid, owns):
+    """Query a lost synchronous attack by ID only. Never submit Lua or infer combat side effects."""
+    port = body.port
+    generation = lease(port)
+    if (not generation or not owns() or port.body != body_id or port.ledger.body != body_id
+            or port.action_journal is not journal or missed_attack(journal, body_id) != rid):
+        return False
+    action = journal.action(body_id, rid)
+    original = journal.receipt(body_id, rid)
+    saved = port.ledger.get(rid, port.task_connection)
+    if (not saved or saved["execution_id"] or not saved["data"].get("connection")
+            or saved["status"] not in {"unknown", "completed", "rejected", "failed", "cancelled"}
+            or saved["data"].get("fingerprint") not in hostile_fingerprints(action.args)):
+        return False
+
+    def current():
+        return (body.port is port and owns() and generation == lease(port)
+                and journal.receipt(body_id, rid) == original and journal.action(body_id, rid) == action
+                and missed_attack(journal, body_id) == rid and port.ledger.get(rid, port.task_connection) == saved)
+
+    async with asyncio.timeout(2):
+        facts = await port.rpc("facts")
+        sampled = facts.get("sampledAt")
+        if (not current() or not port._snapshot_matches(facts, "harness") or facts.get("workPending") is not False
+                or type(sampled) is not int or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
+            return False
+        wire = await port.rpc("result", id=rid)
+    if (not current() or wire.get("id") != rid or wire.get("state") not in {"blocked", "failed", "completed", "cancelled"}
+            or not 0 <= time.time_ns() // 1_000_000 - sampled <= 10_000):
+        return False
+    packet = json.loads(wire.get("message", ""))
+    if (not isinstance(packet, dict) or type(packet.get("success")) is not bool
+            or packet["success"] != (wire["state"] == "completed") or not isinstance(packet.get("message"), str)):
+        return False
+    raw = port.mapped(wire, rid)
+    if (raw.status not in {"completed", "failed", "rejected", "cancelled"} or raw.execution_id
+            or saved["status"] != "unknown" and (saved["status"], saved["text"]) != (raw.status, raw.text)):
+        return False
+    measured = measured_hostile(raw)
+    result = body.receipt(rid, "attack", measured.status, measured.text[:4000], data=measured.data)
+    if not result.terminal or result.retry_allowed or not current():
+        return False
+    # Persist the verified native result first. A crash here can be reconciled
+    # using the same two originals. There is no synthesized stop or new attack.
+    if saved["status"] == "unknown":
+        port.ledger.save(rid, raw.status, raw.text, None)
+    expected = {**saved, "status": raw.status, "text": raw.text}
+    if port.ledger.get(rid, port.task_connection) != expected or journal.receipt(body_id, rid) != original:
+        return False
+    journal.settle(body_id, result)
+    return True
+
+
 class JournaledSkillsBody(SkillsBody):
     """Bridge measured background results to the journal on the existing inbox poll."""
     after_poll = None
+    pending_attack = last_attack = None
+
+    def notice_attack(self, rid):
+        if rid and rid != self.last_attack:
+            self.last_attack = rid
+            self.pending_attack = (rid, 0, 0.0)
+
+    async def check_attack(self, journal, body_id, owns):
+        # Bound status reads on the existing inbox poll, including when the
+        # planner is asleep. Unknown is never a reason to replay the write.
+        if not self.pending_attack:
+            return
+        rid, index, after = self.pending_attack
+        if time.monotonic() < after:
+            return
+        if missed_attack(journal, body_id) != rid:
+            self.pending_attack = None
+            return
+        pauses = (8, 18, 36, 72, 120)
+        self.pending_attack = ((rid, index + 1, time.monotonic() + pauses[index]) if index < len(pauses) else None)
+        try:
+            if await reconcile_attack(self, journal, body_id, rid, owns) and self.last_attack == rid:
+                self.pending_attack = None
+        except (TimeoutError, ConnectionError, RuntimeError, ValueError, KeyError, AttributeError, TypeError, OverflowError):
+            pass  # The original remains pending.
 
     def watch_native(self, action, receipt):
         if not ((action.verb == "attack" and not action.name)
@@ -108,7 +228,7 @@ class JournaledSkillsBody(SkillsBody):
 
     async def poll_once(self):
         count = await super().poll_once()
-        if getattr(self, "pending_native", None) and self.after_poll:
+        if (getattr(self, "pending_native", None) or self.pending_attack) and self.after_poll:
             await self.after_poll()
         return count
 
@@ -163,14 +283,19 @@ def load_body(file):
     )
 
 
-def single_waypoint(steps):
+def single_waypoint(steps, *, allow_radius=False):
     """Do not infer a footprint for relative, mutable or multi-step paths."""
     if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
         return None
     step = steps[0]
     at = step.get("at")
+    # Only a new submission may use the larger exclusion footprint. Do not
+    # retroactively interpret a radius as a point when retiring an old walk.
+    if "radius" in step and (not allow_radius or type(step["radius"]) is not int
+                             or not 1 <= step["radius"] <= 4):
+        return None
     if (step.get("skill") != "goto" or step.get("walkOnly") is not True
-            or set(step) - {"skill", "at", "walkOnly", "dimension"}
+            or set(step) - {"skill", "at", "walkOnly", "dimension", "radius"}
             or not isinstance(at, list) or len(at) != 3
             or not all(type(v) is int and abs(v) <= 30_000_000 for v in at)):
         return None
@@ -178,6 +303,42 @@ def single_waypoint(steps):
                                 or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", step["dimension"])):
         return None
     return step
+
+
+def _interrupted_walk_stopped(port, child_id, connection, generation):
+    """Only a matching, immediately following halt can release an interrupted one-step walk.
+
+    Recreate the issuing lease from the original task window. A different boot,
+    another dispatch, an unconfirmed pause or a partially retained ledger never
+    supplies authority. This is occupancy evidence only, not an arrival.
+    """
+    db, body = port.ledger.db, port.body
+    after = db.execute(
+        "SELECT id FROM calls WHERE body=? AND rowid>(SELECT rowid FROM calls WHERE body=? AND id=?) "
+        "ORDER BY rowid LIMIT 1", (body, body, child_id)).fetchone()
+    upper = port.action_journal.db.execute(
+        "SELECT id FROM dispatch WHERE body=? AND rowid>(SELECT rowid FROM dispatch WHERE body=? AND id=?) "
+        "ORDER BY rowid LIMIT 1", (body, body, child_id)).fetchone()
+    if not after or after != upper or connection == port.task_connection:
+        return False
+    halt = confirmed_stop(port, after[0])
+    if not halt or halt[1] < 3 or generation != lease_digest(port.cfg, halt[0], halt[1]-1):
+        return False
+    if halt[1] == 3:
+        return connection == halt[0]
+    if connection == halt[0]:
+        return False
+    prior = db.execute(
+        "SELECT id FROM calls WHERE body=? AND fingerprint=? AND rowid<"
+        "(SELECT rowid FROM calls WHERE body=? AND id=?) ORDER BY rowid DESC LIMIT 1",
+        (body, HOSTED_STOP, body, child_id)).fetchone()
+    if not prior or confirmed_stop(port, prior[0]) != (halt[0], halt[1]-2):
+        return False
+    # Native call windows after a halt have fresh connection IDs.
+    return db.execute(
+        "SELECT 1 FROM calls WHERE body=? AND rowid>(SELECT rowid FROM calls WHERE id=?) "
+        "AND rowid<(SELECT rowid FROM calls WHERE id=?) AND epoch IS NOT ? LIMIT 1",
+        (body, prior[0], after[0], connection)).fetchone() is None
 
 
 def stopped_waypoint(port, parent):
@@ -192,13 +353,14 @@ def stopped_waypoint(port, parent):
         if (action.request_id != parent or action.name != SEQUENCE or action.verb != "native"
                 or saved.request_id != parent or saved.verb != SEQUENCE or saved.terminal or saved.retry_allowed
                 or saved.status != "unknown" or saved.data["reason"] not in {
-                    "arrival_position_unverified", "step_not_verified"}
+                    "arrival_position_unverified", "step_not_verified", "sequence_interrupted_check_original_step_ids"}
                 or saved.data["steps_completed"] != 0 or len(saved.data["outcomes"]) != 1):
             return None
         step = single_waypoint(action.args["steps"])
         entry = saved.data["outcomes"][0]
         rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
-        delayed = saved.data["reason"] == "step_not_verified"
+        interrupted = saved.data["reason"] == "sequence_interrupted_check_original_step_ids"
+        delayed = interrupted or saved.data["reason"] == "step_not_verified"
         if (not step or entry["request_id"] != rid or entry["status"] != ("accepted" if delayed else "unknown")
                 or entry["dimension"] != step.get("dimension", entry["dimension"]) or "arrival" in entry):
             return None
@@ -226,6 +388,9 @@ def stopped_waypoint(port, parent):
             if task is not None and (not re.fullmatch(r"t[0-9]+", task) or db.execute(
                     "SELECT COUNT(*) FROM calls WHERE body=? AND epoch=? AND task=?",
                     (body, boot, task)).fetchone()[0] != 1):
+                return None
+            if interrupted and (rec.execution_id != task or not _interrupted_walk_stopped(
+                    port, rid, boot, entry["generation"])):
                 return None
             # First window starts at epoch 2. halt rotates the task connection.
             # Reconstruct subsequent generations from their confirmed stop.
@@ -266,6 +431,80 @@ def stopped_waypoint(port, parent):
         return None
 
 
+# Only an interrupted pure walk with its own native end report can finish the
+# *failed verification*. Never substitute today's position for past arrival.
+_CLEAN_WALK = re.compile(
+    r"ok · 2 calls · \d+(?:\.\d+)? (?:ms|s)\nstderr:\n"
+    r"line 1 numen_hosted\.move\.walk_only: reached -?\d+,-?\d+,-?\d+\.\n"
+    r"returned: \{distance_left = (0(?:\.\d+)?), dug = 0, dug_at = \{\}, flown = 0, "
+    r"flying = false, glided = \{\}, landed_at = \{\}, opened_at = \{\}, placed = 0, "
+    r"placed_at = \{\}, pos = \{x = (-?\d{1,8}(?:\.\d{1,8})?), y = (-?\d{1,8}(?:\.\d{1,8})?), "
+    r"z = (-?\d{1,8}(?:\.\d{1,8})?)\}, rulings = \{\}, took_off_at = \{\}\}\n?"
+)
+
+
+def ended_pure_walk(port, parent):
+    """Match parent, wire fingerprint, task window, stopped lease and exact floor cell."""
+    from math import floor
+    target = stopped_waypoint(port, parent)
+    if target is None:
+        return None
+    journal, actor = port.action_journal, port.body
+    parent_receipt = journal.receipt(actor, parent)
+    if parent_receipt.data["reason"] != "sequence_interrupted_check_original_step_ids":
+        return None
+    outcome = parent_receipt.data["outcomes"][0]
+    action = journal.action(actor, parent)
+    if (set(action.args) != {"steps"} or action.args["steps"][0].get("dimension") != outcome["worldKey"]
+            or outcome.get("instanceId") is not None or outcome.get("worldUuid") is not None):
+        return None
+    child = journal.receipt(actor, outcome["request_id"])
+    exact = _CLEAN_WALK.fullmatch(child.text.replace("\r\n", "\n")) if len(child.text) < 640 else None
+    if not exact or [floor(float(c)) for c in exact.groups()[1:]] != target:
+        return None
+    raw = port.ledger.get(child.request_id, child.data["connection"])
+    if not raw or raw["text"] != child.text:
+        return None
+    return parent_receipt, child, outcome["worldKey"]
+
+
+async def reconcile_ended_walk(port, parents, owns):
+    """Close only the interrupted wrapper as failed; leave the native result immutable."""
+    from fenced_walk import native_idle
+    generation = lease(port)
+    if not generation or not owns():
+        return ()
+    journal, actor = port.action_journal, port.body
+    db = journal.db
+    candidates = {key: row for key in tuple(parents) if (row := ended_pure_walk(port, key))}
+    if not candidates or db.in_transaction:
+        return ()
+    idle = await native_idle(port, generation)
+    if not idle or not owns() or generation != lease(port) or db.in_transaction:
+        return ()
+    retired = []
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for key, (saved, child, world) in candidates.items():
+            if (not owns() or generation != lease(port) or world != idle["worldKey"]
+                    or ended_pure_walk(port, key) != (saved, child, world)):
+                continue
+            reason = "walk_finished_arrival_unverified"
+            previous = saved.data["outcomes"][0]
+            outcome = dict(previous, previousStatus=previous["status"], status="failed",
+                           nativeStatus="completed", arrivalVerified=False, terrainChanged=False)
+            text = "Original walk ended. Arrival was not verified in its original session. Do not replay."
+            final = saved.model_copy(update=dict(status="failed", terminal=True, retry_allowed=False, text=text,
+                data=dict(saved.data, reason=reason, outcomes=[outcome], previousReason=saved.data["reason"],
+                          originalReceipt=saved.model_dump(mode="json"), retry_allowed=False)))
+            cur = db.execute("UPDATE dispatch SET receipt=? WHERE body=? AND id=?",
+                             (final.model_dump_json(), actor, key))
+            if cur.rowcount != 1:
+                raise RuntimeError("walk_wrapper_not_current")
+            retired.append(key)
+    return tuple(retired)
+
+
 def local_step(target, waypoint, scene):
     """Only a short absolute walk on the observed floor has a bounded 3-D footprint."""
     if not scene or not single_waypoint([waypoint]):
@@ -281,9 +520,12 @@ def local_step(target, waypoint, scene):
 
 
 def landing_conflict(target, landings, *, waypoint=None, scene=None):
-    floors = local_step(target, waypoint, scene)
+    # No short-step floor exemption for a radius. Test the entire square,
+    # including its edges, even if the actor is on a different floor.
+    spread = (waypoint or {}).get("radius", 0)
+    floors = local_step(target, waypoint, scene) if not spread else None
     for parent, (x, y, z) in landings.items():
-        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4:
+        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4 + spread:
             if not floors or min(abs(f - y) for f in floors) <= 4:
                 return parent
 
@@ -310,7 +552,8 @@ async def serve(file):
         landings.clear()
         for parent, in journal.db.execute(
                 "SELECT id FROM dispatch WHERE body=? AND json_extract(receipt,'$.status')='unknown' "
-                "AND json_extract(receipt,'$.data.reason') IN ('arrival_position_unverified','step_not_verified')",
+                "AND json_extract(receipt,'$.data.reason') IN ('arrival_position_unverified','step_not_verified',"
+                "'sequence_interrupted_check_original_step_ids')",
                 (body_id,)):
             if at := stopped_waypoint(body.port, parent):
                 landings[parent] = at
@@ -365,7 +608,9 @@ async def serve(file):
 
     attempts = GoalAttempts(journal, body_id)
     progression = ProgressGate(journal, body_id)
+    returns = ReturnCheck(body, attempts)
     skills = SkillSequence(body, journal, body_id, control, in_flight, send, attempts=attempts)
+    control.skills_busy = lambda: skills.busy
 
     def saved_action(rid):
         row = journal.db.execute("SELECT action FROM dispatch WHERE body=? AND id=?", (body_id, rid)).fetchone()
@@ -374,6 +619,9 @@ async def serve(file):
     def receipt_view(action, receipt):
         view = receipt if isinstance(receipt, dict) else receipt.model_dump(mode="json")
         data = view.get("data")
+        if action.verb == "stop" and view.get("status") == "completed" and view.get("terminal") is True:
+            return {**view, "nextCheck": "本次停手已完成，停手不能重置历史单或绕过地形。"
+                                         "应重新观察可见目标和自身位置，改选步骤。除非出现新动作或危险，不再停手。"}
         if action.verb == "chat":
             return project_voice_receipt(view)
         if isinstance(data, dict) and data.get("kind") == "travel_input_gate":
@@ -385,6 +633,8 @@ async def serve(file):
                     "retry_allowed": False,
                     "previous_request_id": data["previousRequestId"], "next_safe_read": data["nextSafeRead"],
                     "next_safe_args": data["nextSafeArgs"]}
+        if action.verb == "native" and action.name == "nourish":
+            return meal_advice(action, view)
         if action.name == DIRECT_WALK and action.args.get("column") is True:
             return column_receipt(action, view)
         output = command_display(action, view, body_id)
@@ -393,7 +643,9 @@ async def serve(file):
             live = live_objectives(action, view, body_id, config["serverId"])
             if live:
                 output = {**output, "objectiveFrame": live}
-        return output
+            from journal_guide import project
+            output = project(action, view, output, body_id, config["name"], config["serverId"])
+        return project_kit(action, output)
 
     def settle_once(receipt, *, team=False):
         # The result tool and duplicate-goal reconciliation may finish out of order.
@@ -412,7 +664,10 @@ async def serve(file):
     async def on_poll():
         if not actions_in_flight and not skills.busy and owns_social_body():
             with in_flight():
-                await settle_native_head(body, journal, body_id)
+                if getattr(body, "pending_native", None):
+                    await settle_native_head(body, journal, body_id)
+                await body.check_attack(journal, body_id, lambda: owns_social_body() and not skills.busy
+                                        and actions_in_flight == {asyncio.current_task()})
 
     body.after_poll = on_poll
 
@@ -494,6 +749,8 @@ async def serve(file):
         port = body.port
         if columns.pending:
             with in_flight():
+                await columns.reconcile_delayed(body, lambda: owns_social_body() and not skills.busy
+                                                and actions_in_flight == {asyncio.current_task()})
                 checked = await columns.recheck_after_stop(port)
             if checked and body.port is port and owns_social_body():
                 # Only a current native idle sample may pin a level for a new target.
@@ -503,14 +760,38 @@ async def serve(file):
         parent = skills.latest
         if not parent or skills.state().get("status") != "unknown":
             return
+        if stop_id := use_fence_stop_id(body.port, parent):
+            stop_act = BodyAction(verb="stop", request_id=stop_id)
+            journal.begin(body_id, stop_act)
+            with in_flight():
+                stopped_result = await body.act(stop_act)
+            settle_once(stopped_result)
+            return
         if parent not in landings:
             with in_flight():
                 await skills.reconcile_last_walk()
         if at := stopped_waypoint(body.port, parent):
             landings[parent] = at
 
+    def return_current():
+        return not actions_in_flight and not skills.busy and owns_social_body()
+
+    async def refresh_return():
+        if return_current():
+            try:
+                await returns.check(return_current, in_flight)
+            except (TimeoutError, RuntimeError, ValueError, KeyError, TypeError, OSError, OverflowError, AttributeError):
+                # A failed read changes neither the original result nor the goal lock.
+                return
+
+    def refresh_sale(rid=None):
+        if return_current():
+            return reconcile_sale(body.port, attempts, rid)
+
     async def idle_sample(read=None):
+        refresh_sale()
         await refresh_travel()
+        await refresh_return()
         await refresh_walk()
         from autonomy import idle_owned_body
         def locally_idle():
@@ -521,10 +802,13 @@ async def serve(file):
                     and (stopped_recipe(body.port, skills.latest)
                          or (read is not None and control.state() == "ready"
                              and finished_meal_read(body.port, skills.latest, read))
+                         or stopped_use(body.port, skills.latest)
                          or (skills.latest in landings
                              and stopped_waypoint(body.port, skills.latest) == landings[skills.latest]))):
                 stopped = skills.latest
+            released = returns.released()
             return idle_owned_body(owns_social_body, actions_in_flight, skills, journal, body_id,
+                                   verified_return=released["requestId"] if released else None,
                                    checked_columns=columns.pending, stopped_parent=stopped)
         if not locally_idle():
             return None
@@ -543,17 +827,21 @@ async def serve(file):
         # Keep the same native gate even when there is no unfinished walk.
         craft = unresolved(journal, body_id) if not pending and skills.state().get("status") == "unknown" else ()
         unverified = skills.latest if skills.state().get("status") == "unknown" else None
-        if not pending and not craft and not landings and not unverified:
+        waiting = returns.waiting()
+        if not pending and not craft and not landings and not unverified and not waiting:
             return None
         held = next(iter(landings), None)
-        conflict = ((columns.conflict(target) or landing_conflict(target, landings))
+        def column_conflict():
+            return columns.conflict(target, margin=(waypoint or {}).get("radius", 0))
+
+        conflict = ((column_conflict() or landing_conflict(target, landings, waypoint=waypoint))
                     if target is not None else ((pending or held) if sequence else None))
         evidence = None
         if not conflict:
             # Never transfer a read-only proof to a movement or sequence.
             read = inspection_read if not (target or sequence or waypoint) else None
             evidence = await idle_sample(read)
-        elif (waypoint and target and conflict in landings and not columns.conflict(target)
+        elif (waypoint and target and conflict in landings and not column_conflict()
               and not skills.busy and not actions_in_flight and owns_social_body()):
             # Never infer altitude for an unresolved column. Keep the native
             # idle check separate from the fresh, lease-bound pose.
@@ -565,7 +853,7 @@ async def serve(file):
                     with in_flight():
                         observed = await body.snapshot()
                     idle = await idle_sample()
-                    if idle and body.port is port and fence == lease(port) and not columns.conflict(target):
+                    if idle and body.port is port and fence == lease(port) and not column_conflict():
                         scene = fresh_scene(body, observed, target["dimension"], started)
                         if scene and not landing_conflict(target, landings, waypoint=waypoint, scene=scene):
                             evidence = idle
@@ -573,6 +861,22 @@ async def serve(file):
                     pass  # Unavailable position proof retains the original exclusion.
         if evidence and (target is None or target["dimension"] == evidence["worldKey"]):
             return None
+        if not conflict and (skills.busy or actions_in_flight):
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "body_busy", "retry_allowed": False,
+                    "nextCheck": "身体正在执行当前动作。等当前动作结束，无需停手或查询历史行走。"}
+        if not conflict and waiting:
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "original_return_still_unverified", "retry_allowed": False,
+                    "original_request_id": waiting.rid, "next_safe_read": "numen_result",
+                    "next_safe_args": {"requestId": waiting.rid},
+                    "nextCheck": "原场次仍需核对，已保留原单。等待本人状态更新，勿重复回场。"}
+        if not conflict and (attack_id := missed_attack(journal, body_id)):
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "original_action_still_unverified", "retry_allowed": False,
+                    "original_request_id": attack_id, "next_safe_read": "numen_result",
+                    "next_safe_args": {"requestId": attack_id},
+                    "nextCheck": "上次攻击的回执尚未确认，托管会核对原单。不要重打、换半径或循环查单。"}
         trip = pending_head(journal, body_id, attempts) if not conflict and not unverified else None
         if trip:
             original = trip[0].request_id
@@ -581,6 +885,16 @@ async def serve(file):
                     "original_request_id": original, "next_safe_read": "numen_result",
                     "next_safe_args": {"requestId": original},
                     "nextCheck": "请只查这笔原传送的结果，不要重发移动。"}
+        if conflict in landings and stopped_waypoint(body.port, conflict) == landings[conflict]:
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "original_action_still_unverified", "retry_allowed": False,
+                    "original_request_id": conflict, "blockedWaypoint": landings[conflict],
+                    "nextCheck": "旧行走已停止，到达未核实。不要再次停手、查旧单或换编号重试。"
+                                 "选横向间隔超过4格加到达半径的其他地点，或改做别的事。"}
+        if not conflict and not unverified and pending and columns.checked(pending, body.port):
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "body_idle_not_confirmed", "retry_allowed": False, "original_request_id": pending,
+                    "nextCheck": "身体空闲或世界位置暂未确认，先结束本轮，等下一次观察。旧行走已停，不要停手、重发或查旧单。"}
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                 "reason": "original_action_still_unverified", "retry_allowed": False,
                 "original_request_id": conflict or unverified or pending or held or craft[0],
@@ -595,14 +909,24 @@ async def serve(file):
             # Refresh the dispatch pin only after validating every outstanding
             # stop and a fresh native level. A missing original lookup cannot
             # acquire a stop from this path.
+            # The internal check may request one new original-ID read. The
+            # TypeScript controller cannot re-arm a movement from this hint.
+            # A late, locally terminal column can wake the same parked ID.
+            # The consumer must still read its exact receipt. No replay.
+            recheck = columns.finished_hints(body.port)
             for rid in columns.outstanding():
                 if rid in stopped_levels:
                     stopped_levels[rid] = evidence["worldKey"]
+                if len(recheck) < 64:
+                    recheck.append(rid)
             from objective_evidence import read_objective_evidence
             released = [dict(requestId=rid, at=at, effects="unknown", state="released")
                         for rid, at in reversed(landings.items())
                         if stopped_waypoint(body.port, rid) == at][:64]
+            session = returns.released()
             return {"idle": True, "idleWork": evidence, "releasedWaypoints": released,
+                    **({"recheckColumns": recheck} if recheck else {}),
+                    **({"returnOccupancy": session} if session else {}),
                     "history": read_objective_evidence(journal, body_id, config["serverId"])}
         if op in {"skill_submit", "skill_status"}:
             rid = message.get("request_id")
@@ -616,17 +940,29 @@ async def serve(file):
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
             steps = message.get("steps")
             saved = saved_action(rid)
-            waypoint = single_waypoint(steps)
+            waypoint = single_waypoint(steps, allow_radius=True)
             pending = tuple(columns.outstanding()) if waypoint else ()
             pinned = None
+            recipe_pin = None
             if saved is not None and saved.name == SEQUENCE and waypoint and "dimension" not in waypoint:
                 # An exact retry may omit the world that this bridge pinned on
                 # first submission. Reuse only the same stored request.
-                previous = single_waypoint(saved.args.get("steps"))
+                previous = single_waypoint(saved.args.get("steps"), allow_radius=True)
                 if previous and previous == dict(waypoint, dimension=previous.get("dimension")):
                     steps = [previous]
             if saved is None and isinstance(steps, list):
+                if skills.busy:
+                    return {"request_id": rid, "status": "rejected", "terminal": True,
+                            "reason": "skill_sequence_active_use_numen_queue", "retry_allowed": False,
+                            "dispatch_skipped": True, "nextCheck": "当前技能仍在执行，等它结束。不重发，也不用查历史行走单。"}
                 if blocked := craft_conflict(journal, body_id, rid, steps=steps):
+                    # A stopped RPC may leave just that output uncertain. Require
+                    # a separate, single recipe and fresh idle on the same lease.
+                    recipe_port = body.port
+                    recipe_pin = independent_recipe(recipe_port, steps)
+                    if not recipe_pin or not await idle_sample():
+                        return blocked
+                if blocked := use_conflict(body.port, skills.latest, rid, steps=steps):
                     return blocked
                 moves = any(isinstance(s, dict) and s.get("skill") == "goto" for s in steps)
                 target = None
@@ -653,6 +989,9 @@ async def serve(file):
                     return blocked
 
             def can_submit():
+                if recipe_pin and (recipe_port is not body.port or actions_in_flight or skills.busy
+                                   or not owns_social_body() or recipe_pin != independent_recipe(recipe_port, steps)):
+                    return False
                 if pinned:
                     port, generation, world, anchors = pinned
                     if (port is not body.port or generation != port.generation() or not owns_social_body()
@@ -696,6 +1035,7 @@ async def serve(file):
         if not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid):
             raise ValueError("invalid_request_id")
         if op == "result":
+            refresh_sale(rid)
             original = journal.receipt(body_id, rid)
             action = saved_action(rid)
             if action is None or action.request_id != rid:
@@ -717,9 +1057,24 @@ async def serve(file):
                     original = latest
                 return {**receipt_view(action, original or
                          {"request_id": rid, "status": "unknown", "terminal": False}), "retry_allowed": False}
+            if (waiting := returns.waiting()) and waiting.rid == rid:
+                await refresh_return()
+                proof = returns.released()
+                return {**receipt_view(action, original), "retry_allowed": False,
+                        **({"returnOccupancy": proof, "nextCheck":
+                            ("核验时本人已在原场次战斗区，勿重复回场。此为历史观测，按最新现场自保，核对威胁和血量。"
+                             if proof["state"] == "participation_observed" else
+                             "这场挑战已结束，回场效果未知。不要再发这笔回场，可重新查看身体与任务进度。")}
+                           if proof else {})}
+            old_column = (action.name == DIRECT_WALK and original and original.status == "unknown"
+                          and action.args.get("column") is True)
+            # A different active action cannot prove or disprove the old
+            # walk. Keep its stop witness for the next *fresh* idle check.
+            if old_column and (actions_in_flight or skills.busy):
+                return {**receipt_view(action, original), "retry_allowed": False,
+                        "nextCheck": "当前身体正在执行另一项操作。原行走结果不明，不重发，也不反复轮询。"}
             with in_flight():
-                if (action.name == DIRECT_WALK and original and original.status == "unknown"
-                        and action.args.get("column") is True):
+                if old_column:
                     # A matching old launch + two confirmed stops is not a
                     # terminal. Never round-trip it through journal.settle().
                     stopped_levels.pop(rid, None)
@@ -739,8 +1094,8 @@ async def serve(file):
                     result = gameplay_receipt(action, await body.result(rid), body_id)
                 # Restoring a request in a fresh adapter can return an empty
                 # unknown. Do not overwrite a durable walk fingerprint with it.
-                if (action.name in (DIRECT_WALK, CRAFT) and original and not original.terminal
-                        and result.status == "unknown" and original.data and (not result.data or action.name == CRAFT)):
+                if (action.name in (DIRECT_WALK, CRAFT, USE) and original and not original.terminal
+                        and result.status == "unknown" and original.data and (not result.data or action.name in (CRAFT, USE))):
                     result = original
                 if result != original:
                     result = settle_once(result, team=team_travel(action))
@@ -870,6 +1225,18 @@ async def serve(file):
                         skipped = skipped_travel(action, original_id, recovered, retry_after_ms)
                         journal.settle(body_id, skipped)
                     return receipt_view(action, skipped)
+                if (goal[0] == "command:cast prospect" and retry_after_ms and receipt
+                        and (receipt.data or {}).get("kind") == "prospect_scan"):
+                    return {"request_id": rid, "status": "rejected", "terminal": True,
+                            "previous_request_id": original_id, "reason": "prospect_interval",
+                            "dispatch_skipped": True, "retry_allowed": False, "retry_after_ms": retry_after_ms,
+                            "nextCheck": "各矿种共用探测间隔。此单未发送，先按上次线索行动或寻找安全矿道。"}
+                if (goal[0].startswith("command:cast ") and retry_after_ms and receipt
+                        and receipt.status == "rejected" and (receipt.data or {}).get("reason") == "cooldown"):
+                    return {"request_id": rid, "status": "rejected", "terminal": True,
+                            "previous_request_id": original_id, "reason": "cooldown", "dispatch_skipped": True,
+                            "retry_allowed": False, "retry_after_ms": retry_after_ms,
+                            "nextCheck": "仍在冷却，本次没有发出施法。先做其他安全行动，勿反复查技能或原单。"}
                 previous = receipt_view(original_action, receipt) if receipt else {
                     "request_id": original_id, "status": "unknown", "terminal": False,
                 }
@@ -882,7 +1249,7 @@ async def serve(file):
                         "dispatch_skipped": True, "retry_allowed": False, "retry_after_ms": retry_after_ms,
                         "next_safe_read": "numen_result",
                         **({"next_safe_command": next_cmd} if next_cmd else {})}
-        if target and (skipped := invalid_destination(action, target)):
+        if skipped := invalid_destination(action, target):
             attempts.record_skip(action, skipped)
             return receipt_view(action, skipped)
         if skills.busy and verb != "stop":
@@ -929,6 +1296,20 @@ async def serve(file):
                                                  inspection_read=action if inspection(action) else None,
                                                  sequence=verb == "move" and not column):
                 return blocked
+        if team:
+            # Never treat a stored destination as current team presence.
+            before = attempts.original(TEAM_GOAL)
+            port = body.port
+            generation = port.generation()
+            with in_flight():
+                skipped = await already_met(body, attempts, action)
+            if (port is not body.port or generation != port.generation() or before != attempts.original(TEAM_GOAL)
+                    or control.state() != "ready" or skills.busy or actions_in_flight):
+                return {"request_id": rid, "status":"rejected", "terminal":True,
+                        "reason":"meeting_context_changed", "dispatch_skipped":True, "retry_allowed":False}
+            if skipped:
+                attempts.record_skip(action, skipped)
+                return receipt_view(action, skipped)
         journal.begin(body_id, action)
         if column:
             columns.pending.add(rid)
@@ -954,8 +1335,43 @@ async def serve(file):
                     data["speech"] = scope.reference(rid, data)
                 result = result.model_copy(update={"data": data})
             result = settle_once(result, team=team)
+            if (result.status == "unknown" and result.verb == "command" and owns_social_body()
+                    and actions_in_flight == {asyncio.current_task()} and not skills.busy):
+                result = reconcile_sale(body.port, attempts, rid) or result
+            if verb == "stop" and result.terminal and result.status == "completed":
+                # A confirmed stop rotates the native task window. It can prove
+                # that an interrupted meal ended without needing a reconnect.
+                # Never issue a stop for this purpose or replay a pending action.
+                try:
+                    await reconcile_finished_meal(
+                        skills, lambda: owns_social_body() and actions_in_flight == {asyncio.current_task()})
+                except Exception:
+                    print("Meal verification is still pending. Do not replay.", file=sys.stderr)
+                try:
+                    await reconcile_finished_attack(
+                        skills, lambda: owns_social_body() and actions_in_flight == {asyncio.current_task()})
+                except Exception:
+                    print("Original combat verification is pending. Do not replay.", file=sys.stderr)
+                # This is only the operator/agent's own confirmed halt. Never issue
+                # a stop in order to collect this proof or restart interrupted steps.
+                try:
+                    port = body.port
+
+                    def after_halt():
+                        return (owns_social_body() and not skills.busy and body.port is port
+                                and actions_in_flight == {asyncio.current_task()} and skills.journal is port.action_journal)
+                    if after_halt():
+                        candidates = set(landings)
+                        if skills.latest:
+                            candidates.add(skills.latest)
+                        for key in await reconcile_ended_walk(port, candidates, after_halt):
+                            landings.pop(key, None)
+                except Exception:
+                    print("Original walk end unavailable. Do not replay.", file=sys.stderr)
             if result.status == "accepted":
                 body.watch_native(action, result)
+            elif result.status == "unknown" and action.verb == "attack":
+                body.notice_attack(missed_attack(journal, body_id))
             if action.verb == "command" and result.status == "rejected" and isinstance(result.data, dict) and result.data.get("reason") == "insufficient_balance":
                 attempts.remember(SHOP_BROKE_GOAL, rid)
             return receipt_view(action, result)
@@ -972,16 +1388,45 @@ async def serve(file):
 
     async def on_attached():
         if owns_social_body() and not actions_in_flight and not skills.busy:
+            from spell_read import reconcile_cast_refusals
+            from tracked_travel import reconcile_downed_travel
+            body.notice_attack(missed_attack(journal, body_id))
+            await on_poll()
+            reconcile_cast_refusals(body.port, attempts)
+            reconcile_downed_travel(body.port, attempts)
+            refresh_sale()
             await refresh_travel(attached=True)
+            await refresh_return()
             try:
                 await reconcile_finished_meal(skills, lambda: owns_social_body() and not actions_in_flight)
             except Exception:
                 print("Meal verification is still pending. Do not replay.", file=sys.stderr)
             try:
+                await reconcile_finished_attack(skills, lambda: owns_social_body() and not actions_in_flight)
+            except Exception:
+                print("Original combat verification is pending. Do not replay.", file=sys.stderr)
+            try:
+                await reconcile_finished_find(skills, lambda: owns_social_body() and not actions_in_flight)
+            except Exception:
+                print("Search verification is still pending. Do not replay.", file=sys.stderr)
+            try:
                 await skills.reconcile_last_walk()
             except Exception:
                 # The unchanged pending journal still blocks idle recovery.
                 print("Last walk could not be reconciled. Check the original receipt.", file=sys.stderr)
+
+            try:
+                port = body.port
+
+                def clear():
+                    return (owns_social_body() and not skills.busy and body.port is port
+                            and not actions_in_flight and skills.journal is port.action_journal)
+                if clear():
+                    restore_landings()
+                    for key in await reconcile_ended_walk(port, landings, clear):
+                        landings.pop(key, None)
+            except Exception:
+                print("Walk end proof unavailable. Retain original route restrictions.", file=sys.stderr)
 
             # A merchant can take longer than the transport timeout. Recover
             # only original results before publishing ready, never a new action.

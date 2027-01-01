@@ -10,7 +10,7 @@ import time
 
 from agent_mc_harness.body.hosted_mcp import HostedMcpPort
 from agent_mc_harness.body.native_tasks import HOSTED_STOP, background_task
-from minecraft_skills import DIRECT_WALK, bounded_goto_code, validate_column
+from minecraft_skills import DIRECT_WALK, bounded_goto_code, hosted_walk_pending, validate_column
 
 
 class UnresolvedColumns:
@@ -18,6 +18,13 @@ class UnresolvedColumns:
     def __init__(self, journal, body):
         self.journal, self.body = journal, body
         self._stops = {}
+        # Terminal notifications can arrive after the original query budget.
+        # Retain a bounded hint for the same controller; it is not a receipt.
+        self._settled = {}
+        # Eligibility for a single lookup after a new, independently confirmed
+        # halt. This alone never releases anything, even on the current lease.
+        self._seen = set()
+        self._reads = {}
         self._stop_check = None
         self._inspection = None
         self.pending = {rid for rid, in journal.db.execute(
@@ -32,12 +39,18 @@ class UnresolvedColumns:
             if receipt and receipt.terminal and receipt.status != "unknown":
                 self.pending.discard(rid)
                 self._stops.pop(rid, None)
+                self._reads.pop(rid, None)
+                self._seen.discard(rid)
                 continue
             yield rid
 
     def restore(self):
         """Only identity and target, never transfer an earlier seat's occupancy decision."""
         self._stops.clear()
+        self._settled.clear()
+        self._reads.clear()
+        self._seen.clear()
+        self._stop_check = None
         self._inspection = None
         rows = []
         for rid in self.outstanding():
@@ -51,30 +64,103 @@ class UnresolvedColumns:
                 break  # the bridge still enforces the entire set
         return rows
 
-    def conflict(self, target):
+    def conflict(self, target, *, margin=0):
         validate_column(target)
+        if type(margin) is not int or not 0 <= margin <= 4:
+            raise ValueError("invalid arrival footprint")
         for rid in self.outstanding():
             original = self.journal.action(self.body, rid)
             if not original or original.request_id != rid or original.verb != "move" or original.name != DIRECT_WALK:
                 return rid
             validate_column(original.args)
             # Changing the level must not turn a replay into independent work.
-            if max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4:
+            if max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4 + margin:
                 return rid
         return None
+
+    async def reconcile_delayed(self, body, current):
+        """Mirror a finished, local column walk to its original pending row.
+
+        The inline wait may end before there is even a native task number.
+        Bind the exact program and live task window. Never query remote tasks
+        from this path, release unknown walks, or infer a three-dimensional goal.
+        """
+        port = body.port
+        generation = lease(port)
+        if (not generation or not current() or port.body != self.body or port.ledger.body != self.body
+                or not port.task_connection or port.action_journal is not self.journal):
+            return
+        for rid in tuple(self.outstanding()):
+            original = self.journal.receipt(self.body, rid)
+            if (not original or original.status != "accepted" or original.request_id != rid
+                    or original.verb != "move" or original.retry_allowed or original.execution_id is not None):
+                continue
+            action = self.journal.action(self.body, rid)
+            if (not action or action.request_id != rid or action.name != DIRECT_WALK
+                    or action.args.get("column") is not True or not hosted_walk_pending(action, original)
+                    or original.data != {"reason": "walk_in_progress", "originalRequestId": rid,
+                                         "targetReached": False, "nextSafeRead": "result"}):
+                continue
+            cached = port.ledger.get(rid, port.task_connection)
+            if not cached or cached["status"] not in ("completed", "failed", "rejected", "cancelled"):
+                continue
+            code = bounded_goto_code(action.args, direct=True)
+            signature = hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
+            if cached["data"] != {"fingerprint": signature, "connection": port.task_connection}:
+                continue
+            # HostedMcpPort.result returns a terminal ledger row *before* any RPC.
+            raw = await port.result(rid)
+            if (raw.status != cached["status"] or raw.text != cached["text"]
+                    or raw.data != cached["data"] or raw.execution_id != cached["execution_id"]):
+                return
+            # A direct move is projected exactly as in SkillsBody._do_act.
+            # Late task numbers are absent from the original local placeholder.
+            final = body.receipt(rid, "move", raw.status, raw.text[:4000],
+                                 data=raw.data, execution_id=raw.execution_id)
+            if (body.port is not port or not current() or generation != lease(port)
+                    or self.journal.receipt(self.body, rid) != original or self.journal.action(self.body, rid) != action
+                    or self.journal is not port.action_journal or port.ledger.get(rid, port.task_connection) != cached
+                    or final.request_id != rid or final.verb != "move" or final.status != cached["status"]
+                    or not final.terminal or final.retry_allowed or final.execution_id != cached["execution_id"]
+                    or final.text != cached["text"][:4000] or final.data != cached["data"]):
+                return
+            self.journal.settle(self.body, final)
+            self._settled[rid] = generation
+            if len(self._settled) > 16:
+                del self._settled[next(iter(self._settled))]
+            return  # bounded to one new result per normal idle check
+
+    def finished_hints(self, port):
+        generation = lease(port)
+        return [rid for rid, fence in self._settled.items() if generation and fence == generation]
 
     async def check_result(self, port, action, receipt):
         """Only the original result path can certify a stop. Do not cache native idle."""
         rid = action.request_id
         if rid not in self.pending:
             return None
-        self._stops.pop(rid, None)
+        # The old launch, its two explicit stops and the current native queue
+        # are different facts. A busy body or a timeout of the *idle* probe
+        # does not invalidate a verified launch, but still forbids dispatch.
+        marker = self._reads[rid] = object()
         generation = lease(port)
         if not generation:
+            # No result read was attempted. Any later use will require the
+            # same lease again, plus fresh checks of both journals and queue.
             return None
-        proof = await walk_occupancy(port, action, receipt)
-        if proof and generation == lease(port):
-            self._stops[rid] = (generation, action, receipt)
+        self._stops.pop(rid, None)
+        if (port.body != self.body or port.action_journal is not self.journal
+                or receipt != self.journal.receipt(self.body, rid)):
+            return None
+        bound = await _original_launch(port, action, receipt, generation)
+        if (not bound or marker is not self._reads.get(rid) or rid not in self.pending
+                or generation != lease(port) or receipt != self.journal.receipt(self.body, rid)):
+            return None
+        self._seen.add(rid)
+        exact = self._stops[rid] = (generation, action, receipt, bound)
+        proof = await _released(port, action, generation, bound)
+        if (proof and marker is self._reads.get(rid) and self._stops.get(rid) is exact
+                and generation == lease(port) and receipt == self.journal.receipt(self.body, rid)):
             return proof
         return None
 
@@ -89,7 +175,7 @@ class UnresolvedColumns:
         known = self._stops.get(rid)
         # A restart must still obtain its first proof via the explicit original
         # result path. Only recheck a prior proof invalidated by a later halt.
-        if not known or known[0] == generation:
+        if rid not in self._seen or (known and known[0] == generation):
             return None
         head = self.journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1",
                                        (self.body,)).fetchone()
@@ -144,6 +230,12 @@ class UnresolvedColumns:
                 and self._inspection == (key, shadow)):
             return facts
 
+    def checked(self, rid, port):
+        # May only explain a refusal. Never sufficient to grant a new action.
+        item = self._stops.get(rid)
+        return bool(item and item[0] == lease(port) and item[2] == self.journal.receipt(self.body, rid)
+                    and fenced_launch(port, item[1]) == item[3])
+
     async def idle(self, port):
         """Revalidate the lease, world and native queue without polling old task results."""
         generation = lease(port)
@@ -153,7 +245,7 @@ class UnresolvedColumns:
         def certified(rid):
             known = self._stops.get(rid)
             return (known and known[0] == generation and self.journal.receipt(self.body, rid) == known[2]
-                    and fenced_launch(port, known[1]))
+                    and fenced_launch(port, known[1]) == known[3])
         if not all(certified(rid) for rid in pending):
             return None
         worlds = {self._stops[rid][1].args["dimension"] for rid in pending}
@@ -372,15 +464,14 @@ async def native_idle(port, generation, *, stopped_worlds=()):
         return None
 
 
-async def walk_occupancy(port, action, receipt):
-    """Optional live result annotation, never a journal update or license to retry."""
+async def _original_launch(port, action, receipt, generation):
+    """Match the exact historical command in both journals and at its native result endpoint."""
     if (action.name != DIRECT_WALK or not action.args.get("column") or receipt.request_id != action.request_id
             or receipt.verb != "move" or receipt.status != "unknown" or receipt.terminal or receipt.retry_allowed
             or not isinstance(port, CorticoHostedPort)):
         return None
 
-    generation = lease(port)
-    if not generation:
+    if not generation or generation != lease(port):
         return None
     try:
         bound = fenced_launch(port, action)
@@ -391,13 +482,27 @@ async def walk_occupancy(port, action, receipt):
             original = port.mapped(await port.rpc("result", id=rid), rid)
             if original.status != "accepted" or (original.execution_id, original.text) != bound:
                 return None
-            facts = await native_idle(port, generation, stopped_worlds=(action.args["dimension"],))
-            if not facts or fenced_launch(port, action) != bound:
-                return None
+            if generation == lease(port) and fenced_launch(port, action) == bound:
+                return bound
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, sqlite3.Error):
+        return None
+
+
+async def _released(port, action, generation, bound):
+    rid = action.request_id
+    facts = await native_idle(port, generation, stopped_worlds=(action.args["dimension"],))
+    if not facts or generation != lease(port) or fenced_launch(port, action) != bound:
         return None
     proof = dict(state="released", reason="confirmed_stop", requestId=rid,
                  target=dict(action.args), effects="unknown")
     if facts["worldKey"] != action.args["dimension"]:
         proof["currentWorldKey"] = facts["worldKey"]
     return proof
+
+
+async def walk_occupancy(port, action, receipt):
+    """Optional live result annotation, never a journal update or license to retry."""
+    generation = lease(port)
+    bound = await _original_launch(port, action, receipt, generation)
+    if bound:
+        return await _released(port, action, generation, bound)

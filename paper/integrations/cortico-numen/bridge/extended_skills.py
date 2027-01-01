@@ -267,6 +267,57 @@ def trade_preview(lines):
     return {"entityId": headers[0][0], "offers": offers, "effectsApplied": False}
 
 
+# A hosted Lua job can yield at fight.attack. In that case the task event,
+# not the suspended Lua tail, is the final result. This is the literal single
+# target tally from AttackCompanionTask, never a substring of chat or stdout.
+DEFEATED_ONE = ("defeated 1/1 requested entities; what they dropped lies on the ground: "
+                "`numen_hosted.work.collect()` picks it up")
+COMBAT_FINISHED = "Native combat reported the selected target defeated."
+
+
+def combat_task_evidence(task):
+    return dict(nativeStatus="completed", toolkitOutcome="completed", targetDefeated=True,
+                proof="native_single_target_finish", executionId=task, effectsPossible=True)
+
+
+def measured_combat_task(port, action, raw):
+    """Accept only a terminal for this generated attack in the live task window.
+
+    Closed windows require the paired stop/lease proof, never a reissued call.
+    Do not infer looting, quest progress, a particular last hit or a room clear.
+    """
+    if (raw.status != "completed" or raw.text != DEFEATED_ONE or not raw.execution_id
+            or not re.fullmatch(r"t[0-9]+", raw.execution_id) or action.name != EXTENDED):
+        return None
+    import hashlib
+    import json
+    import sqlite3
+    from fenced_walk import lease
+    from toolkit import program
+    try:
+        args = action.args["arguments"]
+        rid = action.request_id
+        if (not lease(port) or not rid or port.body != port.cfg["bodyId"] or port.body != port.ledger.body
+                or action != extended_action({"skill":"attack", "target":args["target"]}, rid)
+                or port.action_journal.action(port.body, rid) != action):
+            return None
+        code = program("inventory_actions", args)
+        signature = hashlib.sha256(json.dumps(["lua", {"code":code}], sort_keys=True).encode()).hexdigest()
+        window = port.task_connection
+        if (not window or raw.data != {"connection":window, "fingerprint":signature}
+                or port.ledger.get(rid, window) != dict(status="completed", text=DEFEATED_ONE,
+                                                       execution_id=raw.execution_id, data=raw.data)):
+            return None
+        db = port.ledger.db
+        if (db.execute("SELECT COUNT(*) FROM calls WHERE body=? AND epoch=? AND task=?",
+                       (port.body,window,raw.execution_id)).fetchone()[0] != 1
+                or db.execute("SELECT 1 FROM early_task_finishes WHERE request=?", (rid,)).fetchone()):
+            return None
+        return replace(raw, text=COMBAT_FINISHED, data=combat_task_evidence(raw.execution_id))
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, sqlite3.Error):
+        return None
+
+
 def measured_extended(raw, method=None):
     if raw.status != "completed":
         if raw.status in ("failed","rejected","cancelled"):

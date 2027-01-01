@@ -26,6 +26,34 @@ function active() {
   return p;
 }
 
+test('only the live parent of a matching table operation can wait on its result event',()=>{
+  for (const skill of ['craft','use']) {
+    const p=new NumenTurnPoll();
+    p.bind(body);
+    const submit={...sent,steps:[{skill}]};
+    const waitingForCall={event:'numen.skill_result',parentId:id,childId:stepId(1),stepIndex:0,
+      generation:'c'.repeat(64),worldKey:world,skill};
+    const child={skill,request_id:stepId(1),status:'unknown'};
+    const parent={...accepted,outcomes:[child],waitingForCall};
+    assert.equal(run(p,read,parent),undefined);
+    run(p,submit,accepted);
+    const signal=run(p,read,parent);
+    assert.equal(signal?.pendingEventKey?.length,64);
+    assert.deepEqual(run(p,{op:'skill_status'},parent),signal);
+    assert.deepEqual(run(p,{op:'result',request_id:id},parent),signal);
+    for(const change of [{parentId:'other_parent'},{childId:stepId(2)},{stepIndex:1},{skill:'goto'},
+      {generation:'d'.repeat(64)},{event:'wrong'},{worldKey:'minecraft:aincrad'}])
+      assert.equal(run(p,read,{...parent,waitingForCall:{...waitingForCall,...change}}),undefined);
+    for(const change of [{outcomes:[]},{outcomes:[{...child,status:'rejected'}]},{steps_completed:1},
+      {waitingForCall:null},{waitingForCall:undefined},{reason:'uncertain'}])
+      assert.equal(run(p,read,{...parent,...change}),undefined);
+    assert.equal(run(p,read,parent,5001),undefined);
+    assert.equal(run(p,{op:'result',request_id:stepId(1)},parent),undefined);
+    p.ended({...parent,status:'failed',terminal:true});
+    assert.equal(run(p,read,parent),undefined);
+  }
+});
+
 test('new authorized sequence only subscribes to a native result of the matching running parent',()=>{
   const p = active();
   const r = run(p,read,running);
@@ -177,4 +205,56 @@ test('empty stock has one per-body read key; failed, skipped, stale and quote ca
   assert.equal(run(p,op,r,5001),undefined);
   p.bind('second-body');
   assert.notDeepEqual(run(p,op,r),key);
+});
+
+test('matched read-only command can rotate repeated choices, never yields or settles the missing ticket',()=>{
+  const p=new NumenTurnPoll();
+  p.bind(body);
+  const tid='d0a07104-2cc8-5bdf-9cb6-3545bb2ef5f2';
+  const op={op:'act',verb:'command',request_id:id,args:{line:'/mycli goto result '+tid}};
+  const raw={schemaVersion:1,requestId:tid,status:'unknown',reason:'request_not_found',
+    terminal:false,retryable:false,nextRead:'ignored'};
+  const text=(data:object={})=>'MC_TRAVEL_REQUEST '+JSON.stringify({...raw,...data});
+  const r={request_id:id,verb:'command',status:'completed',terminal:true,retry_allowed:false,
+    text:text(),data:{id,state:'partial'}};
+  const unmodified=JSON.stringify(r);
+  const signal=run(p,op,r)!;
+  assert.deepEqual(Object.keys(signal),['repeatReadKey']);
+  assert.match(signal.repeatReadKey!,/^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(r),unmodified);
+  const next='request_abcdef';
+  assert.deepEqual(run(p,{...op,request_id:next},{...r,request_id:next,data:{...r.data,id:next}}),signal);
+  assert.deepEqual(run(p,{...op,args:{line:op.args.line+' --json'}},r),signal);
+  for (const patch of [{requestId:id},{schemaVersion:2},{terminal:true},{status:'pending'},
+      {status:'arrived'},{retryable:true},{reason:'other'},{arrival:{}},{spentMana:6}])
+    assert.equal(run(p,op,{...r,text:text(patch)}),undefined);
+  for(const patch of [{request_id:'request_other'},{dispatch_skipped:true},{retry_allowed:true},
+    {data:{...r.data,id:next}},{data:{...r.data,message:'unparsed'}},{terminal:false},
+    {text:'MC_TRAVEL_REQUEST {'},{text:text()+'\n'+text()},{text:'[玩家] '+text()},
+    ...['failed','blocked_by_safety','rejected','accepted','unknown'].map(status=>({status}))])
+    assert.equal(run(p,op,{...r,...patch}),undefined);
+  for(const line of ['/mycli goto village','/mycli locate tp test','/mycli goto result '+tid+' yes',
+      '/mycli goto result bad','/mycli goto result '+tid.slice(0,-1)+'3'])
+    assert.equal(run(p,{...op,args:{line}},r),undefined);
+  assert.equal(run(p,op,r,5001),undefined);
+  assert.equal(run(active(),op,r),undefined);
+  p.bind('fresh');
+  assert.notDeepEqual(run(p,op,r),signal);
+});
+
+test('skill hint requires a matching skill info read and never covers casts or learning',()=>{
+  const p=new NumenTurnPoll();
+  p.bind(body);
+  const op={op:'act',verb:'command',request_id:id,args:{line:'/mycli skills info blink'}};
+  const r={request_id:id,verb:'command',status:'completed',terminal:true,retry_allowed:false,
+    text:'[技能] 闪现术（blink）',data:{id,state:'partial'}};
+  const signal=run(p,op,r)!;
+  assert.deepEqual(Object.keys(signal),['repeatReadKey']);
+  assert.deepEqual(run(p,op,r),signal);
+  for(const line of ['/mycli skills info feather','/mycli skills learn blink','/mycli cast blink',
+      '/mycli skills info blink extra','/mycli journal --json'])
+    assert.equal(run(p,{...op,args:{line}},r),undefined);
+  assert.equal(run(p,op,{...r,text:'[玩家] [技能] 闪现术（blink）'}),undefined);
+  assert.equal(run(p,{...op,verb:'chat'},r),undefined);
+  assert.equal(run(p,{...op,args:{...op.args,foo:true}},r),undefined);
 });

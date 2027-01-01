@@ -1,13 +1,15 @@
 """Body-scoped rendezvous. Team travel is synchronous, unlike waypoint travel."""
 from __future__ import annotations
 
+from datetime import datetime
 import json
+import math
 import re
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from agent_mc_harness.body import adventure
 from agent_mc_harness.body.base import rendezvous_arrival
-from agent_mc_harness.models import ActionReceipt
+from agent_mc_harness.models import ActionReceipt, BodyAction
 
 
 TEAM_GOAL = "command:locate:tp"
@@ -47,9 +49,16 @@ OFFER_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 ENTRY_LINE = re.compile(r"/?mycli dungeon enter ([a-z0-9_]{1,48})(?: --confirm (" + OFFER_ID + r"))?(?: --json)?")
 
 
+DUNGEON_STATUS = re.compile(r"/?mycli dungeon status(?: ([a-z0-9_]{1,48}))?(?: --json)?")
+
+
 def structured_command(action):
     # Keep the original intent and ID in dispatch. Only request richer output
     # where both grammars have the same semantics (传送 is legacy-only).
+    if action.verb == "command" and DUNGEON_STATUS.fullmatch(line := action.args["line"]):
+        # Plain status used to describe the rescue checkpoint but omit the next room.
+        if not line.endswith(" --json"):
+            return action.model_copy(update={"args": {"line": line + " --json"}})
     if action.verb == "command" and ENTRY_LINE.fullmatch(line := action.args["line"]):
         # The GUI offer is invisible to a hosted body. Ask for the same
         # server decision in JSON. Never choose, invent or submit a token.
@@ -178,3 +187,138 @@ def team_delay(receipt):
         return retry_seconds({"reason": "cooldown", "retryAfterSeconds": int(wait[1]) if wait else None})
     return next((retry_seconds(item["value"]) for item in evidence.get("records", [])
                  if item.get("type") == "MC_LOCATE" and isinstance(item.get("value"), dict)), 0)
+
+
+# A prior arrival is a reason to take a fresh look, never evidence of current proximity.
+REVISIT_SECONDS = 120
+NEARBY_RADIUS = 2.5
+
+
+def _when(value):
+    if isinstance(value, str):
+        try:
+            t = datetime.fromisoformat(value)
+            if t.tzinfo is not None:
+                return t.timestamp()
+        except (OverflowError, ValueError, OSError):
+            pass
+    return float("-inf")
+
+
+def _target(action):
+    if not team_travel(action):
+        return None
+    if action.verb == "command":
+        return locate_target(action.args.get("line", ""))
+    return action.args.get("targetUuid") if action.args.get("kind") == "meet_character" else action.args.get("peer")
+
+
+def _prior_arrival(attempts, action):
+    key = _target(action)
+    if not isinstance(key, str) or key.casefold() == "nearest":
+        return None
+    slot = attempts.original(TEAM_GOAL)
+    if not slot or not 0 <= attempts.clock() - slot[1] <= REVISIT_SECONDS:
+        return None
+    rid, _ = slot
+    previous = attempts.journal.receipt(attempts.body_id, rid)
+    if not previous or previous.request_id != rid or previous.status != "completed" or not previous.terminal:
+        return None
+    data = previous.data or {}
+    row = data.get("receipt")
+    if data.get("kind") != "gameplay_command" or not isinstance(row, dict) or row.get("type") != "MC_LOCATE":
+        proof = data.get("adventure") or {}
+        if proof.get("effect") != "confirmed" or proof.get("kind") != "meet_character":
+            return None
+        recorded = [r.get("value") for r in proof.get("records", ()) if isinstance(r, dict) and r.get("type") == "MC_LOCATE"]
+        if len(recorded) != 1 or not isinstance(recorded[0], dict):
+            return None
+        row = recorded[0]
+    uid = _uuid(row.get("targetUuid"))
+    if (not uid or uid != row["targetUuid"] or row.get("ok") is not True or row.get("legacy")
+            or not 0 <= attempts.clock() - _when(row.get("sampledAt")) <= REVISIT_SECONDS
+            or not _structured([json.dumps(row)], uid, attempts.body_id)):
+        return None
+    # Names can be reassigned. Require the server to resolve a name again
+    # below, even when the previous action used the same exact account.
+    if key != uid and not re.fullmatch(r"[A-Za-z0-9_]{1,16}", key):
+        return None
+    return rid, uid, key, row["targetPosition"], row["actualPosition"]
+
+
+def _point(value):
+    point = [value.get(axis) for axis in "xyz"]
+    return point if all(type(v) in (int, float) and math.isfinite(v) for v in point) else None
+
+
+def _together(row, prior, actor, pose, start, now):
+    _, uid, key, last, _ = prior
+    if (not isinstance(row, dict) or row.get("actorUuid") != actor or row.get("action") != "info"
+            or row.get("ok") is not True or type(row.get("schemaVersion", 1)) is not int
+            or row.get("schemaVersion", 1) != 1 or not start <= _when(row.get("sampledAt")) <= now <= start+3):
+        return False
+    c = row.get("character")
+    if (not isinstance(c, dict) or c.get("uuid") != uid or c.get("live") is not True
+            or c.get("kind") != "player" or c.get("sameWorld") is not True
+            or c.get("dimension") != last["dimension"] or key not in (uid, c.get("name"))
+            or type(c.get("distance")) not in (float, int) or not 0 <= c["distance"] <= NEARBY_RADIUS):
+        return False
+    a, b, p = _point(c), _point(last), _point(pose)
+    return bool(a and b and p and math.dist(a,b) <= .25 and abs(a[1]-p[1]) <= 1.05
+                and math.dist(a,p) <= NEARBY_RADIUS and abs(math.dist(a,p)-c["distance"]) <= .25)
+
+
+async def already_met(body, attempts, action):
+    """Only a stationary, already visited peer and a fresh safe scene can suppress a duplicate spell."""
+    prior = _prior_arrival(attempts, action)
+    if not prior:
+        return None
+    rid, uid, key, last, landing = prior
+    port = body.port
+    generation = port.generation()
+    start = attempts.clock()
+    observed = await body.snapshot()
+    facts = observed.raw.get("facts", {})
+    scope = body.observation_scope(observed)
+    # HostedEdition.facts returns body.blockPosition(), i.e. the *corner*
+    # of the feet cell, not the point used by MC_LOCATE for distance.
+    # The last measured landing is a consistency witness only when this
+    # controller still observes that exact cell. A fresh, independent
+    # server distance (including the same target UUID) is still mandatory.
+    witness = observed.position
+    if (observed.position and (point := _point(landing)) and (cell := _point(observed.position))
+            and facts.get("position") == cell and all(type(n) is int for n in facts["position"])
+            and cell == [math.floor(n) for n in point]):
+        witness = landing
+    if (scope.get("worldKey") != last["dimension"] or scope.get("instanceId") or observed.life_state != "alive"
+            or observed.health != observed.max_health or not observed.health or not observed.position
+            or facts.get("workPending") is not False or type(facts.get("sampledAt")) is not int
+            or not math.floor(start*1000) <= facts["sampledAt"] <= attempts.clock()*1000
+            or observed.raw.get("battlefield", False) is not None or observed.entities
+            or not (pos := _point(witness)) or not (old := _point(last))
+            or math.dist(pos,old) > NEARBY_RADIUS or body.port is not port or generation != port.generation()):
+        return None
+    # Resolve the requested account with the normal read-only, viewer-scoped lookup.
+    line = f"/mycli locate info {key} --json"
+    query = BodyAction(verb="command", request_id="qp_" + uuid4().hex, args={"line": line})
+    result = await body.act(query)
+    if (result.request_id != query.request_id or result.verb != "command" or result.status != "completed" or not result.terminal
+            or body.port is not port or generation != port.generation()
+            or prior != _prior_arrival(attempts, action)):
+        return None
+    from gameplay import _stdout
+    records = [item[10:] for item in _stdout(result.text) if item.startswith("MC_LOCATE ")]
+    if len(records) != 1 or ('numen_command_receipt = {command = "' + line + '",') not in result.text.partition("stdout:\n")[0]:
+        return None
+    try:
+        row = json.loads(records[0])
+    except (ValueError, RecursionError):
+        return None
+    if not _together(row, prior, attempts.body_id, witness, start, attempts.clock()):
+        return None
+    return ActionReceipt(request_id=action.request_id, verb=action.verb, status="blocked_by_safety", terminal=True,
+        text="刚刚已经会合，队友仍在身边。此次没有传送或扣魔力。等对方回应或一起在附近做事，不要反复传送、喊话或围着对方走。",
+        data={"kind":"tracked_travel_gate", "reason":"already_near_teammate", "dispatchSkipped":True,
+              "effectsApplied":False, "previousRequestId":rid, "targetUuid":uid, "evidenceId":query.request_id,
+              "distance":row["character"]["distance"], "sampledAt":row["sampledAt"],
+              "nextSafeRead":"numen_status", "nextSafeArgs":{}})

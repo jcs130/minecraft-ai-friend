@@ -229,3 +229,136 @@ class HostedTravelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((next_action["request_id"], next_action["previous_request_id"]), ("guild_new", "guild_old"))
         self.assertEqual(await self.call("guild_new", op="result"), next_action)
         self.assertEqual(len(self.calls), 1)
+
+class LocalMeeting(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from team_travel import already_met
+        self.run_gate = already_met
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.start = self.now.timestamp()
+        self.last = {**ARRIVED, "type":"MC_LOCATE", "sampledAt":datetime.fromtimestamp(
+            self.start - 40, timezone.utc).isoformat()}
+        self.old = ActionReceipt(request_id="old_meeting", verb="command", status="completed", terminal=True,
+                                 data={"kind":"gameplay_command","receipt":self.last})
+        self.checks = []
+        self.attempts = SimpleNamespace(body_id=BODY, clock=lambda:self.start,
+            original=lambda _:("old_meeting", self.now.timestamp()-40),
+            journal=SimpleNamespace(receipt=lambda actor, prior: self.old if (actor, prior)==(BODY,"old_meeting") else None))
+        self.peer = {**ARRIVED["targetPosition"], "kind":"player", "live":True, "uuid":TARGET, "name":"HostTwo",
+                     "sameWorld":True, "distance":2.5}
+        self.info = {"actorUuid":BODY, "action":"info", "ok":True, "sampledAt":self.now.isoformat(),
+                     "character":self.peer}
+        self.gen = 8
+        self.scope = {"worldKey":HERE["dimension"]}
+        self.s = SimpleNamespace(raw={"facts":{"workPending":False,"sampledAt":int(self.start*1000)}, "battlefield":None},
+            health=20,max_health=20,life_state="alive",position=HERE.copy(),entities=[])
+        async def snapshot():
+            return self.s
+        async def read(a):
+            self.assertEqual(a.verb,"command")
+            self.checks.append(a.args["line"])
+            return native(a, record(self.info))
+        self.body=SimpleNamespace(snapshot=snapshot,act=read,observation_scope=lambda snap:self.scope,
+                                  port=SimpleNamespace(generation=lambda:self.gen))
+
+    async def gate(self, line=LINE):
+        return await self.run_gate(self.body, self.attempts, body_action(line, "new_visit"))
+
+    async def test_arrived_and_still_nearby_is_not_another_arrival(self):
+        result=await self.gate()
+        self.assertEqual(self.checks,[f"/mycli locate info {TARGET} --json"])
+        self.assertEqual(result.request_id,"new_visit")
+        self.assertEqual(result.status,"blocked_by_safety")
+        self.assertEqual(result.data["reason"],"already_near_teammate")
+        self.assertTrue(result.terminal and result.data["dispatchSkipped"])
+        self.assertFalse(result.data["effectsApplied"] or result.retry_allowed)
+        self.assertEqual(result.data["previousRequestId"],"old_meeting")
+        self.assertEqual(result.data["targetUuid"],TARGET)
+        self.assertNotIn("receipt",result.data)
+
+    async def test_native_block_position_is_not_the_location_distance_origin(self):
+        # Same relative offset as three genuine one-block arrivals on 2026-12-29.
+        # The cell corner would instead measure sqrt(.5) and miss by .293.
+        for x, z in ((-544.5,-407.5), (12.5,1.5)):
+            here = {**HERE, "x":x, "z":z}
+            there = {**here, "x":x-1}
+            self.old.data["receipt"].update(actualPosition=here,targetPosition=there)
+            self.peer.update(**there, distance=1.)
+            feet = [int(x-.5), 117, int(z-.5)]
+            self.s.position = {k:float(v) for k,v in zip("xyz",feet)}
+            self.s.raw["facts"]["position"] = feet
+            result=await self.gate()
+            self.assertEqual(result.data["reason"],"already_near_teammate")
+            self.assertEqual(result.data["distance"],1.)
+            for stale in (None, [feet[0]+1,117,feet[2]], [float(v) for v in feet]):
+                with patch.dict(self.s.raw["facts"],{"position":stale}):
+                    self.assertIsNone(await self.gate())
+            for change in ({"distance":2.51},{"distance":0.2},{"uuid":OTHER},{"x":x-1.6,"distance":1.6}):
+                with patch.dict(self.peer,change):
+                    self.assertIsNone(await self.gate())
+            self.s.raw["facts"]["position"] = [feet[0]+1,117,feet[2]]
+            self.s.position["x"] += 1
+            self.assertIsNone(await self.gate())
+
+    async def test_names_and_native_meet_are_resolved_not_guessed(self):
+        self.assertTrue(await self.gate(LINE.replace(TARGET,"HostTwo")))
+        self.assertFalse(await self.gate(LINE.replace(TARGET,"HostThree")))
+        action=BodyAction(verb="native",name="adventure_action",request_id="native_meeting",
+                          args={"kind":"meet_character","targetUuid":TARGET})
+        self.assertTrue(await self.run_gate(self.body,self.attempts,action))
+        self.peer["uuid"]=OTHER
+        self.assertFalse(await self.gate(LINE.replace(TARGET,"HostTwo")))
+        self.assertTrue(all(" locate info " in l for l in self.checks))
+
+    async def test_never_use_first_visit_stale_failed_or_unknown_arrival(self):
+        for status in ("unknown","rejected","accepted","failed","blocked_by_safety"):
+            with patch.object(self,"old",self.old.model_copy(update={"status":status})):
+                self.assertFalse(await self.gate())
+        for change in ({"actorUuid":OTHER},{"targetUuid":BODY},{"legacy":True},{"arrivalConfirmed":False},
+                       {"ok":0},{"status":"refused"},{"sampledAt":"bad"},{"schemaVersion":True}):
+            with patch.dict(self.last,change):
+                self.assertFalse(await self.gate())
+        self.assertFalse(await self.gate(LINE.replace(TARGET,"nearest")))
+        self.assertFalse(await self.gate(LINE.replace(TARGET,OTHER)))
+        self.start+=125
+        self.assertFalse(await self.gate())
+        self.assertEqual(self.checks,[])
+
+    async def test_leave_combat_damage_other_world_and_busy_to_the_original_spell(self):
+        for change in ({"life_state":"dead"},{"health":17},{"position":dict(HERE,y=120)},{"entities":[{}]}):
+            key,val=next(iter(change.items()))
+            with patch.object(self.s,key,val):
+                self.assertFalse(await self.gate())
+        for change in ({"workPending":True},{"workPending":None},{"sampledAt":1}):
+            with patch.dict(self.s.raw["facts"],change):
+                self.assertFalse(await self.gate())
+        for change in ({"instanceId":"new-room"},{"worldKey":"minecraft:the_nether"}):
+            with patch.dict(self.scope,change):
+                self.assertFalse(await self.gate())
+        with patch.dict(self.s.raw,{"battlefield":{"threats":[{}]}}):
+            self.assertFalse(await self.gate())
+        self.assertEqual(self.checks,[])
+
+    async def test_decline_stale_ambiguous_or_moved_peer_evidence(self):
+        for change in ({"actorUuid":OTHER},{"action":"tp"},{"sampledAt":"bad"},{"ok":False},{"schemaVersion":2}):
+            with patch.dict(self.info,change):
+                self.assertFalse(await self.gate())
+        for change in ({"kind":"companion"},{"uuid":OTHER},{"live":False},{"sameWorld":False},
+                       {"dimension":"minecraft:aincrad"},{"distance":True},{"distance":-1},{"distance":2.6},
+                       {"distance":.2},{"x":-389.5},{"z":float("nan")},{"y":"117"}):
+            with patch.dict(self.peer, change):
+                self.assertFalse(await self.gate())
+
+    async def test_lookup_cannot_survive_rebind_wrong_command_or_read_id(self):
+        for why in ("epoch","mismatched","duplicate","command","expired"):
+            async def changed(a):
+                if why=="epoch": self.gen+=1
+                if why=="expired": self.start+=4
+                out=record(self.info)
+                if why=="duplicate": out+="\n"+out
+                if why=="mismatched": a=body_action(a.args["line"],"other_rid")
+                return native(a,out,LINE if why=="command" else None)
+            self.body.act=changed
+            self.assertFalse(await self.gate())

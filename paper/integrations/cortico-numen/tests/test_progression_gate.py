@@ -50,6 +50,31 @@ class GoalProgressTest(unittest.IsolatedAsyncioTestCase):
         outsider = ProgressGate(self.journal, "another-body")
         self.assertIsNone(outsider.inspect("exam", "inventory_basic", first))
 
+    async def test_site_cooldown_does_not_issue_a_write_or_create_a_new_timer(self):
+        site = dict(id="crypt",schemaVersion=1,commandRoot="/mycli dungeon",activityType="site_dungeon",
+                    active=False,participant=False,recipient="Test",
+                    guidance=dict(state="cooldown",reason="DUNGEON_COOLDOWN",retryAfterMs=1250),
+                    encounter=dict(cooldownMs=1250,reopensInMs=1250,joinable=False))
+        client = Readback(("MC_SITE_DUNGEON_STATE",site))
+        intent = progression_intent("/mycli dungeon start crypt")
+        refused = await inspect_progress(client,self.gate,"test_try",intent)
+        self.assertTrue(refused["dispatch_skipped"])
+        self.assertFalse(refused["retry_allowed"])
+        self.assertEqual(refused["reason"],"site_cooldown")
+        self.assertEqual(refused["retry_after_ms"],1250)
+        self.assertEqual([a.args["line"] for a in client.actions],["/mycli dungeon status crypt --json"])
+        self.assertIsNone(self.gate.inspect("dungeon","crypt",{**site,"guidance":{"state":"available"}}))
+        for k,v in (("id","another"),("recipient",None),("run","active"),("active",True),
+                    ("encounter",{**site["encounter"],"reopensInMs":0}),
+                    ("encounter",{**site["encounter"],"joinable":True}),
+                    ("guidance",{**site["guidance"],"retryAfterMs":True})):
+            self.assertIsNone(self.gate.inspect("dungeon","crypt",{**site,k:v}),k)
+        paused = dict(site,active=True,run="present",paused=True,
+                      guidance=dict(state="paused",reason="RETURN_TO_RUN"))
+        self.assertEqual(self.gate.inspect("dungeon","crypt",paused)["reason"],"dungeon_paused")
+        self.assertEqual(self.gate.inspect("dungeon","crypt",{**paused,"participant":True})["reason"],
+                         "resume_original_dungeon")
+
     def timed_out_exam(self):
         row = {"type": "status", "schemaVersion": 1, "scope": "self", "subjectUuid": "qa-body", "state": "interrupted",
                "examId": "inventory_basic", "reason": "timeout", "runId": "second",
