@@ -40,6 +40,60 @@ function meal(item='bread',when=160,world=dimension,remaining=1) {
     observedEffect('eat',world,null,reading(when-4,2),reading(when,remaining))}]};
 }
 
+it('requires the named player at the end of a lookup or a trip, including a reloaded plan',()=>{
+  const named=(n:string)=>ctx({visiblePeerDistance:id=>id===n?3:undefined});
+  for(const text of [
+    '查询 Scout_3 当前公开位置并前往会合',
+    '查明 Scout_3 的最新坐标后，再去当面碰头。',
+    '核实 Scout_3 现在的位置，然后到场汇合',
+    '前往 Scout_3 所在高地 (25,132,0) 会合',
+    '赶到 Scout_3 所在的木屋（-13，65，1）与其碰头',
+    '到达 Scout_3 所在位置后见面',
+  ]) {
+    const step={do:text,judgment:'到达后先与 Scout_3 当面会合，不独自离开'};
+    const t=board([step]);
+    for(const c of [ctx(),named('Scout_30'),{...named('Scout_3'),dimension:'minecraft:other'}]){
+      expect(mark(t,'前置补给已完成。现去查询 Scout_3 位置并会合。',c),text).toContain('会合');
+      expect(mark(t,peerNote,c),text).toContain('会合');
+      expect(progress(t),text).toBe(0);
+    }
+    act(t,{done:1});
+    expect(t.list).toHaveLength(1);
+    mark(t,peerNote,named('Scout_3'));
+    expect(progress(t),text).toBe(1);
+    expect(progress(copy(t)),text).toBe(1);
+    const actual=t.list[0]!.plan!.steps[0]!.evidence!;
+    if (!('physical' in actual)) throw Error('unwitnessed meeting');
+    delete actual.physical;
+    expect(progress(copy(t)),text).toBe(0);
+  }
+});
+
+it('does not use an earlier success or a nearby body as a receipt for a future meeting',()=>{
+  const pending='已取出补给，机关仍受阻。现去查询 Scout_3 位置并会合。';
+  const spot=ctx({visiblePeerDistance:n=>n==='Scout_3'?2:undefined});
+  const t=board([meet]);
+  for(const message of [pending,'我现在准备与 Scout_3 会合','接下来去和 Scout_3 见面','只拿到了坐标，正在前往会合点','On my way to meet Scout_3']){
+    expect(mark(t,message,spot)).toContain('会合');
+    expect(progress(t)).toBe(0);
+  }
+  mark(t,'已经和 Scout_3 当面会合，下一步一起去吃饭。',spot);
+  expect(progress(t)).toBe(1);
+});
+
+it('distinguishes an assigned meeting from directions, alternatives, multiple people and relayed plans',()=>{
+  for(const text of [
+    '查询 Scout_3 当前公开位置','查询 Scout_3 的会合地点','问 Scout_3 如何到会合点',
+    '查询 Scout_3 的坐标或前往会合','查询 Scout_3 与 Guest_9 会合的地点',
+    '前往 Scout_3 所在的木屋与队友会合','确认 Scout_3 是否愿意见面',
+    '转达“查询 Scout_3 位置并前往会合”','查询 Scout_3 位置并前往会合点查看营地',
+  ]) {
+    const t=board([{do:text,judgment:'回报查询情况'}]);
+    mark(t,'已把问路信息交给对方。');
+    expect(progress(t),text).toBe(1);
+  }
+});
+
 it('does not let possession stand for eating or a known location stand for meeting',()=>{
   const t:GoalTable={list:[]};
   expect(act(t,{add:{text:title,plan:[{do:food.do,verify:bag},meet]}})).toContain('进食');

@@ -2,6 +2,9 @@ import type { ToolOutcome } from './contracts.ts';
 
 export const GOAL_CLOSURE_CONTRACT = ' Rejected done requests are marked failed and include the missing evidence. Every request checks current conditions. Repeated rejection does not close the host decision turn or change the goal.';
 
+/** An optional reference to an existing goal, never a replacement write. */
+export type MarkGoalRejection = (existing?: {slot:number; revision?:number}) => void;
+
 export interface GoalClosureState {
   slot: number;
   identity: string;
@@ -11,9 +14,9 @@ export interface GoalClosureState {
 /** Recheck every closure and leave the next decision to the host. */
 export function createGoalClosureHandler(options: {
   state(args: Record<string, unknown>): GoalClosureState | null;
-  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string | { text: string; accepted: boolean; waitingTaskId?: number };
+  invoke(args: Record<string, unknown>, markPackRejection?: MarkGoalRejection): string | { text: string; accepted: boolean; waitingTaskId?: number };
   log(args: Record<string, unknown>, text: string): string;
-}): (args: Record<string, unknown>, markPackRejection?: () => void) => string | ToolOutcome {
+}): (args: Record<string, unknown>, markPackRejection?: MarkGoalRejection) => string | ToolOutcome {
   const rejected = new Map<number, { identity: string; fingerprint: string }>();
   return (args,markPackRejection) => {
     const before = options.state(args);

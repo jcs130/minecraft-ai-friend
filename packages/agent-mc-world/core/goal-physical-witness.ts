@@ -12,18 +12,53 @@ export type PhysicalWitness = {observedAt:number; dimension:string} & (
 );
 
 const optional = /(?:是否|可否|能否|无需|不必|取消|择一|或者|或是|待定|[?？]|\b(?:or|whether|if|optional)\b)/iu;
+// The obligation is a meeting, even if its first action is locating the
+// player. Bind only a named participant in the step, never an account in a
+// model-written progress note or a place name at a rendezvous point.
+function meetingParticipant(text:string):string|undefined {
+  const english=/^meet(?:\s+up)?(?:\s+with)?\s+([a-z0-9_]{3,16})(?:\s+in person)?[.!]?$/iu.exec(text);
+  if(english) return english[1];
+  const end=/\s*(?:当面|现场)?(?:会合|汇合|碰头|见面)[。.!]?$/u.exec(text);
+  if(!end) return;
+  const lead=text.slice(0,end.index).trim();
+  const direct=/^(?:亲自|前去|过去|到场)?(?:与|跟|和)\s*([a-z0-9_]{3,16})$/iu.exec(lead);
+  if(direct) return direct[1];
+  const lookup=/^(?:查询|查明|确认|核实|核对|查看)\s*([a-z0-9_]{3,16})\s*的?(?:(?:当前|现在|最新|实时)的?)?(?:公开)?(?:位置|坐标)/iu;
+  const located=lookup.exec(lead);
+  if(located) {
+    const travel=lead.slice(located[0].length);
+    if (/^[, ]*(?:并|然后|后|再)[, ]*(?:再)?(?:前往|去|到场|赶去)?$/u.test(travel)) return located[1];
+    return;
+  }
+  // The place following "所在" must be a location, not another addressee.
+  const destination=/^(?:前往|赶到|去往|到达)\s*([a-z0-9_]{3,16})\s*所在的?/iu.exec(lead);
+  if(!destination) return;
+  const place=lead.slice(destination[0].length).trim().replace(/(?:后|并)?(?:与其|同其)?$/u,'').trim();
+  if (/^(?:位置|地方|坐标|地点)$/u.test(place)) return destination[1];
+  if (/^[\p{Script=Han}]{0,16}\s*\(\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s*\)$/u.test(place) &&
+      !/[与跟和替]/u.test(place)) return destination[1];
+}
+
+// Presence alone cannot turn "about to go meet" into completed work.
+// Limit prospective wording to the meeting clause, not the next activity.
+function stillOnWayToMeeting(note:string) {
+  const parts=note.normalize('NFKC').split(/[。!?,;\n]/u);
+  for(let i=parts.length-1;i>=0;i--) {
+    const clause=parts[i]!.trim();
+    if(!/(?:会合|汇合|碰头|见面|\bmeet(?:ing)?\b)/iu.test(clause))continue;
+    return /(?:现去|现在去|正(?:在)?(?:前往|去|赶往|动身)|准备|打算|计划|下一步|接下来|稍后|马上去|这就去|将要).{0,64}(?:会合|汇合|碰头|见面)|\b(?:about to|on (?:my|the) way to|going to|will|planning to)\s+meet\b/iu.test(clause);
+  }
+  return false;
+}
+
 function action(step:Step):Action|undefined {
   const raw=step.do.trim();
   if (!/(?:会合|汇合|碰头|见面|吃|食用|进食|\b(?:meet|eat)\b)/iu.test(raw)) return;
   const text=raw.normalize('NFKC');
   if (optional.test(text) || /或|(?:备好|准备|约定|约好|商量|询问|讨论|记录|计划|尝试|安排)|\b(?:plan|arrange|prepare)\b/iu.test(text)) return;
-  // Avoid matching a place name, a username prefix, a third party or
-  // an instruction to arrange a future visit.
-  const account=/^(?:亲自|前去|过去|到场)?(?:与|跟|和)\s*([a-z0-9_]{3,16})\s*(?:当面|现场)?(?:会合|汇合|碰头|见面)[。.!]?$/iu.exec(text)
-    ?? /^(?:确认|查明|核对)\s*([a-z0-9_]{3,16})\s*(?:的)?(?:位置|坐标)[, ]*(?:并|后|再|然后)(?:前往|去|当面)?(?:会合|汇合|碰头|见面)[。.!]?$/iu.exec(text)
-    ?? /^meet(?:\s+up)?(?:\s+with)?\s+([a-z0-9_]{3,16})(?:\s+in person)?[.!]?$/iu.exec(text);
-  if (account && !/^(?:npc|someone|the|party|friend|player|team)$/iu.test(account[1]!)) {
-    return {kind:'meeting',account:account[1]!};
+  const account=meetingParticipant(text);
+  if (account && !/^(?:npc|someone|the|party|friend|player|team)$/iu.test(account)) {
+    return {kind:'meeting',account};
   }
   const meal=/^(?:自己|本人|先)?(?:吃掉?|食用|进食|eat\s+)\s*(?:[一1][个块份片只]|(?:one|a|an)\s+)?\s*([\p{Script=Han}]{2,9}?|[a-z][a-z0-9_]{1,63})(?:[ ,]*(?:补充?|恢复)(?:饱食度?|饥饿值?|体力))?[。.!]?$/iu.exec(text);
   if (meal && !/饱|东西|食物|口粮|饭|后|之前|然后|再|给|剩|完|需要|足够|备用|用完|[两三四五六七八九十]|^(?:something|food)$/iu.test(meal[1]!)) {
@@ -64,7 +99,8 @@ export function checkedWitness(step:Step,w:PhysicalWitness|undefined,since:numbe
 export function physicalJudgmentIssue(step:Step,note:string,at:number,w?:PhysicalWitness):string|undefined {
   const request=action(step);
   if (!request) return;
-  if (request.kind==='meeting' && /还没|尚未|未能|没见到|未会合|没碰头|未抵达|\bnot (?:yet )?met\b/iu.test(note)) return meetingHint;
+  if (request.kind==='meeting' && (stillOnWayToMeeting(note) ||
+      /还没|尚未|未能|没见到|未会合|没碰头|未抵达|\bnot (?:yet )?met\b/iu.test(note))) return meetingHint;
   if (request.kind==='meal' && /没吃|未吃|未进食|未扣减|进食失败|\bnot eaten\b/iu.test(note)) return mealHint;
   if (!checkedWitness(step,w,0,at)) return request.kind==='meal'?mealHint:meetingHint;
 }
