@@ -39,6 +39,8 @@ export interface ReturnShoreGuidance {
   distanceBlocks: number;
   direction: string;
   source: 'nearby-observed' | 'last-confirmed-shore';
+  /** Feet Y over the local water column when the dry destination is higher. */
+  raisedAboveY?: number;
 }
 
 export type WaterFailureCategory =
@@ -530,6 +532,22 @@ function hasWaterNearCell(bot: Bot, x: number, y: number, z: number, radius = 4)
   return false;
 }
 
+/** Only the player's own uninterrupted loaded water column is evidence.
+ * A submerged ceiling, a bubble exit or a different body of water is not. */
+function waterlineY(bot: Bot): number | undefined {
+  const p = bot.entity?.position;
+  if (!p || typeof bot.blockAt !== 'function' || bot.entity.onGround ||
+      (bot as Bot & { vehicle?: unknown }).vehicle || (bot.entity as { vehicle?: unknown }).vehicle) return;
+  const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+  for (let dy = 0; dy <= 3; dy++) {
+    const block = bot.blockAt(new Vec3(x, y + dy, z), false);
+    if (!block) return;
+    if (WATER_BLOCKS.has(block.name)) continue;
+    if (dy > 0 && /^(?:air|cave_air|void_air)$/u.test(block.name)) return y + dy;
+    return;
+  }
+}
+
 /** 扫描当前周围近场已加载且真视线可见的最近干燥上岸格。 */
 export function findNearestObservedDryBank(bot: Bot, maxRadius = 12): [number, number, number] | null {
   const pos = bot.entity?.position;
@@ -539,6 +557,10 @@ export function findNearestObservedDryBank(bot: Bot, maxRadius = 12): [number, n
   const oz = Math.floor(pos.z);
   let bestAt: [number, number, number] | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
+  const line = waterlineY(bot);
+  // A higher deck may be dry but the water jump cannot clear the lip.
+  // Keep it as a landmark, looking past it for a lower, visible exit.
+  let raised: [number, number, number] | null = null;
   for (let r = 1; r <= maxRadius; r++) {
     for (let dx = -r; dx <= r; dx++) {
       for (let dz = -r; dz <= r; dz++) {
@@ -547,6 +569,10 @@ export function findNearestObservedDryBank(bot: Bot, maxRadius = 12): [number, n
           const cell = { x: ox + dx, y: oy + dy, z: oz + dz };
           if (!loadedDryBankCell(bot, cell)) continue;
           if (!observedBlock(bot, { x: cell.x, y: cell.y - 1, z: cell.z })) continue;
+          if (line !== undefined && cell.y > line) {
+            raised ??= [cell.x, cell.y, cell.z];
+            continue;
+          }
           const distSq = dx * dx + dz * dz + dy * dy;
           if (distSq < bestDistSq) {
             bestDistSq = distSq;
@@ -557,7 +583,7 @@ export function findNearestObservedDryBank(bot: Bot, maxRadius = 12): [number, n
     }
     if (bestAt) return bestAt;
   }
-  return null;
+  return raised;
 }
 
 /** 记录当前连接/维度下已实地站稳确认的干燥岸点，落水受阻时可准确指引回岸。 */
@@ -612,6 +638,9 @@ export class ConfirmedShoreTracker {
     const dim = worldDimensionOf(bot);
     const key = `${scope}|${generation}|${dim}`;
     const nearby = findNearestObservedDryBank(bot, 12);
+    const line = waterlineY(bot);
+    const raised = ([x, y, z]: [number, number, number]) => line !== undefined && y > line
+      && Math.hypot(x + 0.5 - pos.x, z + 0.5 - pos.z) <= 12;
     const stored = this.scopeKey === key && this.shores.length > 0
       ? [...this.shores].sort((a, b) => {
           const da = Math.hypot(a.at[0] - pos.x, a.at[2] - pos.z) - (a.nearWater ? 4 : 0);
@@ -624,7 +653,11 @@ export class ConfirmedShoreTracker {
     if (nearby && stored) {
       const dn = Math.hypot(nearby[0] - pos.x, nearby[2] - pos.z);
       const ds = Math.hypot(stored.at[0] - pos.x, stored.at[2] - pos.z);
-      chosen = dn <= ds ? { at: nearby, source: 'nearby-observed' } : { at: stored.at, source: 'last-confirmed-shore' };
+      const highKnown = raised(stored.at), highSeen = raised(nearby);
+      // A distant historical position is not evidence of a lower exit here.
+      const useObserved = ds > 12 || (highKnown === highSeen ? dn <= ds : !highSeen);
+      chosen = useObserved
+        ? { at: nearby, source: 'nearby-observed' } : { at: stored.at, source: 'last-confirmed-shore' };
     } else if (nearby) {
       chosen = { at: nearby, source: 'nearby-observed' };
     } else if (stored) {
@@ -638,6 +671,7 @@ export class ConfirmedShoreTracker {
       distanceBlocks: Math.max(1, Math.round(Math.hypot(dx, dz))),
       direction: compassDirectionFromDelta(dx, dz),
       source: chosen.source,
+      ...(raised(chosen.at) ? { raisedAboveY: line } : {}),
     };
   }
 }
@@ -648,6 +682,9 @@ export function formatReturnShoreHint(shore: ReturnShoreGuidance | null): string
   }
   const [sx, sy, sz] = shore.at;
   const label = shore.source === 'nearby-observed' ? '近岸干燥落脚点' : '最近已确认干燥岸点';
+  if (shore.raisedAboveY !== undefined) {
+    return '干地 ['+shore.at.join(', ')+'] 高过本地水线 Y'+shore.raisedAboveY+'，只是地标。别顶墙跳或把干地当 swim 目标。沿外侧找低岸、梯子或已核实的返程方式，脚下站稳才算上岸。';
+  }
   const moveHint = shore.distanceBlocks > 28
     ? `请先用二维 {"skill":"goto","at":[${sx},${sz}]} 或分段 swim 游回岸边站稳`
     : `请先用 {"skill":"goto","at":[${sx},${sy},${sz}]} 或二维 [${sx},${sz}] 游回岸上站稳`;

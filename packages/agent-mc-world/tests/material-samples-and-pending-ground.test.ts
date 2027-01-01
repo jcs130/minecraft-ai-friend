@@ -109,6 +109,45 @@ describe.each(['1.21.1','1.21.11'])('material evidence and movement, %s', versio
     expect(r.exec.status().waiting.map(t=>t.id)).toEqual([id]);
   });
 
+  function provisions(pinned:boolean,y=64,count=1):SkillCall[] {
+    return [
+      {skill:'goto',at:[8,y,-3],within:2,...(pinned ? {dimension:current} : {})},
+      {skill:'take',item:'cooked_beef',count,at:[8,64,-3]},
+      {skill:'eat',item:'cooked_beef'},
+    ];
+  }
+
+  it.each([true,false])('retains the queued supply trip when only the leading world pin changes (%s)',pinned=>{
+    const r=fixture(version);r.enter(current);
+    r.set(8,64,-3,'chest');
+    const journey=r.exec.submitDetailed([ground(current)],'replace');
+    const order=r.exec.submitDetailed(provisions(pinned),'replace');
+    expect([journey.accepted,order.accepted]).toEqual([true,true]);
+    const duplicate=r.exec.submitDetailed(provisions(!pinned),'afterCheckpoint');
+    expect(duplicate.accepted).toBe(false);
+    expect(duplicate.rejection).toMatchObject({rule:'queue.pending',sameAction:true,existingTask:{id:order.taskId,phase:'waiting'}});
+    const status=r.exec.status();
+    expect(status.running?.id).toBe(journey.taskId);
+    expect(status.waiting.map(t=>t.id)).toEqual([order.taskId]);
+  });
+
+  it('keeps precise height, quantity, route policy and world visit in a compound approach',()=>{
+    const r=fixture(version); r.enter(current); r.set(8,64,-3,'chest');
+    r.exec.pauseForExternal('test');
+    const batch=provisions(true);
+    expect(r.exec.submitDetailed(batch,'replace').accepted).toBe(true);
+    const other=(steps:SkillCall[])=>expect(r.exec.submitDetailed(steps,'append').rejection?.sameAction).not.toBe(true);
+    other(provisions(false,65));
+    other(provisions(false,64,2));
+    for(const changed of [{walkOnly:true},{groundY:true},{dimension:'test:unrelated'},{dryRun:true}]){
+      const next=provisions(false);
+      Object.assign(next[0]!,changed);
+      other(next);
+    }
+    r.enter('test:unrelated');r.enter(current);
+    other(provisions(false));
+  });
+
   it('does not fold a walk across a native world epoch or a different movement constraint', () => {
     const r=fixture(version);
     r.enter(current);

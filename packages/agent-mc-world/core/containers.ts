@@ -691,10 +691,20 @@ export function takeShortageText(bot: Bot, book: ChestBook | undefined, item: st
   const seen = goalStockSamples(book.uniqueChestsIn(dimensionOf(bot)).filter(c => availableStorageRecord(bot,c)),[],now)
     .filter(s=>s.item===item).sort((a,b)=>b.checkedAt-a.checkedAt)[0];
   if (seen) return '本人'+seen.source+'上次有 '+item+'×'+seen.count+'，核实再取。';
+  // This optional live read is a lead only. Never turn a server-side store
+  // into a coordinate, issue commands or credit the item to the bag.
+  try {
+    const other = book.otherStorage?.(item,dimensionOf(bot),now);
+    if (other && other.item === item && !other.at && Number.isSafeInteger(other.count) && other.count > 0
+        && other.checkedAt <= now && now - other.checkedAt < 60_000 && typeof other.source==='string'
+        && other.source.trim() && other.source.length<=160 && !/[\u0000-\u001f\u007f]/u.test(other.source)) {
+      return '另有独立仓储记录 '+item+'×'+other.count+'（'+other.source+'）。与此处实体箱分开，未取出，取后按随身增量核实。';
+    }
+  } catch { /* An unavailable optional store must not replace the physical failure. */ }
   // A recent personal deposit in shared storage is a clue only. It never
   // offsets a shortage or authorizes automatic retrieval.
   const hint = book.depositHint?.(item, dimensionOf(bot));
-  return hint && !readOnlyObserved(bot, {x:hint.at[0],y:hint.at[1],z:hint.at[2]}) ? personalDepositText([hint]) : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
+  return hint && !readOnlyObserved(bot, {x:hint.at[0],y:hint.at[1],z:hint.at[2]}) ? personalDepositText([hint]) : '暂无已确认存货的本人实体箱，其他仓储另查。';
 }
 
 export function orderForTake(

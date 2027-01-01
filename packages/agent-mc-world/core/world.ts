@@ -19,7 +19,7 @@ import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
-import { readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
+import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
 import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
 import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts';
 import { projectWorldDecisionFacts } from './world-decision-facts.ts';
@@ -13638,6 +13638,14 @@ export class MinecraftWorld implements World {
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
     const firstAction=parsed.steps[0];
+    const waterBot = this.bridge?.bot;
+    if (name === 'mc_do' && !methodAdmission && waterBot?.entity && typeof waterBot.blockAt === 'function' &&
+        firstAction && !('dryRun' in firstAction && firstAction.dryRun) &&
+        (firstAction.skill === 'goto' || firstAction.skill === 'swim' || firstAction.skill === 'surface' ||
+          (firstAction.skill === 'control' && firstAction.mode === 'water')) &&
+        !(waterBot as Bot & { vehicle?: unknown }).vehicle && (bodyInWater(waterBot) || headInWater(waterBot))) {
+      notes.push('仍在水中。受理不代表上岸，等干地站稳回执。');
+    }
     if (name==='mc_do' && !methodAdmission && this.bridge?.bot && firstAction &&
         ((firstAction.skill==='equip' && (firstAction.item==='bow'||firstAction.item==='crossbow')) ||
          (firstAction.skill==='craft' && firstAction.item==='arrow'))) {
@@ -14328,6 +14336,8 @@ export class MinecraftWorld implements World {
   protected chestBook(): ChestBook {
     const realm=this.realmKey(), generation=this.connectionGeneration;
     const scope=this.campScope();
+    const origin=this.bridge?.bot;
+    const visit=origin && nativeWorldEpoch(origin);
     return this.chests.forRealm(realm,scope ? (record:ChestRecord)=>{
       if (!record.observedAt || !record.name || !isCampFacility(record.name)) return;
       try { this.campStock.observe(scope,record,record.name,'container-window',record.observedAt,record.items); }
@@ -14355,6 +14365,14 @@ export class MinecraftWorld implements World {
       if (context?.inventoryReady?.() !== true || context.world.inventoryReady?.() === false) return;
       const carried = context.world.inventory().get(item) ?? 0;
       return this.goalDepositHints([{ item, carried }], [])[0];
+    } : undefined,origin && visit ? (item, dimension, now) => {
+      // A late container result must not read another connection's private store.
+      if (generation !== this.connectionGeneration || this.bridge?.bot !== origin
+        || !this.bridge.connected || !this.bridge.invSynced || origin.inventory?.selectedItem
+        || String(origin.game?.dimension) !== dimension || nativeWorldEpoch(origin) !== visit
+        || this.realmKey() !== realm || inventoryClickState(origin).phase !== 'ready') return;
+      return this.extensionMaterialStock().find(s=>s.at===undefined && s.item===item && s.count>0
+        && s.checkedAt<=now && now-s.checkedAt<60_000);
     } : undefined);
   }
 

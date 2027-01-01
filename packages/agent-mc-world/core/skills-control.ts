@@ -162,7 +162,9 @@ export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: '
     checkAbort(ctx);
     if (call.mode === 'water') {
       if (!stillInWater() && !options.finishAtBank) {
-        throw new SkillBlocked('已离开水体，停止水中输入；重新观察', [], 'local', 'control-left-water');
+        throw new SkillBlocked(bot.entity.onGround === true
+          ? '已离开水体，停止水中输入；重新观察'
+          : '已松开水中输入，脚下还未站稳，暂不能判定已上岸', [], 'local', 'control-left-water');
       }
       if ((bot as Bot & { vehicle?: unknown }).vehicle != null) throw new SkillBlocked('载具状态已改变，停止水中输入');
     }

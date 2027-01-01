@@ -278,3 +278,34 @@ describe('water-voyage: ditch skip, shore prep, confirmed shore & anti-repeat gu
     }
   });
 });
+
+describe.each(['1.21.1', '1.21.11'] as const)('waterline versus a raised platform (%s)', version => {
+  it('prefers a visible low exit to a closer high deck and never labels the latter a confirmed exit', () => {
+    const h = methodHarness(version);
+    try {
+      const bot = h.bot as unknown as Bot;
+      for (let x = -12; x <= 14; x++) for (let z = -12; z <= 12; z++) {
+        for (let y = 60; y <= 65; y++) h.set(x, y, z, y <= 62 ? 'water' : 'air');
+      }
+      h.set(0, 63, 0, 'oak_planks');
+      bot.entity.position = new Vec3(0.5, 64, 0.5);
+      bot.entity.onGround = true;
+      const tracker = new ConfirmedShoreTracker();
+      expect(tracker.record(bot, 'server-a', '1')).toMatchObject({ at: [0, 64, 0] });
+      bot.entity.position = new Vec3(1.5, 61.5, 0.5);
+      bot.entity.onGround = false;
+      const dock = tracker.bestReturnShore(bot, 'server-a', '1');
+      expect(dock).toMatchObject({ at: [0, 64, 0], raisedAboveY: 63 });
+      expect(formatReturnShoreHint(dock)).toContain('只是地标');
+      expect(formatReturnShoreHint(dock)).not.toContain('"skill":"goto"');
+      h.set(4, 62, 0, 'stone');
+      const lower = tracker.bestReturnShore(bot, 'server-a', '1');
+      expect(lower).toMatchObject({ at: [4, 63, 0], source: 'nearby-observed' });
+      expect(lower?.raisedAboveY).toBeUndefined();
+      h.set(1, 63, 0, 'stone');
+      expect(tracker.bestReturnShore(bot, 'server-a', '1')?.raisedAboveY).toBeUndefined();
+    } finally {
+      h.close();
+    }
+  });
+});

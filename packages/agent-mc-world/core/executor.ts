@@ -1855,7 +1855,7 @@ interface QueuedTask {
   /** An original, explicit one-step request, never an appended future meal. */
   rescueMeal?: true;
   /** Extra comparison key, never applied to the original call or persisted. */
-  groundWalkKey?: string;
+  approachKey?: string;
   unarmedWalk?: LocalRetreatSeries;
   unarmedContactResume?: true;
   steps: SkillCall[];
@@ -2148,16 +2148,19 @@ function exactTaskKey(steps: readonly SkillCall[]): string {
     Object.keys(step).sort().map((key) => [key, (step as unknown as Record<string, unknown>)[key]])));
 }
 
-// explore emits a world-pinned horizontal goto. A plain goto to that same
-// absolute destination can omit the world. Never equate different tactics,
-// scripts, relative targets, or coordinates from a previous connection/visit.
-function groundWalkKey(bot: Bot | null, steps: readonly SkillCall[]): string | undefined {
+// The current world is implicit only for an initial absolute approach. A later
+// step can cross a portal. Never rewrite the submitted actions or infer the
+// scope from a dimension type, and keep every trailing effect in the key.
+function approachKey(bot: Bot | null, steps: readonly SkillCall[]): string | undefined {
   const call = steps[0];
-  if (!bot || steps.length !== 1 || call?.skill !== 'goto' || !call.groundY || call.dryRun
+  if (!bot || call?.skill !== 'goto' || call.dryRun
       || !Array.isArray(call.at) || call.at.length !== 3 || !call.at.every(Number.isSafeInteger)) return;
   const epoch = nativeWorldEpoch(bot);
-  if (!epoch || (call.dimension && normalizeDimension(call.dimension) !== worldDimensionOf(bot))) return;
-  return JSON.stringify([epoch, actionSemanticKey([{ ...call, dimension: worldDimensionOf(bot) }])]);
+  if (!epoch) return;
+  const world = worldDimensionOf(bot);
+  if (call.dimension && normalizeDimension(call.dimension) !== world) return;
+  const action = actionSemanticKey([{ ...call, dimension: world }, ...steps.slice(1)]);
+  return action === null ? undefined : JSON.stringify([epoch, action]);
 }
 
 const READ_ONLY_TRAILING_SKILLS = new Set(['observe', 'look', 'probe']);
@@ -3225,7 +3228,7 @@ export class Executor {
     const task: QueuedTask = { id, steps: [...calls], enqueuedAt: at, ...(scout ? {scout: true} : {}),
       ...(mode !== 'append' && mode !== 'afterCheckpoint' && !scout && calls.length === 1
         && calls[0]?.skill === 'eat' && SPECIAL_FOODS.has(nativeFoodId(calls[0].item)) ? {rescueMeal:true as const} : {}),
-      groundWalkKey: groundWalkKey(this.opts.getBot(), calls),
+      approachKey: approachKey(this.opts.getBot(), calls),
       priorContext: this.priorOutcomeContext(calls) ?? undefined };
     const emptyFindHold = this.emptyFindNote(task.steps, at);
     const directionalSweep = this.directionalSweepNote(task.steps, at);
@@ -3263,7 +3266,7 @@ export class Executor {
     // 受理刻驳回排在入队之前：队列一个字都不动；前置试算只报现场否定，不改变执行。
     const refusal = (text: string | null | undefined, rule: string,
       kind: TaskAdmissionRejection['kind'] = 'wait'): (TaskAdmissionRejection & {text:string}) | null => text ? { text, rule, kind } : null;
-    const duplicate=this.duplicatePendingNote(task.steps, mode, task.groundWalkKey);
+    const duplicate=this.duplicatePendingNote(task.steps, mode, task.approachKey);
     // Only reject a definite error in the immediate first step. A queued
     // predecessor may cross dimensions. Resolve relative Y when the step runs.
     const firstMove = task.steps[0];
@@ -3450,7 +3453,7 @@ export class Executor {
     return '未排队。飞行落点正下方可见为空气。若只需到附近，用 goto [x,z] 自动找地面，已有同向行程就等它到达。落地需先核实支撑，确需悬停才用 land:false。';
   }
 
-  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode, groundKey?: string) {
+  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode, approach?: string) {
     const keep=(id:number,text:string,sameAction=false)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
       ...(sameAction ? {sameAction:true as const} : {}),
       existingTask:{id,phase:this.task?.id===id?'running' as const:'waiting' as const}});
@@ -3469,7 +3472,7 @@ export class Executor {
     if (semKey !== null) {
       // A new read tail cannot preempt the same live effects, even with "now".
       // A handoff often resubmits just the uncompleted suffix of a batch.
-      if (active && !active.program && !active.flag.aborted && ((groundKey && active.groundWalkKey === groundKey)
+      if (active && !active.program && !active.flag.aborted && ((approach && active.approachKey === approach)
         || actionSemanticKey(active.steps) === semKey
         || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
         return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
@@ -3491,7 +3494,7 @@ export class Executor {
       }
       if (mode !== 'now') {
         const waiting = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
-          .find(t => t && !t.program && ((groundKey && t.groundWalkKey === groundKey)
+          .find(t => t && !t.program && ((approach && t.approachKey === approach)
             || actionSemanticKey(t.steps) === semKey));
         if (waiting) return keep(waiting.id,`任务#${waiting.id} 已排入相同的实际行动步骤；未重复入队`,true);
       }

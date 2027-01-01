@@ -44,7 +44,7 @@ export interface MinecraftOptionContext {
   /** Observed local water crossing scale along heading/route; 'ditch' skips boat prompts. */
   waterCrossing?: 'none' | 'ditch' | 'long_water';
   /** Most recent confirmed dry shore (or nearby observed bank) for safe water fallback. */
-  confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
+  confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string; raisedAboveY?: number } | null;
   /** Carried vanilla maps observed in synced inventory/offhand only; null when inventory is unsynced. */
   carriedMaps?: { filled: number; empty: number } | null;
   /** Observed map-crafting/extension materials in current inventory only; null when unsynced. */
