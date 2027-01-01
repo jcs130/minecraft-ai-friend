@@ -1,3 +1,4 @@
+import { stockActionIssue } from './goal-stock-actions.ts';
 import { missingAscent, physicalJudgmentIssue, physicalProbeIssue, type PhysicalWitness } from './goal-physical-witness.ts';
 import { heightIssue, progressIssue, type HeightSample } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn, type BoatReturn } from './goal-boat-return.ts';
@@ -1060,7 +1061,8 @@ function fieldSurvey(text: string): boolean {
 }
 
 function stockCheckIssue(step: StockCheck) {
-  return inventorySpaceProofIssue(step) ?? (step.verify?.length ? physicalProbeIssue(step) : undefined)
+  return inventorySpaceProofIssue(step) ?? stockActionIssue(step.do,onlyPersonalStock(step))
+    ?? (step.verify?.length ? physicalProbeIssue(step) : undefined)
     ?? (onlyPersonalStock(step) && fieldSurvey(step.do) ? surveyMismatch : undefined);
 }
 
@@ -1069,7 +1071,11 @@ export function planEvidenceIssue(plan: GoalPlan, title?: string): string | unde
     const issue=stockCheckIssue(step);
     if (issue) return '第 '+(i+1)+' 步'+issue;
   }
-  if (title && plan.steps.length && plan.steps.every(onlyPersonalStock) && fieldSurvey(title)) return surveyMismatch;
+  if (title && plan.steps.length && plan.steps.every(onlyPersonalStock)) {
+    if (fieldSurvey(title)) return surveyMismatch;
+    const issue=stockActionIssue(title,true);
+    if (issue) return issue;
+  }
   if (title) return missingAscent(plan,title);
 }
 
@@ -1664,11 +1670,29 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
   return !claim || claim===check || claim===action || claim===action+check || claim===check+action;
 }
 
+// Checking a result can succeed when the check itself fails. Do not
+// credit a step requiring a positive outcome on that same negative report.
+// A later explicit correction in the same note supersedes an earlier failure.
+function acceptanceIssue(step:GoalPlanStep,note:string) {
+  const criterion=(step.judgment??'').normalize('NFKC');
+  if (!/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*true\b|验收(?:成功|通过)|通过验收|(?:交付|提交|交单)成功|\b(?:verification passed|accepted by server)\b)/iu.test(criterion)
+    || /是否|不要求|无需|不必|无论|失败也|即使失败|(?:或|或者)\s*(?:未通过|失败)|\b(?:whether|regardless|or failed)\b/iu.test(criterion)) return;
+  // Ignore proposed future retries. Only an explicit readback or a
+  // past-tense result can correct a denial, never "等修好再验收通过".
+  let denied=false;
+  for(const m of note.normalize('NFKC').matchAll(/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*(?:true|false)\b|(?:验收|核验|交付|交单|提交|复验)(?:不通过|失败|被拒|未成功)|(?:未能?|未获|没能?|没有)通过(?:验收)?|(?:核验|复验|验收|交付|交单|提交)已(?:通过|成功)|(?:已经|最终|现已|成功)通过验收|目标已完成|\b(?:verification failed|not accepted|verification passed)\b)/giu)) {
+    const negative=/false|失败|被拒|未|不通过|没|failed|not accepted/iu.test(m[0]);
+    if(!negative && /(?:希望|等待|再查|需要|需要等到|应为|直到|目标|要求|确认是否|预期|期望|如果|若|等|when|until|expect)\s*[:：]?\s*["'{]*$/iu.test(note.slice(Math.max(0,m.index!-14),m.index)))continue;
+    denied=negative;
+  }
+  if (denied) return '步要求验收或交付成功，给出的结果仍未通过。保留待办或记录阻碍，核对新的有效结果再继续，不要直接领奖';
+}
+
 // Every write and every projection of a restored judgment must apply
 // the same rules. In particular a replay cannot turn a refusal into credit.
 function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, at: number, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
-  const unmet = heightIssue(step, receipt?.heightSample, at) ?? physicalJudgmentIssue(step,trimmed,at,receipt?.physical)
+  const unmet = acceptanceIssue(step,trimmed) ?? heightIssue(step, receipt?.heightSample, at) ?? physicalJudgmentIssue(step,trimmed,at,receipt?.physical)
     ?? progressIssue(step, trimmed, receipt?.verifiedAttempt);
   if (unmet) return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步'+unmet};
   const boat = boatRequirement(step);

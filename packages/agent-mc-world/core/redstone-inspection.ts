@@ -24,6 +24,8 @@ export interface CircuitSurvey {
   unstableControls?:{ref:Cell;at:Cell}[];
   /** Visible swept cells. Do not obstruct them during a repair. */
   strokes?:Cell[];
+  /** Actual visible facing and front cell, not a recommended design. */
+  actuators?:{at:Cell;name:string;facing:string;stroke:Cell}[];
   switches:{at:Cell;ref:Cell}[];
 }
 const offsets = {east:[1,0,0],west:[-1,0,0],south:[0,0,1],north:[0,0,-1],up:[0,1,0],down:[0,-1,0]} as const;
@@ -44,7 +46,12 @@ export function surveyCircuit(area:CircuitArea, read:(at:Cell)=>Sample|undefined
   const inside=(p:Cell)=>p.every((v,i)=>v>=min[i]!&&v<=max[i]!);
   if (!valid(min)||!valid(max)||!inside(min)||!Array.isArray(outputs)||!outputs.length||outputs.length>12
     ||new Set(outputs.map(p=>Array.isArray(p)?p.join():null)).size!==outputs.length
-    || outputs.some(q=>!valid(q)||!inside(q)) || (max[0]-min[0]+1)*(max[2]-min[2]+1)>96) return out;
+    || outputs.some(q=>!valid(q)||!inside(q))) return out;
+  // A long worksite need not be rasterized to inspect the named devices.
+  // Reject absurd extents. Above the floor budget probe only the at most
+  // 12 outputs and adjacent cells, still filtered by sight and distance.
+  const footprint=(max[0]-min[0]+1)*(max[2]-min[2]+1);
+  if (footprint>4096) return out;
   const cells=new Map<string,Sample|undefined>();
   const get=(p:Cell)=>{
     const k=p.join();
@@ -57,6 +64,7 @@ export function surveyCircuit(area:CircuitArea, read:(at:Cell)=>Sample|undefined
     if(!piston(part))continue;
     if(part?.facing && Object.hasOwn(offsets,part.facing)) {
       const to=plus(p,offsets[part.facing as keyof typeof offsets]);
+      (out.actuators??=[]).push({at:p,name:part.name,facing:part.facing,stroke:to});
       excluded.add(to.join());
       if (inside(to)) (out.strokes??=[]).push(to);
     }
@@ -110,6 +118,7 @@ export function surveyCircuit(area:CircuitArea, read:(at:Cell)=>Sample|undefined
       excluded.add(best.at.join());
     }
   }
+  if(footprint>96)return out;
   for(let x=min[0];x<=max[0];x++)for(let z=min[2];z<=max[2];z++){
     const at:Cell=[x,min[1],z];
     if(excluded.has(at.join())||!air(get(at)))continue;

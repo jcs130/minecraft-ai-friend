@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Executor } from '../core/executor.ts';
+import { actionSemanticKey, Executor } from '../core/executor.ts';
 import { PolicyBook } from '../core/policy.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { nullLogger } from '../src/client/index.ts';
@@ -33,6 +33,43 @@ function rig() {
   });
   return { bot, stack, exec, world, reports, tick: () => world.autoEatTick(bot) };
 }
+
+it('keeps one auto meal owner when a namespaced request arrives mid-consume, even if the last item is gone', async()=>{
+  const r=rig();
+  try {
+    const item='cooked_beef';
+    r.stack.name=item;r.stack.type=minecraftData('1.21.1').itemsByName[item]!.id;
+    r.bot.food=9; r.stack.count=1;
+    let finish!:()=>void;
+    r.bot.consume.mockImplementation(()=>new Promise<void>(resolve=>{finish=()=>{r.bot.food=17;resolve();};}));
+    r.tick();
+    await vi.advanceTimersByTimeAsync(100);
+    const id=r.exec.status().running!.id;
+    expect(r.bot.consume).toHaveBeenCalledTimes(1);
+    r.stack.count=0; // local inventory packet precedes food and task completion
+    for (const mode of ['replace','append','now','afterCheckpoint'] as const){
+      const response=r.exec.submitDetailed([{skill:'eat',item:'minecraft:cooked_beef'}],mode);
+      expect(response).toMatchObject({accepted:false,rejection:{rule:'queue.pending',sameAction:true,existingTask:{id,phase:'running'}}});
+      expect(r.exec.status().waiting).toHaveLength(0);
+    }
+    finish(); await vi.advanceTimersByTimeAsync(2300);
+    expect(r.bot.consume).toHaveBeenCalledTimes(1);
+    expect(r.reports.filter(row=>row.taskId)).toMatchObject([{kind:'done',taskId:id}]);
+    expect(r.bot.food).toBe(17);
+  }finally{r.exec.shutdown();}
+});
+
+it('keeps meal consent, namespaced add-ons, counts and follow-up actions distinct',()=>{
+  const plain={skill:'eat' as const,item:'cooked_beef'};
+  const key=actionSemanticKey([plain]);
+  expect(actionSemanticKey([{...plain,item:'minecraft:cooked_beef'}])).toBe(key);
+  for(const item of ['cooked_porkchop','custom:cooked_beef','minecraft:minecraft:cooked_beef']){
+    expect(actionSemanticKey([{...plain,item}])).not.toBe(key);
+  }
+  expect(actionSemanticKey([{...plain,confirm:true}])).not.toBe(key);
+  expect(actionSemanticKey([plain,plain])).not.toBe(key);
+  expect(actionSemanticKey([plain,{skill:'eat',item:'apple'}])).not.toBe(key);
+});
 
 it('rejects a known inedible meal immediately without losing earlier queued work or suggesting seeds', () => {
   const r=rig();

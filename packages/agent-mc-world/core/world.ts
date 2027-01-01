@@ -371,6 +371,7 @@ import {
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
+import { catchClaimIssue } from './fishing-claim.ts';
 import { prematureSupplyClaim, disprovedShortage, repeatedIngredient, requestedUse, supplyRequest, supplyWording } from './material-conversation.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
 import { isPrivateEcho, notePlayerLine, trackWhisperEchoes } from './private-echo.ts';
@@ -4819,6 +4820,10 @@ export class MinecraftWorld implements World {
   }
   private interactiveMenuGrace: { window: NonNullable<Bot['currentWindow']>; until: number } | null = null;
   private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
+    if (/钓|caught|landed|reeled in/iu.test(text) && this.bridge?.bot && this.taskReadouts) {
+      const issue=catchClaimIssue(text,this.executor?.castingLine?.()===true,this.taskReadouts.values(),worldDimensionOf(this.bridge.bot),now);
+      if(issue) return issue;
+    }
     const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
     if (early) return early;
     if (/料|物资|建材/u.test(text)) {

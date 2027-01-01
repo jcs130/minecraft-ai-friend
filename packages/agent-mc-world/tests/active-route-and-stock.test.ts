@@ -300,7 +300,12 @@ it('does not treat goods from a cache as proof of scouting a location',()=>{
     expect(apply(t,{add:{text,plan:[{...invalid,do:step}]}}),step).toContain('现场探索');
     expect(t.list).toHaveLength(0);
   }
-  const plain={do:'从箱子取羽毛',verify:invalid.verify};
+  // A count can document a supply check, not the act of taking it
+  // from a container. Both must remain insufficient proof of scouting.
+  const withdrawal={do:'从箱子取羽毛',verify:invalid.verify};
+  expect(apply(t,{add:{text:'备料',plan:[withdrawal]}})).toContain('取出');
+  expect(t.list).toHaveLength(0);
+  const plain={do:'核对随身羽毛数量',verify:invalid.verify};
   apply(t,{add:{text:'备料',plan:[plain]}});
   const before=structuredClone(t);
   const rejection=apply(t,{revise:{slot:1,expectedRevision:1,text:'探索荒野',reason:'新增一次考察',plan:[invalid]}});

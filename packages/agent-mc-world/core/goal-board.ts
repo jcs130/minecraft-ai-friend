@@ -1358,7 +1358,7 @@ export function applyGoal(
       let since=Math.max(hit.at,hit.revisionStartedAt??0,hit.recoveredAt??0,hit.resumedAt??0,step.physicalSince??0);
       for (const prior of hit.plan.steps) {
         const witnessed=prior.evidence && 'physical' in prior.evidence && prior.evidence.physical;
-        if (witnessed && witnessed.kind==='meal') since=Math.max(since,witnessed.observedAt+1);
+        if (witnessed && (witnessed.kind==='meal' || witnessed.kind==='withdrawal')) since=Math.max(since,witnessed.observedAt+1);
       }
       physical=observePhysicalAction(step,ctx,since,stamp.at);
     }

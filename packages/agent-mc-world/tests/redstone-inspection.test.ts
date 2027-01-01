@@ -54,3 +54,21 @@ it('never proposes hidden supports, occupied tops, glass or the front of any spe
   const all=surveyCircuit(area,p=>p.join()==='3,11,1'?{name:'air'}:view(p));
   expect(all.fixedControls).toEqual([{ref:[3,10,1],support:[3,11,1],supportName:null,at:[3,12,1],face:'up'}]);
 });
+
+
+it('keeps device evidence on long plots without scanning the whole footprint',()=>{
+  const visited=new Set<string>();
+  const wide:CircuitArea={...area,max:[6,13,23]};
+  const result=surveyCircuit(wide,p=>{
+    expect(visited.has(p.join())).toBe(false);
+    visited.add(p.join());
+    return seen(p);
+  });
+  expect(result.actuators).toContainEqual({at:[3,10,1],name:'piston',facing:'north',stroke:[3,10,0]});
+  expect(result.strokes).toContainEqual([2,10,2]);
+  expect(result.fragileDust).toContainEqual([3,11,1]);
+  expect(result.wireSites).toHaveLength(0);
+  expect(visited.size).toBeLessThan(35);
+  expect(surveyCircuit(wide,()=>undefined).actuators).toBeUndefined();
+  expect(surveyCircuit(wide,()=>({name:'stone',facing:'east'})).actuators).toBeUndefined();
+});

@@ -1,14 +1,15 @@
 import type { GoalPlan, GoalProbeContext } from './goal-plan.ts';
 import { arrivalHeight } from './goal-measurements.ts';
 import { zhName } from './names.ts';
+import { stockActionIssue, withdrawalHint, withdrawalRequest, type Withdrawal, type WithdrawalProof } from './goal-stock-actions.ts';
 
 // A request for directions is not a request to meet. Only bind an explicit,
-// single account or single meal. Never derive a player identity from a quote.
+// single account, meal or container item. Never infer a player from a quote.
 type Step = {do:string; judgment?:string|null};
-type Action = {kind:'meeting'; account:string} | {kind:'meal'; label:string};
+type Action = Withdrawal | {kind:'meeting'; account:string} | {kind:'meal'; label:string};
 export type PhysicalWitness = {observedAt:number; dimension:string} & (
   {kind:'meeting'; account:string; distance:number} |
-  {kind:'meal'; item:string; before:number; after:number}
+  WithdrawalProof | {kind:'meal'; item:string; before:number; after:number}
 );
 
 const optional = /(?:是否|可否|能否|无需|不必|取消|择一|或者|或是|待定|[?？]|\b(?:or|whether|if|optional)\b)/iu;
@@ -53,6 +54,10 @@ function stillOnWayToMeeting(note:string) {
 
 function action(step:Step):Action|undefined {
   const raw=step.do.trim();
+  if (/箱|木桶|chest|barrel/iu.test(raw)) {
+    const withdrawal=withdrawalRequest(raw.normalize('NFKC'));
+    if (withdrawal) return withdrawal;
+  }
   if (!/(?:会合|汇合|碰头|见面|吃|食用|进食|\b(?:meet|eat)\b)/iu.test(raw)) return;
   const text=raw.normalize('NFKC');
   if (optional.test(text) || /或|(?:备好|准备|约定|约好|商量|询问|讨论|记录|计划|尝试|安排)|\b(?:plan|arrange|prepare)\b/iu.test(text)) return;
@@ -71,7 +76,7 @@ const meetingHint='要核实同世界会合。坐标、邀请和组队只说明�
 
 export function physicalProbeIssue(step:Step):string|undefined {
   const request=action(step);
-  return request?.kind==='meeting'?meetingHint:request?mealHint:undefined;
+  return request?.kind==='meeting'?meetingHint:request?.kind==='withdrawal'?withdrawalHint:request?mealHint:undefined;
 }
 
 function validSample(w:PhysicalWitness|undefined,since:number,at:number) {
@@ -89,6 +94,13 @@ export function checkedWitness(step:Step,w:PhysicalWitness|undefined,since:numbe
       Number.isFinite(w.distance) && w.distance>=0 && w.distance<=6 && observedAt===at) {
     return {kind:'meeting',account:w.account,distance:w.distance,observedAt,dimension};
   }
+  if (w.kind==='withdrawal' && request?.kind==='withdrawal' && w.source===request.source &&
+      Array.isArray(w.at) && w.at.length===3 && w.at.every(Number.isSafeInteger) &&
+      (!request.at || request.at.every((n,i)=>w.at[i]===n)) && typeof w.item==='string' &&
+      /^[a-z][a-z0-9_]{0,63}$/u.test(w.item) && (request.label===w.item || request.label===zhName(w.item)) &&
+      Number.isSafeInteger(w.before) && Number.isSafeInteger(w.after) && w.before>=0 && w.before<w.after) {
+    return {kind:'withdrawal',source:w.source,at:[...w.at],item:w.item,before:w.before,after:w.after,observedAt,dimension};
+  }
   if (w.kind==='meal' && request?.kind==='meal' && typeof w.item==='string' &&
       /^[a-z][a-z0-9_]{0,63}$/u.test(w.item) && (request.label===w.item || request.label===zhName(w.item)) &&
       Number.isSafeInteger(w.before) && Number.isSafeInteger(w.after) && w.after>=0 && w.before===w.after+1) {
@@ -97,15 +109,21 @@ export function checkedWitness(step:Step,w:PhysicalWitness|undefined,since:numbe
 }
 
 export function physicalJudgmentIssue(step:Step,note:string,at:number,w?:PhysicalWitness):string|undefined {
+  const compound=stockActionIssue(step.do,false);
+  if (compound) return compound;
   const request=action(step);
   if (!request) return;
+  if (request.kind==='withdrawal') {
+    if (!checkedWitness(step,w,0,at) || /没取|未取|没拿|未拿|取出失败|准备取|打算取|\b(?:not taken|will take)\b/iu.test(note)) return withdrawalHint;
+    return;
+  }
   if (request.kind==='meeting' && (stillOnWayToMeeting(note) ||
       /还没|尚未|未能|没见到|未会合|没碰头|未抵达|\bnot (?:yet )?met\b/iu.test(note))) return meetingHint;
   if (request.kind==='meal' && /没吃|未吃|未进食|未扣减|进食失败|\bnot eaten\b/iu.test(note)) return mealHint;
   if (!checkedWitness(step,w,0,at)) return request.kind==='meal'?mealHint:meetingHint;
 }
 
-// Look only at successful eat steps from the active body's readback history.
+// Look only at successful steps from the active body's readback history.
 // Taking an item out of a chest, tossing it or claiming it was eaten never counts.
 export function observePhysicalAction(step:Step,ctx:GoalProbeContext,since:number,at:number):PhysicalWitness|undefined {
   const request=action(step);
@@ -117,14 +135,25 @@ export function observePhysicalAction(step:Step,ctx:GoalProbeContext,since:numbe
     if (distance===undefined) return;
     return checkedWitness(step,{...request,distance,observedAt:at,dimension},since,at);
   }
+  const skill=request.kind==='withdrawal'?'take':'eat';
   for (const report of ctx.productionReports?.()??[]) {
     if (!(report.at>=since && report.at<=at)) continue;
     for (const row of report.steps??[]) {
       const e=row.observedEffect;
-      if (row.skill!=='eat' || row.outcome!=='ok' || !e || e.skill!=='eat' || e.dimension!==dimension ||
+      if (row.skill!==skill || row.outcome!=='ok' || !e || e.skill!==skill || e.dimension!==dimension ||
           e.schema!=='agent-mc-observed-effect/v1' || !e.changed.inventory || !e.before.inventory || !e.after.inventory) continue;
       const start=Date.parse(e.before.at),observedAt=Date.parse(e.after.at);
       if (!(start>=since && start<=observedAt && observedAt<=report.at)) continue;
+      if (request.kind==='withdrawal') {
+        if (!e.at || e.before.target?.name!==request.source || e.after.target?.name!==request.source) continue;
+        const gained=Object.entries(e.after.inventory).filter(([id,n])=>n>(e.before.inventory![id]??0));
+        if (gained.length!==1) continue;
+        const [item,after]=gained[0]!;
+        const witness=checkedWitness(step,{kind:'withdrawal',item,before:e.before.inventory[item]??0,after,
+          source:request.source,at:e.at,observedAt,dimension},since,at);
+        if (witness) return witness;
+        continue;
+      }
       const removed=Object.entries(e.before.inventory).filter(([id,n])=>n>(e.after.inventory![id]??0));
       if (removed.length!==1) continue;
       const [item,before]=removed[0]!;

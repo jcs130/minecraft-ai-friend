@@ -2187,7 +2187,9 @@ export function actionSemanticKey(steps: readonly SkillCall[]): string | null {
       const val = (step as unknown as Record<string, unknown>)[key];
       if (val === undefined) continue;
       if (step.skill === 'goto' && (key === 'exact' || key === 'walkOnly' || key === 'groundY') && val === false) continue;
-      rec[key] = val;
+      // Automatic and explicit meals share one native item ID. Leave other
+      // namespaces, confirmation flags and the rest of the action untouched.
+      rec[key] = step.skill === 'eat' && key === 'item' && typeof val === 'string' ? nativeFoodId(val) : val;
     }
     if (step.skill === 'goto' && rec.groundY === true && Array.isArray(rec.at) && rec.at.length === 3) {
       rec.at = [rec.at[0], rec.at[2]];
@@ -2960,6 +2962,13 @@ export class Executor {
       case 'take': case 'stow': case 'toss': case 'pickup': case 'collect': case 'harvest': case 'craft':
         return {taskId:t.id, step:t.stepIndex+1, skill:call.skill};
     }
+  }
+
+  /** An unexpired cast is work in progress even if its packet already went out. */
+  castingLine(): boolean {
+    const t=this.task;
+    return !!t && !t.program && !this.stopped && !t.flag.aborted && t.flag.epoch===this.executionEpoch
+      && t.steps[t.stepIndex]?.skill==='fish';
   }
 
   /** A future acquisition is only an intention. Never infer an item from a
