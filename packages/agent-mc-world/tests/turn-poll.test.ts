@@ -688,3 +688,15 @@ test('real adapter ordering keeps one decision history across summary, visible a
   assert.equal(waves((r,_,d)=>{if(r===6)d.next_safe_read={cursor:'next'}}).includes('yield'),false);
   assert.equal(waves((r,_,d)=>{if(r===6)d.readout.worldKey='other'}).includes('yield'),false);
 });
+
+test('a repeated complete site sample lets the idle planner choose a different tool, never hides a follow-up page',()=>{
+  const g=new ObservationDisclosure();
+  const sample={mode:'sites',query_anchor:[1,2,3],status:'partial',changed:true,siteEvidenceChanged:false,
+    summaryPoll:'same_site_samples',readout:{scanComplete:true}};
+  const take=(at:number,more={})=>g.recordForTurn(g.epoch,'r',{mode:'sites',sites:[[4,5,6]]},{...sample,...more},rested(at),at);
+  assert.equal(take(1000),'normal');
+  assert.equal(take(1600),'alternative');
+  assert.equal(take(1700),'yield');
+  assert.equal(take(1800,{next_safe_read:{cursor:'more'}}),'normal');
+  assert.equal(g.available(1800),true);
+});

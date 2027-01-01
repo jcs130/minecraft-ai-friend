@@ -1,7 +1,10 @@
+import type { GoalContinuity } from '../src/contracts/host.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
-import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue } from './goal-plan.ts';
+import { acquisitionRequest, readAcquisition } from './goal-acquisition.ts';
+import { stockLabels } from './goal-delivery.ts';
+import { goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -123,10 +126,86 @@ function clip(value: string, size: number) {
   return evidenceExcerpt(s,size);
 }
 
+/** Reuse the checkpoint's exact, settled inventory proof to recommend
+ * verification before another pickup. It says nothing about the source of
+ * the stacks, delivery to another person, or completion of the project. */
+export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeContext|undefined,
+  worldKey:string|null, now:number):string|undefined {
+  if (!goal || !ctx || !ctx.realm || !worldKey || ctx.dimension!==worldKey ||
+      goal.status==='paused' || goal.status==='blocked' || goal.recheckHold || goal.materialHold
+      || goalRegionIssue(goal.plan,worldKey)) return;
+  const step=goalPlanSummary(goal.plan).next;
+  if (!step || step.state!=='pending' || step.blocker) return;
+  const request=acquisitionRequest(step);
+  if (request?.via!=='minimum') return;
+  const since=Math.max(goal.at,goal.revisionStartedAt??0,goal.recoveredAt??0,goal.resumedAt??0,now-3000);
+  const observed=readAcquisition(step,request,'',ctx,since,now,stockLabels,goal.target);
+  if (observed?.via!=='item' || (goalInventory(ctx).get(observed.item)??0)<request.required) return;
+  return '随身 '+observed.item+' '+observed.count+'/'+request.required+'，先核对 mc_goal milestone，勿重采；不证明来源';
+}
+
+/** Reuse the scheduler's ordering, exclusion policy and inventory projection.
+ * This projection does not run probes or reselect the foreground task. */
+export function goalContinuity(
+  goals: readonly MinecraftGoal[], first: MinecraftGoal | undefined, worldKey: string | null,
+  display: (goal: MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string,
+): GoalContinuity | undefined {
+  if (!worldKey || !goals.length) return;
+  const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
+  const held = (g: MinecraftGoal) => g.status === 'blocked' || g.status === 'paused' || g.recheckHold;
+  const foreign = (g: MinecraftGoal) => Boolean(goalRegionIssue(g.plan,worldKey));
+  const current = first && goals.includes(first) && !held(first) ? first : undefined;
+  const index = goals.map(g => ref(g) + (foreign(g) ? '异界待核' : g.status === 'paused' ? '停'
+    : held(g) ? '阻' : g === current ? '当前' : goalPlanSummary(g.plan).next ? '候' : '待验')).join(' ');
+  // Slot order is storage order. On a full board keep the newest local
+  // obstacles ahead of explicit pauses. Never change scheduling or timestamps.
+  const since = (g: MinecraftGoal) => g.blockedSince ?? g.revisionStartedAt ?? g.at ?? 0;
+  const holds = goals.filter(held).sort((a,b) =>
+    Number(foreign(a)) - Number(foreign(b)) ||
+    Number(a.status==='paused') - Number(b.status==='paused') ||
+    since(b) - since(a) || a.slot - b.slot
+  ).slice(0,2).map(g => {
+    if (foreign(g)) return ref(g)+' 地点待核，不沿用异界坐标';
+    const view=display(g);
+    const reason=(view.blockerReason || g.plan.steps.find(s => s.blocker)?.blocker?.reason || '核对原目标').trim();
+    // Often the condition for resuming comes after a long diagnostics log.
+    // Keep an entire trailing clause, never the suffix of a coordinate.
+    const last=reason.match(/[^。！？；\n]+[。！？；]?$/u)?.[0]?.trim();
+    const why=reason.length>78 && last && last.length<=52 && last!==reason
+      ? clip(reason, 76-last.length)+' '+last : clip(reason,78);
+    return ref(g)+(g.status==='paused' ? '暂停 ' : '受阻 ')+clip(view.text,32)+' · '+why;
+  });
+  const check = goals.find(g=>!held(g)&&!foreign(g)&&!goalPlanSummary(g.plan).next);
+  let focus = check ? ref(check)+' '+clip(display(check).text,45)+' 里程碑已记录，仍待验收'
+    : '暂无可执行步骤，保留原计划。核实阻碍变化后再恢复。'
+      + (goals.some(g => g.status === 'blocked' && !g.recheckHold && !foreign(g))
+        ? '目标槽只管登记。获准自主且无停等约定，可先独立补一项前提，无须新开或恢复目标。' : '');
+  if (current) {
+    const plan=goalPlanSummary(current.plan);
+    const next=plan.next;
+    const identity=ref(current);
+    if (foreign(current)) focus=identity+' 地点待核，不沿用异界坐标';
+    else {
+      const issue=planEvidenceIssue(current.plan,current.text);
+      const label=identity+' '+clip(display(current).text,50)+' 里程碑'+milestoneLabel(current.plan,plan);
+      const step=next ? current.plan.steps.indexOf(next) : -1;
+      const place=current.signAnchor;
+      const site=place?.dimension===worldKey ? ' 标记['+[place.x,place.y,place.z].join(',')+']'
+        : current.blueprint ? ' 蓝图 '+clip(current.blueprint,32) : '';
+      const advance=issue ? '核验条件待修订 '+clip(issue,56)
+        : !next ? '待验收' : next.blocker ? '先核实阻碍 '+clip(next.blocker.reason,52)
+        : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
+        : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
+      focus=label+site+' · '+advance;
+    }
+  }
+  return {worldKey, focus, index, holds};
+}
+
 /** Put the actionable step, versioned index and any hold before the host's
  * text limit. Full evidence and coordinates stay in the scoped goal query. */
 export function goalContinuityLine(attention: ReturnType<typeof goalAttention> & { regionReviewSlots?: readonly number[] },
-  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g): string {
+  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string): string {
   const { first, ordered } = attention;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
   const index = ordered.map(g => ref(g) + (g.status === 'blocked' ? '阻' : g.status === 'paused'
@@ -139,7 +218,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next,first.plan.steps.indexOf(plan.next)) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
-      }) : '') + ' 下一步:' + clip(plan.next.do, 64) + passageHint(plan.next)
+      }) : '') + ' 下一步:' + (stockReview || clip(plan.next.do, 64)) + passageHint(plan.next)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')
@@ -209,11 +288,32 @@ export function daytimeNocturnalGoalCue(
 /** Read the stored board only after stronger checks (stock, project, team)
  * had no result. An unrelated revision cannot make the other blocked rows
  * disappear. Never expose the revision itself or authorize a retry. */
-export function independentBlockedPeers(board:readonly MinecraftGoal[], now:number) {
+export function independentBlockedPeers(board:readonly MinecraftGoal[], now:number,
+    local?: { world: string; excluded?: ReadonlySet<number> }) {
   if (board.length<2 || !board.every(g=>g.status==='blocked' && !g.blueprint && !g.projectId &&
       !g.siteId && !g.structureId && !g.delivery && g.blockedSince && g.blockedSince<=now)) return;
   const pending=board.filter(g=>g.recheckHold);
-  if (pending.length!==1 || pending[0].recheckHold!==true || pending[0].evidenceScope ||
-      pending[0].blockerKind!=='other' || (pending[0].revision??1)<2) return;
-  return board.filter(g=>!g.recheckHold).map(g=>g.slot).sort((a,b)=>a-b);
+  if (!pending.length || pending.some(g=>g.recheckHold!==true || g.blockerKind!=='other' ||
+      !Number.isSafeInteger(g.revision) || (g.revision??1)<2)) return;
+  // Mixed boards include an explicit pause. Do not arbitrate overlapping holds
+  // there. On a fully blocked board the world has already checked higher
+  // priority work: only an ordinary, local, unbound peer may supply a hint.
+  if (!local && (pending.length!==1 || pending[0].evidenceScope)) return;
+  const peers=board.filter(g=>!g.recheckHold && (!local || (!g.evidenceScope &&
+    !local.excluded?.has(g.slot) && !goalRegionIssue(g.plan,local.world))));
+  if (peers.length) return peers.map(g=>g.slot).sort((a,b)=>a-b);
+}
+
+/** Classify stored rows, never turn a reservation into a runnable goal.
+ * A pause applies to that row. A revision still awaiting verification is
+ * neither a pause nor a candidate. Use the same checks as the all-blocked
+ * board to admit only its unrelated, ordinary peers. */
+export function mixedIdleSlots(board: readonly MinecraftGoal[], now: number) {
+  const paused = board.filter(g => g.status === 'paused');
+  if (!paused.length || paused.some(g => g.recheckHold)) return;
+  const stopped = board.filter(g => g.status === 'blocked');
+  if (!stopped.length || paused.length + stopped.length !== board.length) return;
+  const blocked = stopped.some(g => g.recheckHold)
+    ? independentBlockedPeers(stopped, now) : stopped.map(g => g.slot);
+  if (blocked?.length) return { paused: paused.map(g => g.slot), blocked };
 }

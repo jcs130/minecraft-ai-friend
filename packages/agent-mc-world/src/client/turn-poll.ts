@@ -611,9 +611,12 @@ export class ObservationDisclosure {
     const rotated = this.record(epoch,scope,args,result,now);
     const fallback = rotated ? 'yield' : 'normal';
     const d=object(result);
-    if (epoch!==this.epoch || !scope || !visible || d?.mode!=='summary' || d.changed!==false
-        || d.summaryPoll==='active_combat' || (d.status!=='unchanged' && d.status!=='reused')
-        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary')) return fallback;
+    if (epoch!==this.epoch || !scope || !visible || !d) return fallback;
+    const sites = rotated && d.mode==='sites' && args.mode==='sites' && d.summaryPoll==='same_site_samples'
+      && d.siteEvidenceChanged===false && object(d.readout)?.scanComplete===true;
+    if (!sites && (d.mode!=='summary' || d.changed!==false || d.summaryPoll==='active_combat'
+        || (d.status!=='unchanged' && d.status!=='reused')
+        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary'))) return fallback;
     // Two observations suffice only for a fully read baseline followed immediately by
     // verified reuse at the same anchor. Never infer reuse from the arguments alone.
     if (!rotated) {

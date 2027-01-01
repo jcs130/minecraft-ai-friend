@@ -340,11 +340,36 @@ export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' 
   return null;
 }
 
+/** Revision protects against a changed row, not a valid revision copied from
+ * the wrong row. A duplicate claim must not silently cancel a third slot.
+ * Compare only installed identities. Wording and similar titles do not prove
+ * that a commitment was completed, cancelled or belongs to another attempt. */
+function duplicateDropIssue(slot: number, reason: string, board: readonly MinecraftGoal[]): string | undefined {
+  if (!/重复|合并|去重|\b(?:duplicates?|merg(?:e|ed|ing)|superseded by)\b/iu.test(reason)) return;
+  const refs = new Set(Array.from(reason.normalize('NFKC').matchAll(/#\s*(\d+)/gu), m => Number(m[1])));
+  const peers = board.filter(g => g.slot !== slot && refs.has(g.slot));
+  if (!peers.length) return;
+  const prefix = '未撤销 #' + slot + '。';
+  if (!refs.has(slot) && peers.length > 1) {
+    return prefix + '合并理由只指向其他目标 ' + peers.map(g => '#' + g.slot).join('、')
+      + '。核对要撤的原槽和保留项；补前提无需腾出槽位。';
+  }
+  const goal = board.find(g => g.slot === slot);
+  if (!goal) return;
+  const keys = ['evidenceScope','projectId','siteId','structureId'] as const;
+  if (peers.every(other => keys.some(k => goal[k] && other[k] && goal[k] !== other[k]))) {
+    return prefix + '所引目标绑定不同场次或工程，不能当作重复项合并。';
+  }
+}
+
 /** Parsing and mutation share the same intent check. Typed callers can skip
  * parsing and the slot can acquire a new blocker between these two steps.
  * Refuse a conflicting write without inferring a pause, success or restoration. */
-function dropRefusal(slot: number, reason: string, existing?: MinecraftGoal):
+function dropRefusal(slot: number, reason: string, board: readonly MinecraftGoal[] = []):
   { error: string; code?: 'MATERIAL_SHORTAGE_DROP' } | undefined {
+  const mismatch = duplicateDropIssue(slot, reason, board);
+  if (mismatch) return { error: mismatch };
+  const existing = board.find(g => g.slot === slot);
   // Keep cancellation separate from success. A short, explicit claim of
   // completion must use the real completion checks, even on a paused slot.
   if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
@@ -668,7 +693,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
       || typeof reason !== 'string' || reason.length > 2000) {
       return { error: '明确撤销用 drop:{slot,expectedRevision,reason}，说明撤销依据（1..2000 字）。临时受阻用 block。' };
     }
-    const refused = dropRefusal(slot, reason, table?.list.find(g => g.slot === slot));
+    const refused = dropRefusal(slot, reason, table?.list);
     if (refused) return refused;
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason,
       ...(typeof body.cancelProject==='string' ? { cancelProject:body.cancelProject } : {}) } };
@@ -1153,8 +1178,12 @@ export function applyGoal(
   }
   if (op.kind === 'block') {
     const blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
-    if (op.step === undefined && hit.status === 'blocked' && hit.blockerReason === op.reason
-        && hit.blockerKind === blockerKind && !hit.recheckHold && !hit.materialHold) {
+    const step = op.step === undefined ? undefined : hit.plan.steps[op.step - 1];
+    // Re-reporting a hold must not restart its clock, erase a measured stock
+    // prerequisite or invalidate a pending review. A new step is a new fact.
+    if ((op.step === undefined || (step?.state === 'pending' && step.blocker?.reason === op.reason))
+        && hit.status === 'blocked' && hit.blockerReason === op.reason && hit.blockerKind === blockerKind
+        && !hit.recheckHold) {
       onAccepted?.();
       return `#${op.slot} 已因同一原因阻塞，未更改。核实条件恢复后用 {"resume":${op.slot}}。`;
     }
@@ -1217,7 +1246,7 @@ export function applyGoal(
       return `[mc_goal 失败] #${hit.slot} 未撤销，expectedRevision 与当前 v${revision} 不符。用 {} 核对。`;
     }
     if (op.confirmation) {
-      const refused = dropRefusal(hit.slot, op.confirmation.reason, hit);
+      const refused = dropRefusal(hit.slot, op.confirmation.reason, table.list);
       if (refused) return '[mc_goal 失败] ' + refused.error;
     }
     if (!op.confirmation && (hit.status === 'blocked' || hit.status === 'paused' || hit.plan.steps.some(s => s.blocker))) {
