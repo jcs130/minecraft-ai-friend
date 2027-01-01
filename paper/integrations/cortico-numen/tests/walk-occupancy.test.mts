@@ -423,7 +423,7 @@ test('a late single-step walk may retire occupancy only from its own fresh bridg
       for(let i=0;i<80;i++) await sample();
       assert.equal(reads,4);
       for(const bad of [idle([]),idle([proof,proof]),idle([proof],10_001),idle([proof],-1),
-        ...[{requestId:'other_one'},{at:[at[0],63,at[2]]},{effects:'ok'},{state:'running'}].map(p=>idle([{...proof,...p}]))]){
+        ...[{requestId:'other_one'},{radius:2},{at:[at[0],63,at[2]]},{effects:'ok'},{state:'running'}].map(p=>idle([{...proof,...p}]))]){
         gate=bad;
         await r.observeIdle(async()=>unknown);
         assert.equal(r.conflict(next),id);
@@ -500,4 +500,56 @@ test('recheck hint does not grant progress, force polling or transfer across a r
     assert.equal(r.conflict(proposal),id);
     r.close();
   }
+});
+
+test('a same-process radius hold needs its own fresh equal-radius bridge proof and both margins', async()=>{
+  const clock=Date.now;
+  let now=clock();
+  const at=[origin.x,62,origin.z];
+  const waypoint=(key:string,dx:number,radius?:number)=>({op:'skill_submit',request_id:key,
+    steps:[{skill:'goto',walkOnly:true,at:[origin.x+dx,62,origin.z],dimension:origin.dimension,
+      ...(radius===undefined?{}:{radius})}]});
+  const old=waypoint(id,0,2);
+  const free=waypoint('new_walk',9,2);
+  const witness={requestId:id,at,radius:2,effects:'unknown',state:'released'};
+  const gate=(items:object[],age=0)=>({idle:true,idleWork:{bodyReady:true,worldKey:origin.dimension,
+    sampledAtMs:now-age},releasedWaypoints:items});
+  let evidence:any=false;
+  const r=new NumenRecovery({pushDeferred(){}},async()=>evidence);
+  try {
+    Date.now=()=>now;
+    r.bind('qa-body');
+    r.submitted(old);
+    const unknown={request_id:id,status:'unknown',terminal:false};
+    r.receipt(old,{...unknown,status:'accepted'});
+    r.sequence({...unknown,...gate([witness])},true);
+    let reads=0;
+    for(let i=0;i<80;i++){
+      now+=5000;
+      await r.observeIdle(async req=>{reads++;assert.equal(req,id);return unknown;});
+    }
+    assert.equal(reads,4);
+    for (const bad of [gate([]),gate([witness,witness]),gate([witness],10_001),
+      ...[{radius:1},{radius:undefined},{radius:'2'},{radius:3},{requestId:'other_id'},
+         {state:'running'},{effects:'completed'},{at:[origin.x+1,62,origin.z]}].map(p=>gate([{...witness,...p}]))]) {
+      evidence=bad;
+      await r.observeIdle(async()=>unknown);
+      assert.equal(r.conflict(free),id);
+    }
+    evidence=gate([witness]);
+    await r.observeIdle(async()=>unknown);
+    assert.equal(r.conflict(free),undefined);
+    assert.equal(r.conflict({...free,request_id:id}),id);
+    for (const sign of [-1,1]) {
+      for (const radius of [undefined,1,2,3,4]) {
+        const edge=4+2+(radius??0);
+        assert.equal(r.conflict(waypoint('new_walk',sign*edge,radius)),id);
+        assert.equal(r.conflict(waypoint('new_walk',sign*(edge+1),radius)),undefined);
+      }
+      assert.equal(r.conflict(move('new_walk',sign*8)),id);
+      assert.equal(r.conflict(move('new_walk',sign*9)),undefined);
+    }
+    r.bind('qa-body');
+    assert.equal(r.conflict(free),id);
+  }finally{r.close();Date.now=clock;}
 });

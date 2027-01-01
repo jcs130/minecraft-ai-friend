@@ -33,14 +33,14 @@ type Column = NonNullable<ReturnType<typeof directColumn>>;
 
 // Only for comparing the horizontal footprint. Keep the original 3-D
 // destination, walking policy and arrival check in the skill sequence.
-function walkingWaypoint(op:Row, proposal=false) {
+function walkingWaypoint(op:Row) {
   if (op.op!=='skill_submit' || Object.keys(op).length!==3 || typeof op.request_id!=='string' ||
       !/^[\w-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) || op.steps.length!==1) return;
   const step=op.steps[0];
   if (step?.skill!=='goto' || step.walkOnly!==true || !Array.isArray(step.at) || step.at.length!==3 ||
       !step.at.every((v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && Math.abs(v)<=30_000_000) ||
       Object.keys(step).some(k=>!['skill','at','walkOnly','dimension','radius'].includes(k)) ||
-      ('radius' in step && (!proposal || !Number.isSafeInteger(step.radius) || step.radius<1 || step.radius>4)) ||
+      ('radius' in step && (!Number.isSafeInteger(step.radius) || step.radius<1 || step.radius>4)) ||
       ('dimension' in step && (typeof step.dimension!=='string' || step.dimension.length>128 ||
         !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(step.dimension)))) return;
   return {x:step.at[0],y:step.at[1],z:step.at[2],dimension:step.dimension,margin:Number(step.radius ?? 0)};
@@ -85,11 +85,9 @@ export class NumenRecovery {
 
   conflict(op:Row) {
     const actions=this.actions(op);
-    // The bridge still re-verifies native idle. Only proposals get a
-    // margin. A prior radius walk can never be certified as a point.
-    const proposal=walkingWaypoint(op,true);
+    // The bridge independently verifies the lease and native idle before dispatch.
+    const proposal=walkingWaypoint(op);
     const next=directColumn(op) ?? proposal;
-    const margin=proposal?.margin ?? 0;
     for(const [id,held] of this.uncertain) {
       // A timed-out merchant menu can still be running in the native body.
       // Let original result reads and explicit stops through. While probing,
@@ -98,6 +96,10 @@ export class NumenRecovery {
           && actions.length && op.verb!=='stop') return id;
       if (held.includes('move') && actions.includes('move')) {
         const walk=this.columns.get(id) ?? this.landings.get(id);
+        // A stopped radius walk keeps its entire footprint. When testing
+        // against it, a direct column has an implicit two-block arrival radius.
+        const prior=walk && 'margin' in walk.target ? walk.target.margin : 0;
+        const margin=prior+(proposal?.margin ?? (prior ? 2 : 0));
         // Do not spend the last slot on an untrackable write, or waive
         // another unresolved movement when a previous walk was stopped.
         if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
@@ -150,7 +152,7 @@ export class NumenRecovery {
 
   blockedAdvice(id:string) {
     const walk=this.columns.get(id) ?? this.landings.get(id);
-    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选择横向间隔超过4格加到达半径的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
+    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选择横向间隔超过4格加新旧两处到达半径的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
     if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
     return {next_safe_read:'numen_result'};
   }
@@ -270,6 +272,7 @@ export class NumenRecovery {
         const proof=evidence.filter(p=>p?.requestId===id);
         const target=walk.target;
         walk.released=!!ready && proof.length===1 && proof[0].state==='released' && proof[0].effects==='unknown'
+          && (target.margin ? proof[0].radius===target.margin : !('radius' in proof[0]))
           && isDeepStrictEqual(proof[0].at,[target.x,target.y,target.z])
           && isDeepStrictEqual(this.uncertain.get(id),['move']);
         walk.currentWorldKey=ready && walk.released ? ready.idleWork.worldKey : undefined;
