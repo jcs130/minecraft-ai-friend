@@ -776,3 +776,50 @@ describe('intermediate products are not carried stock',()=>{
     } finally {detach();h.close();}
   });
 });
+
+describe('a cancellation must identify the record it removes', () => {
+  const stamp = { day: 1, realTime:'2026-01-01T12:01:00Z', at:60_000 };
+  function board(): GoalTable {
+    return { list: [1,4,5].map(slot => ({
+      ...stamp, slot, text:slot === 5 ? '练习骑马' : '收购所备货',
+      revision:4, status:slot===5 ? 'paused' as const : 'blocked' as const,
+      kind:null, target:null, progress:null, blueprint:null,
+      plan:{steps:[{do:'实地核对',verify:null,judgment:'与目标一致',state:'pending' as const,evidence:null,completedAt:null}]},
+    })) };
+  }
+  it('refuses a duplicate pair naming other slots even if the unrelated revision is correct', () => {
+    const t=board(), before=JSON.stringify(t);
+    for (const reason of ['与#1/#4重复：两单都在等物资，保留一条即可，槽位已满', '重复目标，合并＃１ 和 ＃４','merge duplicate goals #1 and #4']) {
+      const drop={slot:5,expectedRevision:4,reason};
+      expect(parseGoal({drop},t)).toMatchObject({error:expect.stringContaining('#5')});
+      const typed=applyGoal(t,{kind:'drop',slot:5,confirmation:drop},stamp);
+      expect(typed).toContain('未撤销');
+      expect(JSON.stringify(t)).toBe(before);
+    }
+  });
+  it('rechecks identity at mutation; a different bound project or attempt cannot be merged away', () => {
+    const t=board(), drop={slot:4,expectedRevision:4,reason:'重复目标，合并到 #1'};
+    const op=parseGoal({drop},t);
+    if('error' in op) throw new Error(op.error);
+    t.list[0]!.evidenceScope='assignment-a';
+    t.list[1]!.evidenceScope='assignment-b';
+    expect(applyGoal(t,op,stamp)).toContain('未撤销');
+    delete t.list[1]!.evidenceScope;
+    t.list[0]!.projectId='project-a';
+    t.list[1]!.projectId='project-b';
+    expect(parseGoal({drop},t)).toHaveProperty('error');
+    expect(t.list.map(g=>g.slot)).toEqual([1,4,5]);
+    t.list[1]!.projectId='project-a';
+    expect(applyGoal(t,op,stamp)).not.toContain('未撤销');
+    expect(t.list.map(g=>g.slot)).toEqual([1,5]);
+  });
+  it('preserves a valid duplicate merge and does not read unrelated item counts as goal ids', () => {
+    for(const reason of ['#1 和 #4 重复，保留 #1', '合并到 #1，箱子 #41、#54 保留','委托人已明确取消，其他 #1 和 #5 继续']){
+      const t=board();
+      const op=parseGoal({drop:{slot:4,expectedRevision:4,reason}},t);
+      if('error' in op) throw new Error(op.error);
+      applyGoal(t,op,stamp);
+      expect(t.list.map(g=>g.slot)).toEqual([1,5]);
+    }
+  });
+});
