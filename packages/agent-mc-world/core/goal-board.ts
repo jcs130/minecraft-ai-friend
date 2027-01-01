@@ -1,3 +1,4 @@
+import { observePhysicalAction } from './goal-physical-witness.ts';
 import { arrivalHeight } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn } from './goal-boat-return.ts';
 import { legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
@@ -802,6 +803,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step,op.step-1)) return;
   const evidence = step.evidence;
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
+  if (evidence.physical && evidence.physical.dimension!==world) return;
   if (evidence.heightSample && evidence.heightSample.dimension!==world) return;
   if (evidence.passage && evidence.passage.dimension!==world) return;
   if (evidence.acquisition && evidence.acquisition.dimension!==world) return;
@@ -1351,7 +1353,16 @@ export function applyGoal(
     // Only the live body supplies the Y reading. Do not accept it as a tool argument.
     const heightSample = step?.state === 'pending' && arrivalHeight(step) && world && ctx?.dimension === world
       ? {dimension: world, y: Math.floor(ctx.position()[1]), observedAt: stamp.at} : undefined;
-    const links = boatReturn ? {...linkProof,boatReturn} : linkProof;
+    let physical;
+    if (step?.state==='pending' && step.judgment && world && ctx?.dimension===world) {
+      let since=Math.max(hit.at,hit.revisionStartedAt??0,hit.recoveredAt??0,hit.resumedAt??0,step.physicalSince??0);
+      for (const prior of hit.plan.steps) {
+        const witnessed=prior.evidence && 'physical' in prior.evidence && prior.evidence.physical;
+        if (witnessed && witnessed.kind==='meal') since=Math.max(since,witnessed.observedAt+1);
+      }
+      physical=observePhysicalAction(step,ctx,since,stamp.at);
+    }
+    const links = {...linkProof,...(boatReturn?{boatReturn}:{}),...(physical?{physical}:{})};
     const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, judgment, stamp.at,
       heightSample ? {...links,heightSample} : links);
     if (!result.ok) {
@@ -1378,6 +1389,7 @@ export function applyGoal(
   if (op.kind === 'reopen') {
     const result = reopenGoalJudgment(hit.plan, op.step);
     if (!result.ok) return `#${op.slot} 没有重开：${result.error}。`;
+    hit.plan.steps[op.step-1]!.physicalSince=stamp.at;
     if (hit.exploration) hit.exploration = hit.exploration.filter(e => e.step < op.step);
     onAccepted?.();
     return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
@@ -1409,6 +1421,8 @@ export function applyGoal(
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
       if (step.evidence.acquisition && step.evidence.acquisition.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的物资回执来自其他世界。';
+      if (step.evidence.physical && step.evidence.physical.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的现场行动来自其他世界。';
       if (step.evidence.heightSample && step.evidence.heightSample.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的高度读数来自其他世界。';
       if (step.evidence.boatReturn && step.evidence.boatReturn.dimension!==world)

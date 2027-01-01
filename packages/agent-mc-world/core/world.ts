@@ -11082,6 +11082,18 @@ export class MinecraftWorld implements World {
       visibleCell: (x,y,z) => observedBlock(bot, {x,y,z}),
       boatReturn: () => lastBoatReturn(bot),
       productionReports: () => this.taskReadouts.values(),
+      visiblePeerDistance: account => {
+        if (!bot.entity?.position || !bot.players || !bot.entities || bot.health<=0 || bot.entity.isValid===false) return;
+        const names=Object.keys(bot.players).filter(key=>key.toLowerCase()===account.toLowerCase());
+        if (names.length!==1) return;
+        const player=bot.players[names[0]!], entity=player?.entity;
+        if (!player || player.username!==names[0] || player.gamemode===3 || this.isCamera(player.username) || !entity?.position ||
+            entity===bot.entity || entity.type!=='player' || entity.username!==player.username ||
+            entity.isValid===false || bot.entities[entity.id]!==entity || !trustedGameChatSender(entity.uuid,player.uuid) ||
+            /^0+$/u.test(player.uuid.replaceAll('-','')) || trustedGameChatSender(entity.uuid,bot.entity.uuid)) return;
+        const distance=bot.entity.position.distanceTo(entity.position);
+        if (distance<=6 && observedEntity(bot,entity)) return distance;
+      },
       mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
         && !this.combat?.active && !this.reflexes?.environmentOwnerKind,
       recentWalk: probe=>this.confirmedWalkHint(bot,probe),

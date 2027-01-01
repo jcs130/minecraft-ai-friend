@@ -1,3 +1,4 @@
+import { checkedWitness } from './goal-physical-witness.ts';
 import { arrivalHeight, heightIssue } from './goal-measurements.ts';
 import { validBoatReturn } from './goal-boat-return.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -115,6 +116,9 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     if ('error' in plan) throw Error(`Invalid checkpoint plan: ${plan.error}`);
     plan.steps.forEach((step, i) => {
       const previous = goal.plan.steps[i];
+      if (finite(previous.physicalSince) && previous.physicalSince>=goal.at && previous.physicalSince<=saved.savedAt) {
+        step.physicalSince=previous.physicalSince;
+      }
       if (previous?.blocker && typeof previous.blocker.reason === 'string' && previous.blocker.reason.trim() && finite(previous.blocker.blockedAt)) {
         step.blocker = { reason: normalizeLegacyMcZhText(previous.blocker.reason), blockedAt: previous.blocker.blockedAt };
       }
@@ -123,6 +127,9 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
+        const witness=checkedWitness(step,previous.evidence.physical,
+          Math.max(goal.at,goal.revisionStartedAt??0,step.physicalSince??0),previous.evidence.judgedAt);
+        if (witness && previous.evidence.judgedAt<=saved.savedAt) step.evidence.physical=witness;
         const sample = previous.evidence.heightSample;
         if (sample && arrivalHeight(step) && !heightIssue(step, sample, previous.evidence.judgedAt)
             && sample.observedAt >= Math.max(goal.at,goal.revisionStartedAt??0) && sample.observedAt <= saved.savedAt) {
