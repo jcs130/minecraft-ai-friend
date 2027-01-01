@@ -284,7 +284,14 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     plan=initialPlan??await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank,forwardBank:call.forwardBank});
     checkAbort(ctx);
     if(call.dryRun)return JSON.stringify(plan);
-    if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`, [], 'local', swimBlockCode(reason));}
+    if (!plan.complete) {
+      reason = plan.reason;
+      const hint = reason === 'target_not_swimmable_or_unloaded'
+        ? '；swim 目标须在已加载水中。上岸请核实低岸落脚点后用 goto，不要反复游向干地。'
+        : '';
+      throw new SkillBlocked('水路受阻: ' + reason + hint + (plan.rangeFailure ? '；' + plan.rangeFailure.guidance : ''),
+        [], 'local', swimBlockCode(reason));
+    }
     dropGoal(bot,'task','水下路线接管',ctx.diag);
     release=ownNativeControlInput(bot);
     if (!call.seekBank && plan.waypoints.length && Math.floor(plan.from.y)===plan.at[1]

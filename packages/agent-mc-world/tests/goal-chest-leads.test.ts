@@ -334,3 +334,33 @@ it('shows an empty-bag source on the scene, goal and bag channels only while cur
     expect(r.exec.status().running).toBeNull(); expect(r.said).toEqual([]);
   } finally {detach();r.close();}
 });
+
+it.each(['1.21.1','1.21.11'])('physical take miss sees recent separate storage without crossing a world or claiming a transfer (%s)',async version=>{
+  const r=methodHarness(version,()=>new MinecraftWorld({cfg:{...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'}}));
+  const bot=r.bot as unknown as Bot,detach=installWorldIdentity(bot);
+  const enter=(name:string)=>r.bot._client.emit('respawn',{worldState:{name,dimension:0}});
+  try{
+    enter('test:home');
+    const now=Date.now();
+    const supply={item:'cooked_beef',count:5,source:'own storage shelf 2',checkedAt:now};
+    let scans=0;
+    const w=Object.assign(r.world as unknown as {chestBook():ChestBook}, {
+      extensionMaterialStock:()=>{scans++;return [supply];},
+    });
+    const book=w.chestBook();
+    const held=()=>takeShortageText(bot,book,supply.item,now+300);
+    expect(held()).toContain('own storage shelf 2');
+    expect(held()).toMatch(/未到账|未取出|未计入随身/);
+    expect(held()).not.toContain('暂无已确认');
+    expect(takeShortageText(bot,book,'bread',now+300)).not.toContain(supply.source);
+    expect(takeShortageText(bot,book,supply.item,now+60_000)).not.toContain(supply.source);
+    expect(takeShortageText(bot,book,supply.item,now-1)).not.toContain(supply.source);
+    supply.count=0;expect(held()).not.toContain(supply.source);
+    supply.count=5;
+    const before=scans;
+    enter('test:other');expect(held()).not.toContain(supply.source);
+    enter('test:home');expect(held()).not.toContain(supply.source);
+    expect(scans).toBe(before);
+    expect(r.said).toEqual([]);
+  }finally{detach();r.close();}
+});

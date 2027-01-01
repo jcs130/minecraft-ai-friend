@@ -69,7 +69,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance' | 'guideTopic'>
       & Partial<Pick<ExplorationPulse, 'pacingLoop'>>;
     waterCrossing?: 'none' | 'ditch' | 'long_water';
-    confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
+    confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string; raisedAboveY?: number } | null;
     parkedBoat?: { entityId: number; name: string; at: [number, number, number]; distance: number; loaded: boolean } | null;
     campBlueprints?: readonly string[];
     nearbyFoodChests?: readonly string[];
@@ -372,7 +372,9 @@ export function renderMinecraftTravelOptions(s: MinecraftOptionsSnapshot): strin
     : c.parkedBoat
       ? '沿岸靠近泊位，重新核实船和空座后再乘坐。'
     : c.inWater
-      ? `当前泡在水中不能放工作台造船；先回${shoreText}站稳再造船，小水沟/窄流直接游过即可。`
+      ? c.confirmedShore?.raisedAboveY!==undefined
+        ? shoreText+'高于当前水线，不能视为上岸路线。沿边找低岸、梯子或已核实的返程点，站稳再造船。'
+        : `当前泡在水中不能放工作台造船；先回${shoreText}站稳再造船，小水沟/窄流直接游过即可。`
       : '长段通航水面先在岸上确认可用船，无船先在岸上造 1 条再下水；小水沟不用船。';
   return `[水路候选] ${current}。随身船 ${c.carriedBoats ?? '未知'}；${renderBoatPresence(c)}。${next}`
     + (hull || c.carriedBoats ? '' : renderBoatSupplies(c.boatSupplies, 3) + '。')

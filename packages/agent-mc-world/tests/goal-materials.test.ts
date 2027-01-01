@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { heldInventoryChecks, heldSourceReview, stockTitleView, goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
+import { pendingTransferReview, heldInventoryChecks, heldSourceReview, stockTitleView, goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -511,4 +511,114 @@ it('does not turn dimensions, speculation, third party or partial labels into pl
     const g=goal({text,kind:null,plan:{steps:[]}});
     expect(goalStockReadings([g],reg,new Map(),'display'),text).toEqual([]);
   }
+});
+
+it('warns about carried ingredients named only in pending work without confusing stock with a requirement',()=>{
+  const registry=Object.fromEntries(['stick','lever','redstone','cobblestone','oak_log','torch','redstone_torch','dirt'].map(id=>[id,{}]));
+  const bag=new Map([['stick',4],['redstone',8],['oak_log',2],['dirt',9],['torch',1]]);
+  const steps=['找到橡木原木并砍成木板做木棍','用木棍和圆石合成拉杆','把红石粉接到工地现有机关','安装红石火把']
+    .map(action=>({do:action,judgment:'现场检查',state:'pending' as const,verify:null,evidence:null,completedAt:null}));
+  const g=goal({slot:3,kind:'build',status:'active',text:'曾有泥土×500，旧库存红石粉×90'});
+  g.plan.steps=steps;
+  const before=structuredClone(g);
+  const mentions=pendingTransferReview([g],'minecraft:overworld',registry,bag);
+  expect(mentions).toEqual([{item:'oak_log',carried:2,slot:3},{item:'stick',carried:4,slot:3},{item:'redstone',carried:8,slot:3}]);
+  expect(goalRequirements([g],id=>Object.hasOwn(registry,id),()=>undefined,[],[],registry,'reserve')).toEqual([]);
+  expect(g).toEqual(before);
+  expect(pendingTransferReview([g],'minecraft:overworld',registry,new Map())).toEqual([]);
+});
+
+it('ignores stale, unrelated, cross-world or intentional deposit instructions and never combines partial names',()=>{
+  const registry={stick:{},lever:{},stone:{}}, bag=new Map([['stick',4],['stone',2]]);
+  const g=goal({status:'active',text:'用木棍合成拉杆'});
+  const pending=g.plan.steps[0]!;
+  pending.do='craft lever from minecraft:stick.';
+  const review=(overrides:Partial<MinecraftGoal>={})=>pendingTransferReview([{...g,...overrides}],'minecraft:overworld',registry,bag);
+  expect(review()).toEqual([{item:'stick',carried:4,slot:1}]);
+  for(const state of ['paused','blocked'] as const)expect(review({status:state})).toEqual([]);
+  expect(review({recheckHold:true})).toEqual([]);
+  expect(review({signAnchor:{x:0,y:1,z:2,dimension:'minecraft:world_other'}})).toEqual([]);
+  const done=structuredClone(g);
+  done.plan.steps[0]!.state='verified';
+  expect(review(done)).toEqual([]);
+  g.plan.steps.push({...pending,verify:[{source:'path',dimension:'minecraft:other'} as any]});
+  expect(review()).toEqual([]);
+  g.plan.steps.pop();
+  for (const doText of ['存入用于合成的木棍','deposit stick and craft lever','craft a mod:stick','craft cobblestone','无需木棍，制作拉杆','查看背包']) {
+    pending.do=doText;
+    expect(review()).toEqual([]);
+  }
+});
+
+it('publishes pending transfer review only with the latest local, qualified inventory and an open goal',()=>{
+  const g=goal({status:'active'});
+  g.plan.steps[0]!.do='用木棍合成拉杆';
+  const ctx:any={dimension:'minecraft:overworld',inventoryReady:()=>true,world:{inventory:()=>new Map([['stick',4]])},eligibleStock:new Map([['stick',2]])};
+  const bot:any={inventory:{},registry:{itemsByName:{stick:{}}}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot},goalInventoryContext:()=>ctx,goals:()=>({list:[g]})});
+  expect(w.reviewBulkTransfer()).toEqual([{item:'stick',carried:2,slot:1}]);
+  bot.inventory.selectedItem={name:'stick'};
+  expect(w.reviewBulkTransfer()).toEqual([]);
+  bot.inventory.selectedItem=null;
+  w.extensionOtherAssignment=()=>true;
+  expect(w.reviewBulkTransfer()).toEqual([]);
+  w.extensionOtherAssignment=undefined;
+  ctx.inventoryReady=()=>false;
+  expect(w.reviewBulkTransfer()).toEqual([]);
+  w.goalInventoryContext=()=>undefined;
+  expect(w.reviewBulkTransfer()).toEqual([]);
+});
+
+it('heads the goal with a pending deliverable already in the bag even without a numeric criterion',()=>{
+  const g=goal({status:'active',kind:null,text:'制作并安装开关，出发时随身无拉杆'},'安装后核对通断');
+  g.plan.steps[0]!.do='合成并安装拉杆';
+  const bag=new Map([['lever',1]]);
+  const ctx={dimension:'minecraft:overworld',inventoryReady:()=>true,world:{inventory:()=>bag}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
+    bridge:{bot:{inventory:{},registry:{itemsByName:{lever:{}}}}},goalInventoryContext:()=>ctx,
+    goals:()=>({list:[g]}),
+  });
+  const before=structuredClone(g);
+  expect(w.displayGoals([g])[0].text).toBe('随身拉杆×1；登记时：'+g.text);
+  expect(w.liveGoalStock([g])).toEqual([]);
+  expect(w.liveGoalStock([g],'display')).toEqual([]);
+  expect(w.missingGoalStock()).toEqual([]);
+  expect(g).toEqual(before);
+  bag.set('lever',2);
+  expect(w.displayGoals([g])[0].text).toContain('随身拉杆×2');
+  bag.clear();
+  expect(w.displayGoals([g])[0].text).toBe(g.text);
+  expect(g.plan.steps[0]!.state).toBe('pending');
+});
+
+it('uses one scoped reading per view, never leaking a later step across slots or worlds',()=>{
+  const make=(slot:number)=>goal({slot,status:'active',kind:null,text:'安装开关，昨天随身木棍×2，手里无拉杆'},'通断实测');
+  const a=make(1),b=make(2),c=make(3);
+  for(const g of [a,b,c])g.plan.steps[0]!.do='合成并安装拉杆';
+  b.plan.steps[0]!.do='检查线路';
+  let reads=0;
+  const ctx:any={dimension:'minecraft:overworld',inventoryReady:()=>true,world:{inventory:()=>{reads++;return new Map([['lever',2],['stick',5]])}}};
+  const bot:any={inventory:{},registry:{itemsByName:{lever:{},stick:{}}}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{
+    bridge:{bot},goalInventoryContext:()=>ctx,
+  });
+  const slots=()=>w.displayGoals([a,b,c]).map((v:MinecraftGoal)=>v.text);
+  const first=slots();
+  expect(reads).toBe(1);
+  expect(first[0]).toMatch(/^随身拉杆×2、木棍×5；登记时/u);
+  expect(first[1]).not.toContain('拉杆×');
+  expect(first[2]).toBe(first[0]);
+  ctx.eligibleStock=new Map([['lever',1]]);
+  expect(slots()[0]).toContain('随身拉杆符合条件×1');
+  w.extensionOtherAssignment=()=>true;
+  expect(slots()[0]).not.toContain('拉杆符合条件×');
+  w.extensionOtherAssignment=undefined;
+  bot.inventory.selectedItem={name:'lever'};
+  expect(slots()[0]).toBe(a.text);
+  bot.inventory.selectedItem=null;
+  ctx.inventoryReady=()=>false;
+  expect(slots()[0]).toBe(a.text);
+  ctx.inventoryReady=()=>true;
+  a.signAnchor={x:7,y:0,z:3,dimension:'minecraft:other'};
+  expect(slots()[0]).not.toContain('拉杆符合条件×');
 });

@@ -9,7 +9,7 @@ import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evid
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
 import { goalCraftOption, goalCraftText } from './goal-craft-option.ts';
-import { reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
+import { pendingTransferReview, reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -19,7 +19,7 @@ import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
-import { readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
+import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf, worldScopedRealm } from './world-scope.ts';
 import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
 import { fatalDamageText, observeMobDeaths, ownKillCredit } from './mob-death.ts';
 import { projectWorldDecisionFacts } from './world-decision-facts.ts';
@@ -232,9 +232,9 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { copiedPendingPrefix, independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
-  Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
+  Partial<Pick<MinecraftGoal, 'at'|'blueprint'|'plan'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
@@ -2911,6 +2911,11 @@ export class MinecraftWorld implements World {
       ? key === identity(other) && !(slot != null && goal.evidenceScope && !other.evidenceScope)
       : !identity(other) && goal.text.trim() === other.text.trim()
         && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
+    if (!duplicate && slot==null && !key && goal.plan && goal.plan.steps.length>=3) {
+      const parent=copiedPendingPrefix(goal,existing.filter(g=>!identity(g)),this.goalWorld());
+      if(parent) return '本次未另开。整段步骤与 #'+parent.slot+' v'+(parent.revision??1)+
+        ' 未做的开头相同。接着做原任务，想细化验收用 revise 保留后续步骤。确属另一项目时写明不同 target。';
+    }
     if (duplicate && key) markPackRejection?.();
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
@@ -3078,8 +3083,7 @@ export class MinecraftWorld implements World {
     const worldKeyForGoals = this.goalWorld();
     const stockReview = attention.first && goals.includes(attention.first)
       ? currentStockReview(attention.first, inventoryContext, worldKeyForGoals, Date.now()) : undefined;
-    const readings = snap.invSynced ? this.liveGoalStock(goals, 'display') : [];
-    const displayGoal = stockTitleView(goals,readings);
+    const {readings,display:displayGoal} = this.currentGoalView(goals, !!snap.invSynced);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
       blockCorrectionText(pendingBlockCorrections(goals,inventoryContext)),
@@ -6106,7 +6110,7 @@ export class MinecraftWorld implements World {
   }
 
   private displayGoals(goals: MinecraftGoal[]) {
-    return goals.map(stockTitleView(goals,this.liveGoalStock(goals,'display')));
+    return goals.map(this.currentGoalView(goals).display);
   }
 
   private missingGoalStock(): string[] {
@@ -6114,14 +6118,30 @@ export class MinecraftWorld implements World {
   }
 
   private liveGoalStock(goals: readonly MinecraftGoal[], purpose: 'plan' | 'display' = 'plan') {
-    if (!goals.length) return [];
+    return this.goalStockSnapshot(goals,purpose)?.readings ?? [];
+  }
+
+  private currentGoalView(goals:readonly MinecraftGoal[], synced=true) {
+    const sample = synced ? this.goalStockSnapshot(goals,'display') : undefined;
+    const readings = sample?.readings ?? [];
+    const pending = sample?.ctx.dimension
+      ? this.currentAssignments([...goals]).flatMap(g =>
+          pendingTransferReview([g],sample.ctx.dimension!,sample.registry,sample.carried)
+            .map(r=>({...r,qualified:sample.ctx.eligibleStock?.has(r.item)})))
+      : [];
+    return {readings,display:stockTitleView(goals,readings,pending)};
+  }
+
+  private goalStockSnapshot(goals:readonly MinecraftGoal[], purpose:'plan'|'display') {
+    if (!goals.length) return;
     const registry = this.bridge?.bot?.registry?.itemsByName;
     const ctx = this.goalInventoryContext();
-    if (!registry || !ctx || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return [];
-    if (purpose === 'display' && this.bridge?.bot?.inventory?.selectedItem) return [];
-    const rows = goalStockReadings(goals, registry, goalInventory(ctx), purpose);
-    for (const row of rows) if (ctx.eligibleStock?.has(row.item)) row.qualified = true;
-    return rows;
+    if (!registry || !ctx || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return;
+    if (purpose === 'display' && this.bridge?.bot?.inventory?.selectedItem) return;
+    const carried=goalInventory(ctx);
+    const readings=goalStockReadings(goals,registry,carried,purpose);
+    for (const row of readings) if (ctx.eligibleStock?.has(row.item)) row.qualified = true;
+    return {readings,ctx,registry,carried};
   }
 
   /** One available item per alternative group, supplied by scoped live requirements. */
@@ -6152,6 +6172,16 @@ export class MinecraftWorld implements World {
         || !readWorldIdentity(bot).key) return new Map();
     const rows = goalRequirements(this.goals().list, id=>Object.hasOwn(items,id), ()=>undefined, [], [], items, 'handoff');
     return new Map(rows.map(({item,required})=>[item,required]));
+  }
+
+  /** Extension point for servers offering an undifferentiated "store all".
+   * Fresh, current-world inventory only. This is not a reservation. */
+  protected reviewBulkTransfer(): readonly {item:string;carried:number;slot:number}[] {
+    const bot=this.bridge?.bot, ctx=this.goalInventoryContext();
+    if (!bot?.registry?.itemsByName || !ctx?.dimension || bot.inventory.selectedItem ||
+        ctx.inventoryReady?.()!==true || ctx.world.inventoryReady?.()===false) return [];
+    return pendingTransferReview(this.currentAssignments(this.goals().list),ctx.dimension,
+      bot.registry.itemsByName,goalInventory(ctx));
   }
 
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {
@@ -8795,7 +8825,7 @@ export class MinecraftWorld implements World {
           + (this.billSurvey(activeBp.key,'refresh')?.summary ?? '。当前缺格未核实，不能按游标猜落点。')
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
-      const display=stockTitleView(focus.ordered,this.liveGoalStock(focus.ordered,'display'));
+      const {display}=this.currentGoalView(focus.ordered);
       const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
       const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
@@ -13638,6 +13668,14 @@ export class MinecraftWorld implements World {
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
     const firstAction=parsed.steps[0];
+    const waterBot = this.bridge?.bot;
+    if (name === 'mc_do' && !methodAdmission && waterBot?.entity && typeof waterBot.blockAt === 'function' &&
+        firstAction && !('dryRun' in firstAction && firstAction.dryRun) &&
+        (firstAction.skill === 'goto' || firstAction.skill === 'swim' || firstAction.skill === 'surface' ||
+          (firstAction.skill === 'control' && firstAction.mode === 'water')) &&
+        !(waterBot as Bot & { vehicle?: unknown }).vehicle && (bodyInWater(waterBot) || headInWater(waterBot))) {
+      notes.push('仍在水中。受理不代表上岸，等干地站稳回执。');
+    }
     if (name==='mc_do' && !methodAdmission && this.bridge?.bot && firstAction &&
         ((firstAction.skill==='equip' && (firstAction.item==='bow'||firstAction.item==='crossbow')) ||
          (firstAction.skill==='craft' && firstAction.item==='arrow'))) {
@@ -14328,6 +14366,8 @@ export class MinecraftWorld implements World {
   protected chestBook(): ChestBook {
     const realm=this.realmKey(), generation=this.connectionGeneration;
     const scope=this.campScope();
+    const origin=this.bridge?.bot;
+    const visit=origin && nativeWorldEpoch(origin);
     return this.chests.forRealm(realm,scope ? (record:ChestRecord)=>{
       if (!record.observedAt || !record.name || !isCampFacility(record.name)) return;
       try { this.campStock.observe(scope,record,record.name,'container-window',record.observedAt,record.items); }
@@ -14355,6 +14395,14 @@ export class MinecraftWorld implements World {
       if (context?.inventoryReady?.() !== true || context.world.inventoryReady?.() === false) return;
       const carried = context.world.inventory().get(item) ?? 0;
       return this.goalDepositHints([{ item, carried }], [])[0];
+    } : undefined,origin && visit ? (item, dimension, now) => {
+      // A late container result must not read another connection's private store.
+      if (generation !== this.connectionGeneration || this.bridge?.bot !== origin
+        || !this.bridge.connected || !this.bridge.invSynced || origin.inventory?.selectedItem
+        || String(origin.game?.dimension) !== dimension || nativeWorldEpoch(origin) !== visit
+        || this.realmKey() !== realm || inventoryClickState(origin).phase !== 'ready') return;
+      return this.extensionMaterialStock().find(s=>s.at===undefined && s.item===item && s.count>0
+        && s.checkedAt<=now && now-s.checkedAt<60_000);
     } : undefined);
   }
 

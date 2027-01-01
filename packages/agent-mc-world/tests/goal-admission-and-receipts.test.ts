@@ -684,3 +684,87 @@ it('keeps the latest local resume conditions on a full board without letting a p
   }
   expect(goals).toEqual(before);
 });
+
+it('retains the other local blocked goals as separate unverified leads even when two newer holds fill the detail budget',()=>{
+  const w=setup().world as any;
+  w.setGoal({add:{text:'安排补给',plan}});
+  const seed=w.goalTable().list[0];
+  const list=[1,2,3,4].map(slot=>({
+    ...structuredClone(seed), slot, revision:slot+2, status:'blocked', evidenceScope:'run:'+slot,
+    target:[2,3].includes(slot)?'修理通道':'第七批供货', blockedSince:[10,30,40,20][slot-1],
+    blockerReason:'条件'+slot,
+  }));
+  list[0].plan.steps[0].do='核实木板×4';
+  list[3].plan.steps[0].do='取得砂砾×8';
+  const before=structuredClone(list);
+  for(const board of [list,[...list].reverse()]) {
+    const card=goalContinuity(board,undefined,'minecraft:overworld')!;
+    expect(card.holds).toEqual([expect.stringContaining('条件3'),expect.stringContaining('条件2')]);
+    expect(card.focus).toContain('#4 第七批供货「取得砂砾×8」');
+    expect(card.focus).toContain('#1 第七批供货「核实木板×4」');
+    expect(card.focus).toContain('分别核验');
+    expect(card.focus).not.toContain('run:');
+    expect(card.index).toContain('#1 v3阻');
+    expect(card.index).toContain('#4 v6阻');
+    expect(card.focus.length).toBeLessThanOrEqual(175);
+  }
+  expect(list).toEqual(before);
+});
+
+it('keeps paused, held, foreign, non-actionable and untrusted entries out of the short local prerequisite list',()=>{
+  const w=setup().world as any;
+  w.setGoal({add:{text:'查看入口',plan}});
+  const seed=w.goalTable().list[0];
+  const board=[1,2,3,4,5].map(slot=>({
+    ...structuredClone(seed),slot,status:'blocked',blockedSince:10-slot,target:'备用口粮'+slot,
+  }));
+  board[2].status='paused';
+  board[3].recheckHold=true;
+  board[4].plan.steps[0].verify=[{source:'path',dimension:'another_world'}];
+  const render=()=>goalContinuity(board,undefined,'minecraft:overworld')!.focus;
+  expect(render()).not.toContain('备用口粮');
+  board[4].plan.steps[0].verify=undefined;
+  board[4].plan.steps[0].do='/example warp old';
+  expect(render()).toContain('备用口粮5');
+  expect(render()).not.toContain('warp');
+  board[4].target='unsafe://example';
+  expect(render()).not.toContain('unsafe');
+  board[4].target='备用口粮5';
+  board[4].plan.steps=[];
+  expect(render()).not.toContain('备用口粮');
+  board[4].plan=structuredClone(seed.plan);
+  board[0].status='active';
+  expect(goalContinuity(board,board[0],'minecraft:overworld')!.focus).not.toContain('备用口粮5');
+});
+
+it('returns the original version when an unbound subplan copies the pending first actions with tighter checks',()=>{
+  const w=setup().world as any;
+  w.goalWorld=()=> 'minecraft:overworld';
+  const head=['准备石料做支架','切割木板做顶棚','安装门口的围栏'].map(action=>({do:action,judgment:'现场查看实物'}));
+  const original={text:'修建山顶木屋并核实入口通行',target:'minecraft:overworld',plan:[...head,{do:'验证来回通行',judgment:'实际走通'}]};
+  w.setGoal({add:original});
+  const before=structuredClone(w.goalTable().list);
+  const subplan=[{do:head[0]!.do,verify:{source:'inventory',item:'stone',count:2}},...head.slice(1)];
+  const proposal={text:'准备山顶木屋所需的前半段材料',plan:subplan};
+  expect(w.setGoal({add:proposal})).toMatch(/#1 v1.*revise.*target/);
+  expect(w.goalTable().list).toEqual(before);
+  expect(w.setGoal({add:{...proposal,target:'east_site'}})).toContain('#2');
+});
+
+it('never equates two jobs by title, short shared steps, a foreign plan, or an extension-owned attempt',()=>{
+  const w=setup().world as any;
+  w.goalWorld=()=> 'minecraft:overworld';
+  const head=['准备石料做支架','切割木板做顶棚','安装门口的围栏'].map(action=>({do:action,judgment:'现场查看实物'}));
+  w.setGoal({add:{text:'修建山顶木屋',plan:[...head,{do:'验证来回通行',judgment:'实际走通'}]}});
+  const old=w.goalTable().list[0];
+  const proposal={text:'山顶木屋材料',plan:{steps:head}};
+  const conflict=()=>w.goalConflict(proposal,[old]);
+  expect(conflict()).toContain('#1');
+  expect(w.goalConflict({...proposal,text:'建造南侧货仓'},[old])).toBeNull();
+  expect(w.goalConflict({...proposal,plan:{steps:head.slice(0,2)}},[old])).toBeNull();
+  for(const patch of [{evidenceScope:'a'},{siteId:'other'},{target:'minecraft:outside'},{status:'blocked'},{status:'paused'}]) {
+    expect(w.goalConflict(proposal,[{...old,...patch}])).toBeNull();
+  }
+  w.extensionGoalIdentity=(g:any)=>g===old?'test:bound':undefined;
+  expect(conflict()).toBeNull();
+});

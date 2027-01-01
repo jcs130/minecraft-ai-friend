@@ -144,6 +144,33 @@ export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeCo
   return '随身 '+observed.item+' '+observed.count+'/'+request.required+'，先核对 mc_goal milestone，勿重采；不证明来源';
 }
 
+/** Recognise a copied introduction, not a shared topic. Do not merge
+ * records or change verification rules. Naming a separate target opts out. */
+export function copiedPendingPrefix(
+  proposal: Partial<MinecraftGoal>, existing: readonly MinecraftGoal[], world:string|null,
+): MinecraftGoal | undefined {
+  const steps=proposal.plan?.steps;
+  const bound=(g:Partial<MinecraftGoal>)=>g.evidenceScope || g.kind || g.projectId || g.blueprint ||
+    g.siteId || g.structureId || g.delivery || g.signAnchor || g.progress;
+  if(!world || !steps || steps.length<3 || !proposal.text || proposal.target || bound(proposal)
+      || steps.some(s=>s.dependsOn?.length || s.do.trim().length<6 ||
+         s.verify?.some(p=>p.source!=='inventory'))) return;
+  const actions=steps.map(s=>s.do.trim());
+  if(new Set(actions).size<3) return;
+  // Require the same project wording as well as the complete ordered prefix.
+  const parts=Array.from(proposal.text.matchAll(/(?=([\p{Script=Han}]{4}|\b[a-zA-Z][a-zA-Z0-9_-]{5,}\b))/gu),m=>m[1]!);
+  const matches=existing.filter(g=>{
+    if(bound(g) || (g.target && g.target!==world) || g.recheckHold || (g.status??'active')!=='active' ||
+       !g.plan?.steps || g.plan.steps.length<=steps.length || goalRegionIssue(g.plan,world) ||
+       !parts.some(word=>g.text.includes(word)))return false;
+    return actions.every((action,i)=>{
+      const s=g.plan.steps[i]!;
+      return s.state==='pending' && !s.blocker && !s.verify?.length && !s.dependsOn?.length && s.do.trim()===action;
+    });
+  });
+  return matches.length===1 ? matches[0] : undefined;
+}
+
 /** Reuse the scheduler's ordering, exclusion policy and inventory projection.
  * This projection does not run probes or reselect the foreground task. */
 export function goalContinuity(
@@ -160,11 +187,12 @@ export function goalContinuity(
   // Slot order is storage order. On a full board keep the newest local
   // obstacles ahead of explicit pauses. Never change scheduling or timestamps.
   const since = (g: MinecraftGoal) => g.blockedSince ?? g.revisionStartedAt ?? g.at ?? 0;
-  const holds = goals.filter(held).sort((a,b) =>
+  const heldByPriority = goals.filter(held).sort((a,b) =>
     Number(foreign(a)) - Number(foreign(b)) ||
     Number(a.status==='paused') - Number(b.status==='paused') ||
     since(b) - since(a) || a.slot - b.slot
-  ).slice(0,2).map(g => {
+  );
+  const holds = heldByPriority.slice(0,2).map(g => {
     if (foreign(g)) return ref(g)+' 地点待核，不沿用异界坐标';
     const view=display(g);
     const reason=(view.blockerReason || g.plan.steps.find(s => s.blocker)?.blocker?.reason || '核对原目标').trim();
@@ -197,6 +225,29 @@ export function goalContinuity(
         : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
         : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
       focus=label+site+' · '+advance;
+    }
+  }
+  // A second incident on one project can occupy both detailed slots. Retain
+  // short, attributed leads for the others only when nothing has the floor.
+  // Do not merge on title, promote old plans to evidence, or split quantities.
+  if (!current && !check) {
+    const rest=heldByPriority.slice(2).filter(g=>g.status==='blocked' && !g.recheckHold && !foreign(g));
+    const plain=(s?:string|null)=>s && /^[\p{L}][\p{L}\p{N}· ×_-]{0,23}$/u.test(s) ? s : '';
+    const labels=rest.flatMap(g=>{
+      const view=display(g), next=goalPlanSummary(view.plan).next;
+      if (!next) return [];
+      const target=plain(view.target), step=plain(next.do);
+      return target || step ? [{slot:'#'+g.slot,target,step}] : [];
+    });
+    if (labels.length) {
+      const prefix=' 另有受阻旧计划，分别核验：';
+      const perSlot=Math.floor((175-focus.length-prefix.length)/labels.length)-1;
+      const leads=labels.map(({slot,target,step})=>{
+        const name=target ? slot+' '+target : slot;
+        const full=step && step!==target ? name+'「'+step+'」' : name;
+        return full.length<=perSlot ? full : name.length<=perSlot ? name : slot;
+      });
+      if (leads.some(s=>s.includes(' ')||s.includes('「'))) focus+=prefix+leads.join('、');
     }
   }
   return {worldKey, focus, index, holds};
