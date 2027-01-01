@@ -31,6 +31,13 @@ public final class FoodRulesTest {
         check(!due(200, 101), "cooldown survives restart");
         check(due(201, 101), "normal cadence");
         check(!due(98, 101), "clock rollback");
+        check(mayStaff("", true), "idle farmer");
+        check(mayStaff("folkways_vanilla:strolling", true), "free stroll");
+        check(mayStaff("folkways_vanilla:relaxing", true), "free leisure");
+        check(!mayStaff("folkways_vanilla:relaxing", false), "occupied hands");
+        check(!mayStaff("folkways_core:walking", true), "active journey");
+        check(!mayStaff("folkways_vanilla:eating", true), "meal");
+        check(!mayStaff("unregistered:strolling", true), "unknown role");
         var reserved = new Stock(0, 20, 56, 12, 40);
         check(next(reserved, false, true, false, false, 2, 50, Job.WAIT) == Job.WAIT, "no borrowing");
         check(next(village, false, false, true, false, 2, 0, Job.BAKE) == Job.COMPOST, "seed pressure");

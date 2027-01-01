@@ -20,6 +20,11 @@ final class FoodRules {
         return last < 0 || now >= last && now - last >= PERIOD;
     }
 
+    static boolean mayStaff(String activity, boolean freeHands) {
+        return "".equals(activity) || freeHands && ("folkways_vanilla:strolling".equals(activity)
+                || "folkways_vanilla:relaxing".equals(activity));
+    }
+
     static Job next(Stock stock, boolean main, boolean empty, boolean ripe,
                     boolean growing, int compostLevel, int seedRoom, Job previous) {
         boolean bake = stock.mayBake(main);

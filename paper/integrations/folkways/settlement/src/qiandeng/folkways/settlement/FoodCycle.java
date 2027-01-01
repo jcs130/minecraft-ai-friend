@@ -72,7 +72,8 @@ final class FoodCycle {
                     || pos.getY() > hub.maxY() || pos.getZ() < hub.minZ() || pos.getZ() > hub.maxZ()) continue;
             var actor = Bodies.of(body).orElse(null);
             // A holding is keyed by *work node*, not resident. Read the body and actual reserved nodes.
-            if (actor == null || actor.doing().isPresent()
+            if (actor == null || !FoodRules.mayStaff(actor.doing().map(d -> d.what().toString()).orElse(""),
+                            body.getMainHandItem().isEmpty() && body.getOffhandItem().isEmpty())
                     || actor.licences().trade(FarmingContent.trade()).filter(actor.licences()::allows).isEmpty()
                     || colony.reservedInputs(level).stream().anyMatch(input -> input.resident().filter(id::equals).isPresent()
                         || colony.holder(input.node()).filter(id::equals).isPresent())) continue;
