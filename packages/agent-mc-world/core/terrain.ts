@@ -37,6 +37,7 @@ import { readWorldIdentity } from './world-scope.ts';
 import type { WorldIdentityObservation } from '../src/contracts/world-scope.ts';
 import { signTextSnapshot, type SignTextSnapshot } from './sign-read.ts';
 import { entityMaxHealth } from './entity-max-health.ts';
+import { entitySpecies } from './entity-native-state.ts';
 import { displayOnlyPlayerProfile, entityDisplayLabel, entityIdentityOwnedBySelf, observedEntityIdentity, type EntityIdentity } from './entity-identity.ts';
 import { positiveDimension } from './geometry.ts';
 export { positiveDimension } from './geometry.ts';
@@ -1986,12 +1987,13 @@ export function snapshotFromBot(
     if (!e || e === me || !e.position) continue;
     const d = e.position.distanceTo(pos);
     if (d > entityObservation.range) continue;
-    const name = e.type === 'player' ? (e.username ?? 'player') : (e.name ?? e.displayName ?? 'unknown');
+    const species = entitySpecies(bot, e);
+    const name = e.type === 'player' ? (e.username ?? 'player') : (species ?? e.displayName ?? 'unknown');
     // 飞行中/插在地上的射弹:看得见也不报
-    if (e.name && NOISE_ENTITIES.has(e.name)) continue;
-    const kind = e.name === 'piglin' && piglinIsHostile(bot, e)
+    if (species && NOISE_ENTITIES.has(species)) continue;
+    const kind = species === 'piglin' && piglinIsHostile(bot, e)
       ? 'hostile'
-      : classifyEntity(e.type, e.name);
+      : classifyEntity(e.type, species ?? undefined);
     const observation = entityAwareness(bot, e);
     if (!observation) continue;
     const visible = observation.visibility === 'visible';

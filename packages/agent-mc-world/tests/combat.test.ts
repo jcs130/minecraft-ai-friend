@@ -3646,7 +3646,7 @@ describe('player retaliation and ambush guards', () => {
       r.setTaskEquipping(true);
       expect(r.session.onHurtBy(11, 'player')).toBe(true);
       r.setTaskEquipping(false);
-      (r.session as any).provoked.add(11);
+      (r.session as any).provoked.set(11, player);
       r.session.start();
       await sleep(600);
       expect(r.session.active).toBe(false);

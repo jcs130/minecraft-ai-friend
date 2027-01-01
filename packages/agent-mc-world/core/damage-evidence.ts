@@ -3,15 +3,10 @@ import { onConnectionEnd } from './connection-end.ts';
 /** Preserve server damage provenance before Mineflayer reduces it to entityHurt. */
 import type { Bot } from 'mineflayer';
 import type { HurtSource } from './melee.ts';
-import { runtimeRegistryName } from './runtime-registry.ts';
+import { damageAttribution, type DamagePacket } from './damage-attribution.ts';
+import { entitySpecies } from './entity-native-state.ts';
 
 type Point = { x: number; y: number; z: number };
-type DamagePacket = {
-  entityId: number; sourceTypeId: number; sourceCauseId: number;
-  sourceDirectId: number; sourcePosition?: Point | null;
-  /** Trusted body adapter forwards original native names and decoded source IDs. */
-  nativeSourceType?: string; nativeDecodedIds?: true;
-};
 
 export interface DamageEvidence {
   origin: 'packet' | 'event';
@@ -42,17 +37,11 @@ interface DamageState {
 const states = new WeakMap<Bot, DamageState>();
 const LEGACY_PAIR_MS = 25;
 const HEALTH_PAIR_MS = 50;
-const LIVING_TYPES = new Set(['mob', 'hostile', 'animal', 'passive', 'ambient', 'water_creature', 'player']);
-const decodedId = (id: unknown): number | null => Number.isSafeInteger(id) && (id as number) > 0 ? (id as number) - 1 : null;
 const point = (value: unknown): Point | null => {
   if (!value || typeof value !== 'object') return null;
   const p = value as Point;
   return [p.x, p.y, p.z].every(Number.isFinite) ? { x: p.x, y: p.y, z: p.z } : null;
 };
-
-function entityType(bot: Bot, entity: HurtSource): string | undefined {
-  return bot.registry?.entitiesByName?.[entity.name ?? '']?.type ?? entity.type;
-}
 
 /** Install during plugin injection so the live server's registry order is retained. */
 export function installDamageEvidence(bot: Bot): void {
@@ -64,7 +53,17 @@ export function installDamageEvidence(bot: Bot): void {
   };
   states.set(bot, state);
   const dispatch = (evidence: DamageEvidence): void => {
-    if (evidence.actor?.entity) noteNativeAggressor(bot, evidence.actor.entity);
+    const actor = evidence.actor;
+    if (actor) {
+      const current = bot.entities?.[actor.id];
+      // During the health pairing interval an ID may be reused. Never bind an
+      // unresolved hit to a newly spawned body with the same number.
+      if (current && current !== actor.entity) evidence = { ...evidence, actor: null };
+      else if (current?.isValid && current === actor.entity) {
+        if (actor.name === 'unknown') actor.name = entitySpecies(bot, current) ?? actor.name;
+        noteNativeAggressor(bot, current);
+      }
+    }
     for (const listener of state.listeners) listener(evidence);
   };
   const flush = (): void => {
@@ -112,25 +111,12 @@ export function installDamageEvidence(bot: Bot): void {
   // This listener runs before the native plugin emits entityHurt for the same packet.
   const onDamageEvent = (packet: DamagePacket) => {
     if (typeof packet.entityId !== 'number' || packet.entityId !== bot.entity?.id) return;
-    const nativeId = (id: number) => Number.isSafeInteger(id) && id >= 0 ? id : null;
-    const causeId = packet.nativeDecodedIds ? nativeId(packet.sourceCauseId) : decodedId(packet.sourceCauseId);
-    const directId = packet.nativeDecodedIds ? nativeId(packet.sourceDirectId) : decodedId(packet.sourceDirectId);
-    const cause = causeId === null ? undefined : bot.entities[causeId];
-    const direct = directId === null ? undefined : bot.entities[directId];
-    const projectile = !!direct && entityType(bot, direct) === 'projectile';
-    const directActor = direct?.isValid && LIVING_TYPES.has(entityType(bot, direct) ?? '') ? direct : undefined;
-    // A cause ID is authoritative even if its entity has just left the loaded table.
-    const actorId = causeId !== bot.entity?.id ? causeId : null;
-    const actor = actorId !== null ? { id: actorId, name: cause?.name ?? '伤害来源',
-      ...(cause?.isValid && cause.position ? { entity: cause } : {}) }
-      : causeId === null && directActor && directActor.id !== bot.entity?.id
-        ? { id: directActor.id, name: directActor.name ?? '伤害来源', entity: directActor } : null;
+    const { actorId, actorName, actorEntity, direct, causeId, directId, projectile, sourceType } = damageAttribution(bot, packet);
+    const actor = actorId === null ? null : { id: actorId, name: actorName ?? 'unknown',
+      ...(actorEntity?.isValid && actorEntity.position ? { entity: actorEntity } : {}) };
     const sourcePosition = point(packet.sourcePosition) ?? (direct?.position ? point(direct.position) : null);
     const evidence: DamageEvidence = {
-      origin: 'packet', sequence: ++state.sequence,
-      sourceType: packet.nativeDecodedIds && typeof packet.nativeSourceType === 'string' && /^[a-z0-9_:/.]+$/.test(packet.nativeSourceType)
-        ? packet.nativeSourceType : Number.isSafeInteger(packet.sourceTypeId) ? runtimeRegistryName(bot, 'minecraft:damage_type', packet.sourceTypeId) : null,
-      causeId, directId, actor, projectile, sourcePosition,
+      origin: 'packet', sequence: ++state.sequence, sourceType, causeId, directId, actor, projectile, sourcePosition,
     };
     state.lastRawAt = Date.now();
     state.legacy.length = 0;
@@ -167,7 +153,7 @@ export function installDamageEvidence(bot: Bot): void {
         ids.add(id);
         dispatch({ origin: 'event', sequence: ++state.sequence, sourceType: null,
           causeId: id, directId: id,
-          actor: source ? { id: source.id, name: source.name ?? '伤害来源', entity: source } : null,
+          actor: source ? { id: source.id, name: entitySpecies(bot, source) ?? 'unknown', entity: source } : null,
           projectile: false, sourcePosition: source?.position ? point(source.position) : null });
       }
     }, LEGACY_PAIR_MS);

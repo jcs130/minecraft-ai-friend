@@ -1,3 +1,5 @@
+import { unresolvedImpact } from './damage-attribution.ts';
+import { entitySpecies } from './entity-native-state.ts';
 import { suppressSpeciesThreat, potentialCreeperOnly, creeperFuseActive, botMaxHealth } from './entity-threat.ts';
 /**
  * 战斗模式 · 档 1(常驻夜间自保)。
@@ -394,7 +396,7 @@ export class CombatSession {
   /** E4 滑窗:每场战斗的 [开始,结束] */
   private readonly busyLog: Array<{ from: number; to: number }> = [];
   /** 打过我们的实体(末影人只有惹过我们才进目标池) */
-  private readonly provoked = new Set<number>();
+  private readonly provoked = new Map<number, Bot['entities'][number]>();
   /** 本场用投射物打中过我们的实体(含协议未标注 species 的远程怪) */
   private readonly provokedRanged = new Set<number>();
   private readonly provokedPlayers = new Map<number, Bot['entities'][number]>();
@@ -782,6 +784,7 @@ export class CombatSession {
     this.localRetreats.clear();
     this.deferredHit = null;
     this.provokedPlayers.clear();
+    this.provoked.clear();
     this.provokedRanged.clear();
     this.cursorRecovery = null;
     if (this.state !== 'idle') this.end('gone');
@@ -793,6 +796,7 @@ export class CombatSession {
     this.localRetreats.clear();
     this.deferredHit = null;
     this.provokedPlayers.clear();
+    this.provoked.clear();
     this.provokedRanged.clear();
     if (this.state !== 'idle') this.end('inhibited');
     else this.cancelRanged();
@@ -802,7 +806,7 @@ export class CombatSession {
    * 反射层受击时转进来。返回 true = 会话或逃生任务处理(反射不再自己抡);
    * false = 会话进不了场(关着/冷却/环境自保中),退回反射的降级行为。
    */
-  onHurtBy(attackerId: number, name: string, projectile = false): boolean {
+  onHurtBy(attackerId: number, name: string, projectile = false, sourceType: string | null = null): boolean {
     const t = this.opts.tuning();
     if (!t.enabled) return false;
     const current = this.opts.getBot();
@@ -814,6 +818,7 @@ export class CombatSession {
     this.deferredHit = null;
     this.lastSelfHurtAt = Date.now();
     const attacker = current.entities[attackerId];
+    const impact = !name || name === 'unknown' || name === '伤害来源' ? unresolvedImpact(sourceType, projectile) : undefined;
     const contact = deferredPlayerContact(current, attacker, projectile, t.fleeHealth);
     if (contact) {
       this.opts.emit(contact.text, true, true);
@@ -826,9 +831,11 @@ export class CombatSession {
     }
     const isPlayerAttacker = attacker?.type === 'player';
     const recordProvocation = () => {
+      if (!attacker || attacker.isValid === false) return;
       if (isPlayerAttacker) this.provokedPlayers.set(attackerId, attacker);
       else {
-        this.provoked.add(attackerId);
+        if (this.provoked.get(attackerId) !== attacker) this.provokedRanged.delete(attackerId);
+        this.provoked.set(attackerId, attacker);
         if (projectile) this.provokedRanged.add(attackerId);
       }
     };
@@ -856,7 +863,7 @@ export class CombatSession {
     if (onHurt === 'report') {
       const liveBot = this.bot ?? this.opts.getBot();
       const liveHp = Math.ceil(liveBot?.health ?? 0);
-      this.opts.emit(`${zhEntity(name)}打中了我(生命 ${liveHp}/${botMaxHealth(liveBot)});受击策略为只报不接管,手上的任务照常`, false, true);
+      this.opts.emit(`${impact ?? `${zhEntity(name)}打中了我`}(生命 ${liveHp}/${botMaxHealth(liveBot)});受击策略为只报不接管,手上的任务照常`, false, true);
       return true;
     }
     // Keep at most the last identified hostile hit during hand ownership. A
@@ -870,28 +877,19 @@ export class CombatSession {
         target: captureDeathTarget(attacker), id: attackerId, name, until: Date.now() + 3_000 };
     }
     if (this.opts.taskEquipping?.()) {
-      if (!isPlayerAttacker) {
-        this.provoked.add(attackerId);
-        if (projectile) this.provokedRanged.add(attackerId);
-      }
+      if (!isPlayerAttacker) recordProvocation();
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-equip',
         msg: '换装仍等待装备回执，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEating?.()) {
-      if (!isPlayerAttacker) {
-        this.provoked.add(attackerId);
-        if (projectile) this.provokedRanged.add(attackerId);
-      }
+      if (!isPlayerAttacker) recordProvocation();
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-eat',
         msg: '进食仍持有主手，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEscaping?.()) {
-      if (!isPlayerAttacker) {
-        this.provoked.add(attackerId);
-        if (projectile) this.provokedRanged.add(attackerId);
-      }
+      if (!isPlayerAttacker) recordProvocation();
       const bot = this.opts.getBot();
       if (bot && t.fleeHealth > 0 && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-escape',
@@ -917,9 +915,9 @@ export class CombatSession {
       if (!activeBot) return false;
       this.bot = activeBot;
       recordProvocation();
-      this.opts.suspendTasks(`战斗:被${zhEntity(name)}打到,按受击策略撤退`);
+      this.opts.suspendTasks(`战斗:${impact ?? `被${zhEntity(name)}打到`},按受击策略撤退`);
       this.hook(activeBot);
-      this.opts.emit(`被${zhEntity(name)}打到了,先拉开!(生命 ${this.hp()}/${this.maxHp()})`, true, true);
+      this.opts.emit(`${impact ?? `被${zhEntity(name)}打到了`},先拉开!(生命 ${this.hp()}/${this.maxHp()})`, true, true);
       this.beginRetreat('flee');
       return true;
     }
@@ -965,9 +963,9 @@ export class CombatSession {
       if (!bot) return false;
       this.bot = bot;
       recordProvocation();
-      this.opts.suspendTasks(`战斗:被看不见的${zhEntity(name)}打了,撤退`);
+      this.opts.suspendTasks(`战斗:${impact ?? `被看不见的${zhEntity(name)}打了`},撤退`);
       this.hook(bot);
-      this.opts.emit(`被${zhEntity(name)}打到了,但没看清它的位置,先撤到安全处。`, true, true);
+      this.opts.emit(`${impact ?? `被${zhEntity(name)}打到了,但没看清它的位置`},先撤到安全处。`, true, true);
       this.beginRetreat('flee');
       return true;
     }
@@ -977,7 +975,7 @@ export class CombatSession {
     const flat = origin
       ? Math.hypot(attacker.position.x - origin.x, attacker.position.z - origin.z)
       : undefined;
-    const engaged = this.engage(name, true, 'fighting', flat);
+    const engaged = this.engage(name, true, 'fighting', flat, undefined, impact);
     if (!engaged && isPlayerAttacker) this.provokedPlayers.delete(attackerId);
     return engaged;
   }
@@ -1100,7 +1098,7 @@ export class CombatSession {
     const noFight = this.noFightSet(t);
     const near = foes.find((f) => f.visible && f.reach <= t.engageRadius && f.ent.type !== 'player' && !noFight.has(f.name) && !potentialCreeperOnly(bot,f.ent,this.provoked.has(f.id)));
     if (near) {
-      if (near.name === 'piglin') this.provoked.add(near.id);
+      if (near.name === 'piglin') this.provoked.set(near.id, near.ent);
       this.engage(near.name, false);
     }
   }
@@ -1142,6 +1140,7 @@ export class CombatSession {
     initial: 'fighting' | 'tracking' = 'fighting',
     flat?: number,
     defensiveContact?: Bot['entities'][number],
+    impact?: string,
   ): boolean {
     const bot = this.opts.getBot();
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot))) return false;
@@ -1255,7 +1254,7 @@ export class CombatSession {
     this.coverAt = 0;
     this.coverCell = null;
     const trialClear = !hurt && this.opts.tuning().arena === true;
-    const interruptedBy = `战斗:${trialClear ? '试炼清怪' : hurt ? '被' : ''}${zhEntity(firstName)}${hurt ? '打了' : trialClear ? '' : '贴到跟前'}`;
+    const interruptedBy = impact ? `战斗:${impact}` : `战斗:${trialClear ? '试炼清怪' : hurt ? '被' : ''}${zhEntity(firstName)}${hurt ? '打了' : trialClear ? '' : '贴到跟前'}`;
     if (defensiveContact) this.opts.suspendTasks(interruptedBy, 'unarmed-contact');
     else this.opts.suspendTasks(interruptedBy);
     this.releaseWalkOnly ??= walkOnlyPath(bot);
@@ -1269,6 +1268,8 @@ export class CombatSession {
         ? `血被打到 ${this.hp()}/${this.maxHp()} 了,远程火力下拉开只会挨箭——贴上打!${held}`
         : defensiveContact
           ? `按受击策略就近还手，目标是${zhEntity(firstName)}，没有可用武器，不追远。(生命 ${this.hp()}/${this.maxHp()})`
+        : impact
+          ? `${impact}，先自保。(生命 ${this.hp()}/${this.maxHp()}${held})`
         : hurt
           ? `有只${zhEntity(firstName)}打过来了,我抄家伙还手!(生命 ${this.hp()}/${this.maxHp()}${held})`
           : trialClear
@@ -1391,8 +1392,12 @@ export class CombatSession {
       const e = bot.entities[key as unknown as number];
       if (!e?.isValid || !e.position || e === bot.entity) continue;
       if (this.deadIds.has(e.id) || inPlayerRound(bot, e)) continue;
-      const name = e.name ?? '';
-      const provoked = e.type === 'player' ? this.provokedPlayers.get(e.id) === e : this.provoked.has(e.id);
+      const name = entitySpecies(bot, e) ?? 'unknown';
+      if (this.provoked.has(e.id) && this.provoked.get(e.id) !== e) {
+        this.provoked.delete(e.id);
+        this.provokedRanged.delete(e.id);
+      }
+      const provoked = e.type === 'player' ? this.provokedPlayers.get(e.id) === e : this.provoked.get(e.id) === e;
       if (e.type === 'player' && !provoked) continue;
       if (suppressSpeciesThreat(bot, e, provoked)) continue;
       if (name === 'piglin') {

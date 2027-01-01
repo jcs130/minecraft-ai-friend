@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { observeDamage } from '../core/damage-evidence.ts';
+import { noteNativeAggressor } from '../core/entity-threat.ts';
 import { EventEmitter } from 'node:events';
 import type { Bot } from 'mineflayer';
 import minecraftData from 'minecraft-data';
@@ -28,6 +29,24 @@ function rig(version = '1.20.6') {
     { fighting: true, emergency: false, taskId: null, step: null }, 12, now);
   return { bot, observer, sample };
 }
+it('shows an observed source without guessing its species, allegiance or replacement', () => {
+  const r = rig('1.21.1');
+  try {
+    const partial = r.bot.entities[3];
+    Object.assign(partial, { name: undefined, type: undefined, isValid:true, width:0, height:0 });
+    const row = () => r.sample().actors.find(a => a.entityId === partial.id);
+    expect(row()).toBeUndefined();
+    noteNativeAggressor(r.bot, partial);
+    expect(row()).toMatchObject({type:null, relation:'unknown', recentDamageSource:true, label:'尚未辨明的受击来源'});
+    Object.assign(partial, {invisible:true});
+    expect(row()).toBeUndefined();
+    Object.assign(partial, {invisible:false, entityType:r.bot.registry.entitiesByName.pillager.id});
+    expect(row()).toMatchObject({type:'pillager', relation:'hostile', recentDamageSource:true});
+    r.bot.entities[3] = {...partial, name:'cow',type:'animal'};
+    expect(row()).toBeUndefined();
+  } finally {r.observer.close();}
+});
+
 function payload(sequence = 1) {
   return { schemaVersion: 1, sequence, dimension: 'overworld', validForMs: 1000,
     entities: [ { entityId: 2, uuid: allyUuid, type: 'player', name: 'Companion', relation: 'ally',

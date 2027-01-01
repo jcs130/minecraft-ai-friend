@@ -6,7 +6,7 @@
  */
 import type { Bot } from 'mineflayer';
 import { zhEntity } from './names.ts';
-import { runtimeRegistryShortName } from './runtime-registry.ts';
+import { damageAttribution, type DamagePacket } from './damage-attribution.ts';
 
 export interface SelfDamage {
   /** 伤害类型名(去掉 minecraft: 前缀);注册表没收到时为 null */
@@ -17,30 +17,20 @@ export interface SelfDamage {
   direct: string | null;
 }
 
-interface DamageEventPacket {
-  entityId: number;
-  sourceTypeId: number;
-  sourceCauseId: number;
-  sourceDirectId: number;
-}
-
 const pending = new WeakMap<Bot, SelfDamage[]>();
 
 /** createBot 之后立刻挂上:registry_data 在 login 之前的配置阶段就到了 */
 export function trackDamageSources(bot: Bot): void {
   const client = (bot as unknown as { _client: { on(n: string, f: (p: never) => void): void } })._client;
-  client.on('damage_event', (p: DamageEventPacket) => {
+  client.on('damage_event', (p: DamagePacket) => {
     if (p.entityId !== bot.entity?.id) return;
-    const nameOf = (idPlusOne: number): string | null =>
-      idPlusOne > 0 ? (bot.entities[idPlusOne - 1]?.name ?? null) : null;
+    const { sourceType, causeName, directName } = damageAttribution(bot, p);
     const list = pending.get(bot) ?? [];
-    list.push({
-      type: runtimeRegistryShortName(bot, 'minecraft:damage_type', p.sourceTypeId),
-      cause: nameOf(p.sourceCauseId),
-      direct: nameOf(p.sourceDirectId),
-    });
+    if (list.length >= 128) list.shift();
+    list.push({ type: sourceType?.replace(/^minecraft:/, '') ?? null, cause: causeName, direct: directName });
     pending.set(bot, list);
   });
+  client.on('respawn', () => pending.delete(bot));
 }
 
 /** 取走上次取之后攒下的伤害记录 */

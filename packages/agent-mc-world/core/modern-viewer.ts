@@ -122,7 +122,8 @@ import type { ViewerRelay } from './relay-port.ts';
 import { viewerServerScreen, SERVER_SCREEN_SCRIPT } from './viewer-server-screen.ts';
 import { onViewerInteraction, viewerInteraction } from './viewer-interaction.ts';
 import { observedEntityIdentity } from './entity-identity.ts';
-import { entityCustomName } from './animal-state.ts';
+import { damageAttribution, unresolvedImpact, type DamagePacket } from './damage-attribution.ts';
+import { entitySpecies } from './entity-native-state.ts';
 import { isNativeAggressor, noteNativeAggressor } from './entity-threat.ts';
 import type { GodViewBuildingEntry, GodViewShowcaseEvent } from './visual-godview.ts';
 export { viewerItem } from './viewer-state.ts';
@@ -548,21 +549,14 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
   const registry = bot.registry?.entitiesByName as Record<string,
     { name?: string; width?: number; height?: number; metadataKeys?: string[] }> | undefined;
   const appearance = villagerAppearance(record.metadata);
-  const rawName = typeof record.name === 'string' ? record.name.replace(/^minecraft:/, '').toLowerCase() : '';
-  const baseName = rawName && rawName !== 'unknown' ? rawName : appearance ? 'villager' :
-    typeof record.type === 'string' && record.type !== 'mob' ? record.type.toLowerCase() : 'unknown';
-  // Only verified live damage aggressors with missing/unknown protocol species get
-  // a viewer-side visible fallback; ordinary unspawned ghost shells stay 'unknown' and dropped.
-  const activeUnknownAggressor = baseName === 'unknown' && isNativeAggressor(bot, entity);
-  const name = activeUnknownAggressor ? 'armor_stand' : baseName;
+  // Damage confirms a hit, never the visual species of an unspawned entity.
+  const name = entitySpecies(bot, entity) ?? (appearance ? 'villager' : 'unknown');
   const dimensions = registry?.[name];
   const ownerEntityId = name === 'fishing_bobber' ? fishingBobberOwners?.get(entity.id) : undefined;
   const identity = observedEntityIdentity(bot, entity);
   const pos = effectiveEntityPosition(entity);
-  const username = activeUnknownAggressor
-    ? (entity.username || entityCustomName(bot as never, entity as never) || '未知攻击者')
-    : entity.username;
-  return { id: entity.id, name, type: record.type ?? (activeUnknownAggressor ? 'hostile' : undefined), pos, position: pos,
+  const username = entity.username;
+  return { id: entity.id, name, type: record.type ?? bot.registry?.entitiesByName?.[name]?.type, pos, position: pos,
     width: entity.width || dimensions?.width || 0.6, height: entity.height || dimensions?.height || 1.8,
     headYaw: record.headYaw, ...viewerVehicleState(bot, entity),
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
@@ -570,7 +564,7 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
     bodyState: viewerPeerBodyState(bot, entity.uuid, previouslyDowned, entity.id),
     ...(identity ? { companionKind: identity.kind, companionName: identity.name } : {}),
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
-    metadata: activeUnknownAggressor ? undefined : viewerRenderableMetadata(record.metadata),
+    metadata: name === 'unknown' ? undefined : viewerRenderableMetadata(record.metadata),
     burning: record.isOnFire === true || (Number((record.metadata as unknown[] | undefined)?.[0]) & 1) !== 0,
     equipment: Array.isArray(record.equipment) ? record.equipment.slice(0, 6).map(cachedViewerItem) : undefined,
     ...(ownerEntityId !== undefined ? { ownerEntityId } : {}),
@@ -858,10 +852,12 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (result.phase === 'succeeded') recentChatSuccess = { seq: cast.seq, id: cast.spell.id, atMs: now };
     pendingCasts = pendingCasts.filter((entry) => entry !== cast);
   };
+  let lastGameActionBar = -Infinity;
   const publishGameMessage = (kind: string, value: unknown, identity?: {sender:string; body:string; senderKind?:string}) => {
     const maxLen = kind === 'chat' || kind === 'whisper' ? 400 : 160;
     const text = minecraftTextComponent(value).slice(0, maxLen);
     if (!text) return;
+    if (kind === 'actionbar') lastGameActionBar = Date.now();
     for (const socket of viewerSockets) if (socket.connected) socket.emit('gameMessage', {
       kind, text,
       ...(identity && { sender: identity.sender, body: identity.body.slice(0, maxLen), ...(identity.senderKind ? { senderKind: identity.senderKind } : {}) }),
@@ -1651,11 +1647,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       const p = effectiveEntityPosition(entity), eye = bot.entity?.position;
       return p && eye ? Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z) : Infinity;
     };
-    // Visibility is still owned by the renderer. Never grant a hidden actor,
-    // an unspawned shell, a drop or a projectile a priority slot, except a
-    // verified active damage aggressor so attacks never look invisible.
+    // A hit is not a spawn. Never evict a visible actor to make room for a shell.
     const priorityActor = (entity: ViewerEntity & { invisible?: boolean }) =>
-      (isNativeAggressor(bot, entity) && streamDistance(entity) <= 24)
+      (isNativeAggressor(bot, entity) && !!entitySpecies(bot, entity) && streamDistance(entity) <= 24)
       || (!!entity.name && entity.name !== 'unknown' && !entity.invisible
         && !(Number(entity.metadata?.[0]) & 32)
         && ['player', 'mob', 'hostile', 'monster', 'animal', 'passive', 'water_creature'].includes(entity.type)
@@ -1683,7 +1677,10 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       if (complete) {
         fullEntity = viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures, sentDowned.has(id));
         // Avoid streaming unspawned ghost shells (equipment/metadata received before spawn_entity).
-        if (!knownEntities.has(id) && fullEntity.name === 'unknown') return;
+        if (fullEntity.name === 'unknown') {
+          if (knownEntities.has(id)) removeEntity(entity);
+          return;
+        }
         const fullSig = JSON.stringify({
           name: fullEntity.name,
           type: fullEntity.type,
@@ -2197,24 +2194,22 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         socket.emit('entityAnimation', { id: entity.id, animation: 'oneSwing' });
       }
     };
-    const onViewerDamageEvent = (packet: {
-      entityId?: number; sourceCauseId?: number; sourceDirectId?: number; nativeDecodedIds?: boolean;
-    }) => {
+    let lastImpactNotice = -Infinity;
+    const onViewerDamageEvent = (packet: DamagePacket) => {
       if (!active || packet?.entityId !== bot.entity?.id) return;
-      const decode = (id: unknown): number | null => {
-        if (!Number.isSafeInteger(id)) return null;
-        const n = id as number;
-        return packet.nativeDecodedIds ? (n >= 0 ? n : null) : (n > 0 ? n - 1 : null);
-      };
-      const causeId = decode(packet.sourceCauseId);
-      const directId = decode(packet.sourceDirectId);
-      const targetId = causeId !== null && causeId !== bot.entity?.id ? causeId
-        : (directId !== null && directId !== bot.entity?.id ? directId : null);
-      if (targetId === null) return;
-      const attacker = bot.entities[targetId];
-      if (!attacker?.position || attacker.isValid === false) return;
-      noteNativeAggressor(bot, attacker);
-      queueEntity(attacker, true);
+      const { actorId, actorEntity, actorName, causeId, sourceType, projectile } = damageAttribution(bot, packet);
+      if (actorId !== null && actorEntity?.position && actorEntity.isValid !== false && actorName) {
+        noteNativeAggressor(bot, actorEntity);
+        queueEntity(actorEntity, true);
+        return;
+      }
+      // The action bar is temporary and excluded from chat history. Native game
+      // prompts take precedence, and this socket must not broadcast to its peers.
+      const now = Date.now();
+      if (capture || !socket.connected || causeId === bot.entity?.id || (actorId === null && !projectile)
+        || now - lastGameActionBar < 3000 || now - lastImpactNotice < 4500) return;
+      lastImpactNotice = now;
+      socket.emit('gameMessage', { kind: 'actionbar', text: unresolvedImpact(sourceType, projectile) });
     };
     const entityHurt = (entity: ViewerEntity) => {
       if (active && entity && (entity === bot.entity || nearby(entity))) {

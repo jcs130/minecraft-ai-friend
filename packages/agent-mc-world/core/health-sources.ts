@@ -1,3 +1,4 @@
+import { damageIds } from './damage-attribution.ts';
 import type { Bot } from 'mineflayer';
 import { entityMaxHealth, healthLimit } from './entity-max-health.ts';
 import { onConnectionEnd } from './connection-end.ts';
@@ -66,7 +67,7 @@ export function installHealthSources(bot: Bot): () => void {
   });
   const damage=(source:string,p:any)=>{
     if(p.entityId!==(s.selfId??bot.entity?.id))return;
-    event(source,source==='damage_event'?{sourceTypeId:p.sourceTypeId,causeId:p.sourceCauseId,directId:p.sourceDirectId}:{status:p.entityStatus});
+    event(source,source==='damage_event'?{sourceTypeId:p.sourceTypeId,...damageIds(p)}:{status:p.entityStatus});
     if(source==='damage_event'||p.entityStatus===2||p.entityStatus===3){s.damageAt=Date.now();if(s.loss&&Date.now()-s.loss.at<=250)s.loss.attribution='damage-correlated';}
   };
   on('damage_event',p=>damage('damage_event',p));on('entity_status',p=>damage('entity_status',p));
