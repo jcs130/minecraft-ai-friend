@@ -26,6 +26,9 @@ class LateLanding(IsolatedAsyncioTestCase):
         self.file.write_text(json.dumps(dict(endpoint="http://127.0.0.1:1/mcp", bodyId=BODY, ownerId=OWNER,
             name="Test", tokenFile="unused", serverId="test", journalDirectory=tmp.name)))
         await self.attach()
+        self.stage_walk()
+
+    def stage_walk(self):
         self.boot = self.port.task_connection
         self.child = compile_step(STEP, RID)
         for op in (hosted.BodyAction(verb="native", name=SEQUENCE, request_id=PARENT, args=dict(steps=[STEP])),
@@ -125,6 +128,93 @@ class LateLanding(IsolatedAsyncioTestCase):
         result = await self.port.halt(name)
         self.assertEqual(result.status,"completed")
         self.journal.settle(BODY, self.body.receipt(name,"stop",result.status,data=result.data))
+
+    def lost_rpc(self):
+        """Admission was journalled but no task number or native reply ever arrived."""
+        text = "Original hosted action outcome unknown; query its request ID."
+        unknown = self.body.receipt(RID, "move", "unknown", text,
+            data={"reason": "native_rpc_unconfirmed", "errorType": "RuntimeError"})
+        parent = self.origin.model_dump(mode="json")
+        parent["data"]["outcomes"][0].update(status="unknown", text=text, instanceId=None, worldUuid=None)
+        with self.journal.db:
+            self.journal.db.executemany("UPDATE dispatch SET receipt=? WHERE id=?",
+                                        [(json.dumps(parent), PARENT), (unknown.model_dump_json(), RID)])
+        with self.port.ledger.db as db:
+            db.execute("UPDATE calls SET task=NULL, status='unknown', text=? WHERE id=?",
+                       ("Dispatch recorded; outcome not yet received.", RID))
+
+    async def test_lost_rpc_then_halt_unlocks_unrelated_work_only_on_fresh_idle(self):
+        self.lost_rpc()
+        originals = tuple(self.journal.receipt(BODY, k) for k in (PARENT, RID))
+        self.assertIsNone(self.verify())
+        await self.stop("matched_stop")
+        # halt itself reconciles the original RPC once before rotating the lease.
+        self.assertEqual([item for item in self.session.ops if item[0] in ("call", "result")],
+                         [("result", RID)])
+        self.session.ops.clear()
+        for restart in (False, True):
+            if restart:
+                await self.port.close()
+                self.journal.close()
+                await self.attach()
+            self.assertEqual(self.verify(), STEP["at"])
+            self.assertIsNone(hosted.ended_pure_walk(self.port, PARENT))
+            held = {PARENT: self.verify()}
+            self.assertEqual(hosted.landing_conflict(dict(x=24,z=55), held), PARENT)
+            self.assertIsNone(hosted.landing_conflict(dict(x=25,z=55), held))
+            columns = UnresolvedColumns(self.journal, BODY)
+            self.session.extra_facts["workPending"] = True
+            self.assertIsNone(await columns.idle(self.port))
+            self.session.extra_facts["workPending"] = False
+            self.assertTrue(await columns.idle(self.port))
+            self.assertEqual(tuple(self.journal.receipt(BODY, k) for k in (PARENT, RID)), originals)
+            self.assertFalse(any(op in ("call", "result") for op, _ in self.session.ops))
+
+    async def test_lost_rpc_in_rotated_window_requires_both_adjacent_confirmed_halts(self):
+        # Recreate a later window with the same boot and a new task connection.
+        with self.journal.db as db:
+            db.execute("DELETE FROM dispatch")
+        with self.port.ledger.db as db:
+            db.execute("DELETE FROM calls")
+        await self.stop("previous_stop")
+        self.stage_walk()
+        self.lost_rpc()
+        await self.stop("next_stop")
+        self.assertEqual(self.verify(), STEP["at"])
+        with self.port.ledger.db as db:
+            db.execute("UPDATE hosted_stops SET pause_confirmed=0 WHERE id='previous_stop'")
+        self.assertIsNone(self.verify())
+
+    async def test_lost_rpc_must_match_every_identity_and_never_mask_another_effect(self):
+        self.lost_rpc()
+        await self.stop("matched_stop")
+        self.assertEqual(self.verify(), STEP["at"])
+        up, native = self.journal.db, self.port.ledger.db
+        for db, sql in (
+            (native, "UPDATE calls SET task='t7' WHERE status='unknown'"),
+            (native, "UPDATE calls SET text='other unknown' WHERE status='unknown'"),
+            (native, "UPDATE calls SET fingerprint='wrong' WHERE status='unknown'"),
+            (native, "UPDATE hosted_stops SET pause_confirmed=0"),
+            (native, "UPDATE hosted_stops SET pause_epoch=5"),
+            (up, "UPDATE dispatch SET action=json_set(action,'$.args.steps[0].walkOnly',0) WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET action=json_set(action,'$.args.steps[1]',json('{}')) WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET action=json_set(action,'$.args.x',30) WHERE id LIKE 'csk_%'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.outcomes[0].generation','wrong') WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.outcomes[0].instanceId','other') WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.outcomes[0].worldKey','other') WHERE id='late_sequence_01'"),
+            (up, "UPDATE dispatch SET receipt=json_set(receipt,'$.data.reason','other') WHERE id LIKE 'csk_%'"),
+            (up, "DELETE FROM dispatch WHERE id='matched_stop'"),
+        ):
+            with self.subTest(sql=sql):
+                db.execute(sql)
+                self.assertIsNone(self.verify())
+                db.rollback()
+
+    async def test_lost_rpc_unrelated_later_stop_is_insufficient(self):
+        self.lost_rpc()
+        self.journal.begin(BODY, hosted.BodyAction(verb="inventory", request_id="different_read"))
+        await self.stop("later_stop")
+        self.assertIsNone(self.verify())
 
     async def test_interrupted_accepted_walk_needs_immediate_matching_halt_in_both_journals(self):
         self.mark_interrupted()

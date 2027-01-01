@@ -341,6 +341,39 @@ def _interrupted_walk_stopped(port, child_id, connection, generation):
         (body, prior[0], after[0], connection)).fetchone() is None
 
 
+def _unconfirmed_walk_fenced(port, parent, step, entry, child, rec):
+    """Verify an interrupted RPC's occupancy fence, without inferring admission or arrival."""
+    import hashlib
+    world = step.get("dimension")
+    if (not world or entry.get("worldKey") != world or entry.get("worldUuid") is not None
+            or entry.get("instanceId") is not None or port.cfg["bodyId"] != port.body
+            or rec.status != "unknown" or rec.terminal or rec.execution_id is not None
+            or rec.retry_allowed or rec.retry_after_ms is not None
+            or rec.data != {"reason": "native_rpc_unconfirmed", "errorType": "RuntimeError"}
+            or rec.text != "Original hosted action outcome unknown; query its request ID."
+            or entry.get("text") != rec.text
+            or not SkillSequence._matches_walk(step, entry, child, rec)):
+        return False
+    rid = child.request_id
+    # The original task number was never returned. Neither a new session nor an
+    # empty queue by itself says anything about who stopped this exact walk.
+    seq = port.action_journal.db.execute(
+        "SELECT id FROM dispatch WHERE body=? AND rowid >= "
+        "(SELECT rowid FROM dispatch WHERE body=? AND id=?) ORDER BY rowid LIMIT 2",
+        (port.body, port.body, parent)).fetchall()
+    if seq != [(parent,), (rid,)]:
+        return False
+    row = port.ledger.db.execute(
+        "SELECT epoch,task,status,text,fingerprint FROM calls WHERE body=? AND id=?",
+        (port.body, rid)).fetchone()
+    if (not row or not row[0] or ":" in row[0] or row[1] is not None or row[2] != "unknown"
+            or row[3] != "Dispatch recorded; outcome not yet received."):
+        return False
+    code = bounded_goto_code(child.args, legacy=True)
+    signature = hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
+    return row[4] == signature and _interrupted_walk_stopped(port, rid, row[0], entry["generation"])
+
+
 def stopped_waypoint(port, parent):
     """Retire only occupancy. Never settle a stored arrival from a later position."""
     import hashlib
@@ -361,12 +394,20 @@ def stopped_waypoint(port, parent):
         rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
         interrupted = saved.data["reason"] == "sequence_interrupted_check_original_step_ids"
         delayed = interrupted or saved.data["reason"] == "step_not_verified"
-        if (not step or entry["request_id"] != rid or entry["status"] != ("accepted" if delayed else "unknown")
+        if (not step or entry["request_id"] != rid
                 or entry["dimension"] != step.get("dimension", entry["dimension"]) or "arrival" in entry):
             return None
         child, rec = journal.action(body, rid), journal.receipt(body, rid)
         if (child.request_id != rid or child.verb != "move" or child.name or rec.request_id != rid
-                or rec.verb != "move" or not rec.terminal or rec.status != "completed" or rec.retry_allowed
+                or rec.verb != "move"):
+            return None
+        if saved.data["reason"] == "step_not_verified" and entry["status"] == "unknown":
+            if (set(action.args) == {"steps"}
+                    and _unconfirmed_walk_fenced(port, parent, step, entry, child, rec)):
+                return step["at"]
+            return None
+        if (entry["status"] != ("accepted" if delayed else "unknown")
+                or not rec.terminal or rec.status != "completed" or rec.retry_allowed
                 or not SkillSequence._matches_walk(step, entry, child, rec)):
             return None
         # Skill walks retain the wire fingerprint of the first driver.
