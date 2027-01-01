@@ -139,7 +139,9 @@ export class IdleReadinessWakePolicy {
     const steps=prep?.steps.slice(0,2);
     const focus=free?'任务 #'+after+' 已结束，当前目标板为空，不自动恢复已撤销目标。':
       partner?'队友尚未就绪，保留约定，不重发邀请。':
-      w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':'保留暂缓事项，未见变化不重复验收。';
+      w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':
+      w.inactiveMix?'保留暂停与受阻项。补前提无须新开或恢复目标，槽位占用不代表约好等人。':
+      '保留暂缓事项，未见变化不重复验收。';
     const choice = renewal ?? (!w.goal && !partner ? leisureChoice(w) : undefined);
     const option=steps?.length && !partner && !r.pausedGoalsOnly
       ? '按当前库存可选 mc_do '+JSON.stringify({steps})+'。'

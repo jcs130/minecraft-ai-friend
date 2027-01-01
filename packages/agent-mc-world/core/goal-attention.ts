@@ -177,7 +177,9 @@ export function goalContinuity(
   });
   const check = goals.find(g=>!held(g)&&!foreign(g)&&!goalPlanSummary(g.plan).next);
   let focus = check ? ref(check)+' '+clip(display(check).text,45)+' 里程碑已记录，仍待验收'
-    : '暂无可执行步骤，保留原计划。核实阻碍变化后再恢复，未变可另做他事。';
+    : '暂无可执行步骤，保留原计划。核实阻碍变化后再恢复。'
+      + (goals.some(g => g.status === 'blocked' && !g.recheckHold && !foreign(g))
+        ? '目标槽只管登记。获准自主且无停等约定，可先独立补一项前提，无须新开或恢复目标。' : '');
   if (current) {
     const plan=goalPlanSummary(current.plan);
     const next=plan.next;
@@ -293,4 +295,18 @@ export function independentBlockedPeers(board:readonly MinecraftGoal[], now:numb
   if (pending.length!==1 || pending[0].recheckHold!==true || pending[0].evidenceScope ||
       pending[0].blockerKind!=='other' || (pending[0].revision??1)<2) return;
   return board.filter(g=>!g.recheckHold).map(g=>g.slot).sort((a,b)=>a-b);
+}
+
+/** Classify stored rows, never turn a reservation into a runnable goal.
+ * A pause applies to that row. A revision still awaiting verification is
+ * neither a pause nor a candidate. Use the same checks as the all-blocked
+ * board to admit only its unrelated, ordinary peers. */
+export function mixedIdleSlots(board: readonly MinecraftGoal[], now: number) {
+  const paused = board.filter(g => g.status === 'paused');
+  if (!paused.length || paused.some(g => g.recheckHold)) return;
+  const stopped = board.filter(g => g.status === 'blocked');
+  if (!stopped.length || paused.length + stopped.length !== board.length) return;
+  const blocked = stopped.some(g => g.recheckHold)
+    ? independentBlockedPeers(stopped, now) : stopped.map(g => g.slot);
+  if (blocked?.length) return { paused: paused.map(g => g.slot), blocked };
 }

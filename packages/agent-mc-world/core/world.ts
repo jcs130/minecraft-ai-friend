@@ -232,7 +232,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { independentBlockedPeers, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
+import { independentBlockedPeers, mixedIdleSlots, daytimeNocturnalGoalCue, goalAttention, goalContinuity, goalContinuityLine, currentStockReview, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -3025,13 +3025,7 @@ export class MinecraftWorld implements World {
     // Stored states determine whether the board is inactive. Admission holds
     // only decide which rows can supply a next step. A stale blocked alias
     // must neither cancel independent work nor offer itself for a retry.
-    const inactiveMixGoals = !need && !pausedGoalsOnly && goals.some(g => g.status==='paused')
-      && goals.every(g => (g.status === 'paused' || g.status === 'blocked') && !g.recheckHold)
-      ? {
-          paused: goals.filter(g => g.status === 'paused').map(g => g.slot),
-          blocked: goals.filter(g => g.status === 'blocked').map(g => g.slot),
-        }
-      : undefined;
+    const inactiveMixGoals = !need ? mixedIdleSlots(goals, now) : undefined;
     // A revised plan retains its original hold. Only the actual board, never a
     // projected conflict, can offer a check. Keep it out of resumable work.
     // A revised site can be the sole pending verification among unrelated

@@ -129,3 +129,49 @@ it('keeps a bounded independent choice on a revised errand among blocked peers, 
     expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
   } finally {detach();r.close();}
 });
+
+it.each(['1.21.1','1.21.11'])('keeps a paused slot and a revised blocker out of independent preparation on %s',version=>{
+  const r=methodHarness(version), b=r.bot as unknown as Bot, w=r.world as any;
+  const detach=installWorldIdentity(b);
+  try{
+    r.bot._client.emit('login',{worldState:{name:'test:valley'}});
+    const row=waitingBoard()[0];
+    const board=w.goalTable().list;
+    board.push(...[1,2,3,4,5].map(slot=>({...row,slot,revision:slot+2,blockedSince:1000+slot,
+      status:slot===5?'paused':'blocked',
+      blockerReason:slot===3?'stale revision':slot===5?'do not repeat':'need material',
+      ...([2,4,5].includes(slot)?{evidenceScope:'job:'+slot}:{}),...(slot===3?{recheckHold:true}:{})})));
+    const before=JSON.stringify(board);
+    const read=()=>r.world.requestFacts()!;
+    const f=read(),now=f.performanceActivity!.observedAt;
+    const mixed={paused:[5],blocked:[1,2,4]};
+    expect(f.readiness?.inactiveMixGoals).toEqual(mixed);
+    expect(f.idleWork?.inactiveMix).toMatchObject(mixed);
+    expect(f.idleWork?.goal).toBeUndefined();
+    expect(f.idleWork?.recheck).toBeUndefined();
+    expect(f.idleWork?.independentWhileDeferred).toBeUndefined();
+    expect(f.goalContinuity?.focus).toContain('无须新开');
+    const policy=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+    for(const nowMs of [now-120000,now-110000,now-90000,now-60000])
+      policy.sample({nowMs,busy:false,ready:true,recheck:true});
+    const caption=describeIdleWork(f.idleWork).join(' ');
+    expect(caption).toContain('#5 暂停');
+    expect(caption).not.toMatch(/#3|stale revision|do not repeat|resume/);
+    for(const guard of [{engaging:true},{windowId:0},{submerged:true},{collaboration:{phase:'wait'}}])
+      expect(policy.takeIdleRecovery({...f,readiness:{...f.readiness!,...guard}} as any,now,true,true)).toBeUndefined();
+    const cue=policy.takeIdleRecovery(f,now,true,true);
+    expect(cue?.attempt).toBe(1);
+    expect(cue?.note).toContain('无须新开');
+    expect(cue?.note).not.toMatch(/#3|#5|stale revision|do not repeat|resume/);
+    expect(policy.takeIdleRecovery(f,now,true,true)).toBeUndefined();
+    expect(JSON.stringify(board)).toBe(before);
+    for(const [index,patch] of [[0,{status:'active'}],[1,{recheckHold:true}],[2,{status:'paused'}],
+      [2,{blueprint:'build'}],[2,{evidenceScope:'ticket'}],[2,{blockerKind:'material_shortage'}],
+      [2,{blockedSince:now+86400000}],[2,{recheckHold:'unverified'}],[4,{recheckHold:true}]] as const){
+      const old=board[index];
+      board[index]={...old,...patch};
+      expect(read().idleWork?.inactiveMix).toBeUndefined();
+      board[index]=old;
+    }
+  } finally {detach();r.close();}
+});
