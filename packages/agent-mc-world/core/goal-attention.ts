@@ -160,11 +160,12 @@ export function goalContinuity(
   // Slot order is storage order. On a full board keep the newest local
   // obstacles ahead of explicit pauses. Never change scheduling or timestamps.
   const since = (g: MinecraftGoal) => g.blockedSince ?? g.revisionStartedAt ?? g.at ?? 0;
-  const holds = goals.filter(held).sort((a,b) =>
+  const heldByPriority = goals.filter(held).sort((a,b) =>
     Number(foreign(a)) - Number(foreign(b)) ||
     Number(a.status==='paused') - Number(b.status==='paused') ||
     since(b) - since(a) || a.slot - b.slot
-  ).slice(0,2).map(g => {
+  );
+  const holds = heldByPriority.slice(0,2).map(g => {
     if (foreign(g)) return ref(g)+' 地点待核，不沿用异界坐标';
     const view=display(g);
     const reason=(view.blockerReason || g.plan.steps.find(s => s.blocker)?.blocker?.reason || '核对原目标').trim();
@@ -197,6 +198,29 @@ export function goalContinuity(
         : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
         : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
       focus=label+site+' · '+advance;
+    }
+  }
+  // A second incident on one project can occupy both detailed slots. Retain
+  // short, attributed leads for the others only when nothing has the floor.
+  // Do not merge on title, promote old plans to evidence, or split quantities.
+  if (!current && !check) {
+    const rest=heldByPriority.slice(2).filter(g=>g.status==='blocked' && !g.recheckHold && !foreign(g));
+    const plain=(s?:string|null)=>s && /^[\p{L}][\p{L}\p{N}· ×_-]{0,23}$/u.test(s) ? s : '';
+    const labels=rest.flatMap(g=>{
+      const view=display(g), next=goalPlanSummary(view.plan).next;
+      if (!next) return [];
+      const target=plain(view.target), step=plain(next.do);
+      return target || step ? [{slot:'#'+g.slot,target,step}] : [];
+    });
+    if (labels.length) {
+      const prefix=' 另有受阻旧计划，分别核验：';
+      const perSlot=Math.floor((175-focus.length-prefix.length)/labels.length)-1;
+      const leads=labels.map(({slot,target,step})=>{
+        const name=target ? slot+' '+target : slot;
+        const full=step && step!==target ? name+'「'+step+'」' : name;
+        return full.length<=perSlot ? full : name.length<=perSlot ? name : slot;
+      });
+      if (leads.some(s=>s.includes(' ')||s.includes('「'))) focus+=prefix+leads.join('、');
     }
   }
   return {worldKey, focus, index, holds};
