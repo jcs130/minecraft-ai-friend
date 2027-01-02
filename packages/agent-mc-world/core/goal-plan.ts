@@ -963,7 +963,60 @@ export function evaluateGoalPath(probe:PathProbe, ctx:GoalProbeContext): CheckRe
   return new PathSurvey().verify(probe,'',[x,y-1,z],(a,b,c)=>ctx.world.cell(a,b,c));
 }
 
+/** Family names are not stacks. Only diagnose a missing literal when this
+ * registry actually lists multiple concrete variants. Never pick one as
+ * the condition or count an equipped piece as a spare. */
+function variantItem(probe:GoalProbe, registry:GoalProbeContext['inventoryRegistry'], ctx?:GoalProbeContext) {
+  if (!registry || (probe.source!=='inventory' && probe.source!=='equipment')) return;
+  const {item}=probe;
+  if (!Object.hasOwn(registry,'stone') || !Object.hasOwn(registry,'iron_ingot')
+      || Object.hasOwn(registry,item) || !/^[a-z][a-z0-9_]{0,63}$/u.test(item)
+      || (probe.source==='inventory' && (item==='planks' || item==='free_slots'))) return;
+  const matches=(id:string)=>id.endsWith('_'+item) && /^[a-z0-9_]{1,96}$/u.test(id);
+  const variants:string[]=[];
+  for (const id of Object.keys(registry)) {
+    if (matches(id)) variants.push(id);
+    if (variants.length===2) break;
+  }
+  if (variants.length<2) return;
+  const intro=item+' 不是本版精确物品 id。';
+  if (ctx && !ctx.inventoryInFlight && ctx.inventoryReady?.()===true
+      && ctx.world.inventoryReady?.()!==false && ctx.cursorClear?.()===true) {
+    const gear=ctx.equipment?.();
+    if (gear) for (const slot of gearSlots) {
+      if (probe.source==='equipment' && slot!==probe.slot) continue;
+      const id=gear[slot];
+      if (!id || !matches(id) || !Object.hasOwn(registry,id)) continue;
+      return intro+'当前 '+slot+'='+id+'。若核穿戴，可用 revise 改为 '+JSON.stringify({source:'equipment',slot,item:id})
+        +'，整套分槽验。备件另核背包精确 id，勿把穿戴计入。';
+    }
+    for (const [id,n] of ctx.world.inventory()) if (Number.isSafeInteger(n) && n>0 && matches(id) && Object.hasOwn(registry,id))
+      return intro+'包内有 '+id+'，未证实穿戴。用 revise 按实际要求选精确 id，穿戴用 equipment 分槽验。';
+  }
+  return intro+'请按目标选具体 id，如 '+variants.join(' 或 ')+'。背包用 inventory，穿戴用 equipment 分槽验。';
+}
+
+export function goalVariantIssue(plan:GoalPlan, registry:GoalProbeContext['inventoryRegistry']) {
+  if (!registry) return;
+  for (const [index,step] of plan.steps.entries()) for (const probe of step.verify??[]) {
+    const issue=variantItem(probe,registry);
+    if (issue) return '第 '+(index+1)+' 步的 '+issue;
+  }
+}
+
+/** Feed the same repair to a restored goal, a failed check and its next
+ * handoff. This is a fresh reading, never a mutation or a completion. */
+export function pendingVariantHint(step:GoalPlanStep, ctx?:GoalProbeContext) {
+  if (!ctx?.inventoryRegistry || step.state!=='pending' || step.blocker) return;
+  for (const probe of step.verify??[]) {
+    const issue=variantItem(probe,ctx.inventoryRegistry,ctx);
+    if (issue) return issue;
+  }
+}
+
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
+  const variant=variantItem(probe,ctx.inventoryRegistry);
+  if (variant) return evidenceResult('unknown',variant);
   if (probe.source==='path') return evaluateGoalPath(probe,ctx);
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
   if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
@@ -1051,8 +1104,11 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
  * predicate. Re-read on the call, and do not suggest moving or reacquiring gear. */
 export function equippedGoalHint(plan: GoalPlan, ctx: GoalProbeContext): string | undefined {
   const step=goalPlanSummary(plan).next;
-  if (step?.state!=='pending' || step.blocker || !step.verify?.some(p=>p.source==='inventory') ||
-      !ctx.equipment || ctx.inventoryReady?.()===false) return;
+  if (step?.state!=='pending' || step.blocker) return;
+  const repair=pendingVariantHint(step,ctx);
+  if (repair) return repair;
+  if (!step.verify?.some(p=>p.source==='inventory') || !ctx.equipment || ctx.inventoryReady?.()===false ||
+      ctx.world.inventoryReady?.()===false || ctx.cursorClear?.()===false || ctx.inventoryInFlight) return;
   const gear=ctx.equipment(), bag=ctx.world.inventory();
   for (const p of step.verify) {
     if (p.source!=='inventory') continue;

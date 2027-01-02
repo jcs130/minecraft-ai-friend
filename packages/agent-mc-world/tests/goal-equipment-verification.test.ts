@@ -2,8 +2,10 @@ import {it,expect,describe} from 'vitest';
 import type { Bot } from 'mineflayer';
 import {methodHarness} from './method-harness.ts';
 import {coordinateGoalPlan, equippedGoalHint, parseGoalPlan, taskMilestoneProgress, type GoalProbeContext} from '../core/goal-plan.ts';
-import {goalPlanDoneIssue} from '../core/goal-plan.ts';
-import {staleGoalNotice} from '../core/goal-board.ts';
+import {stockTitleView} from '../core/goal-materials.ts';
+import {currentStockReview,goalContinuity} from '../core/goal-attention.ts';
+import {goalVariantIssue,goalPlanDoneIssue} from '../core/goal-plan.ts';
+import {goalInventoryView,staleGoalNotice} from '../core/goal-board.ts';
 import {createGoalCheckpoint,restoreGoalCheckpoint} from '../core/goal-checkpoint.ts';
 import {readGearIds} from '../core/gear-slots.ts';
 import {observedEffect, sampleEffect} from '../core/observed-effect.ts';
@@ -121,4 +123,72 @@ it('tracks refusal provenance per goal invocation and never derives it from pros
     expect(await call({done:1})).toMatchObject({failed:true,feedback:{code:'goal.done'}});
     expect(await call(mark)).not.toHaveProperty('failed',true);
   }finally{h.close();}
+});
+
+describe('a family name cannot prove a stack, a spare or a worn piece',()=>{
+  const registry={stone:{},iron_ingot:{},iron_leggings:{},diamond_leggings:{},oak_planks:{},birch_planks:{}};
+  const family={source:'inventory',item:'leggings',count:'>=1'};
+  const observed={...view({legs:'iron_leggings'}),inventoryRegistry:registry,inventoryReady:()=>true,cursorClear:()=>true};
+  it('places current worn gear ahead of a historical hold after revision, without unblocking it',()=>{
+    const g={...goal(),status:'blocked' as const,recheckHold:true,revision:3,blockerReason:'上一轮未穿戴铁护腿。确认条件后再出发。'};
+    const saved=structuredClone(g);
+    const render=(ctx:GoalProbeContext,x=g)=>{
+      const goals=goalInventoryView([x],ctx);
+      const view=stockTitleView(goals,[]);
+      const text=goalContinuity(goals,undefined,ctx.dimension,view)?.holds.join(' ');
+      expect(goals[0]).toMatchObject({status:'blocked',recheckHold:true,revision:3});
+      return text;
+    };
+    expect(render(observed)).toContain('现装备 legs=铁护腿；受阻时');
+    expect(render(observed,{...g,blockerReason:'Need minecraft:iron_leggings for attempt 2'})).toContain('legs=铁护腿');
+    for(const s of ['gear','item:iron_leggings','iron_leggings_case','iron_leggings2','addon/iron_leggings','diamond_leggings'])
+      expect(render(observed,{...g,blockerReason:s})).not.toContain('legs=');
+    for (const patch of [{inventoryReady:()=>false},{cursorClear:()=>false},{realm:undefined},
+      {otherAssignment:()=>'a different assignment'},{inventoryInFlight:{taskId:2,step:1,skill:'equip'}},
+      {equipment:()=>({legs:null})},{equipment:()=>({legs:'diamond_leggings'})}])
+      expect(render({...observed,...patch})).not.toContain('legs=');
+    expect(g).toEqual(saved);
+    expect(goalInventoryView([g],observed)[0]!.plan).toBe(g.plan);
+  });
+  it('does not guess on a partial registry, namespaced item, literal or supported measure',()=>{
+    expect(goalVariantIssue(goal(family).plan,{iron_leggings:{},diamond_leggings:{}})).toBeUndefined();
+    for (const item of ['planks','free_slots','custom:leggings','iron_leggings','one_off'])
+      expect(goalVariantIssue(goal({...family,item}).plan,registry)).toBeUndefined();
+    expect(goalVariantIssue(goal(family).plan,{...registry,leggings:{}})).toBeUndefined();
+    expect(goalVariantIssue(goal({source:'equipment',slot:'legs',item:'leggings'}).plan,registry)).toContain('精确物品');
+  });
+  it('keeps restored conditions unknown even for a zero test and only reads live gear in scope',()=>{
+    for(const count of ['>=1','<=0']) {
+      const g=goal({...family,count});
+      expect(coordinateGoalPlan(g.plan,observed).ready).toBe(false);
+      expect(g.plan.steps[0]?.evidence?.verdict).toBe('unknown');
+      expect(g.plan.steps[0]?.verify?.[0]).toMatchObject({source:'inventory',item:'leggings'});
+      const summary=currentStockReview(g,observed,observed.dimension,2000);
+      expect(summary).toContain('legs=iron_leggings');
+      expect(summary).toContain('"source":"equipment"');
+      expect(currentStockReview(g,observed,'minecraft:elsewhere',2000)).toBeUndefined();
+      expect(currentStockReview({...g,status:'blocked'},observed,observed.dimension,2000)).toBeUndefined();
+      for (const patch of [{inventoryReady:()=>false},{cursorClear:()=>false},{inventoryInFlight:{taskId:1,step:1,skill:'equip'}}])
+        expect(equippedGoalHint(g.plan,{...observed,...patch})).not.toContain('当前 legs');
+      expect(equippedGoalHint(g.plan,{...observed,equipment:()=>({legs:null}),
+        world:{...observed.world,inventory:()=>new Map([['diamond_leggings',1]])}})).toContain('包内有 diamond_leggings');
+    }
+  });
+  it.each(['1.21.1','1.21.11'])('prevents unusable add/revise, keeps revision and requires exact gear on %s',async version=>{
+    const h=methodHarness(version);
+    try {
+      h.bot.inventory.slots[7]={name:'iron_leggings',count:1};
+      const tool=h.world.tools().find(t=>t.name==='mc_goal')!;
+      const run=async(args:Record<string,unknown>)=>{
+        const x=await tool.handler(args,{role:'test',log:h.host.log,round:1});
+        return typeof x==='string'?x:x.text;
+      };
+      const plan=(verify:unknown)=>({text:'check leggings',plan:[{do:'verify leggings',verify}]});
+      const fix={slot:1,expectedRevision:1};
+      expect(await run({add:plan(family)})).toContain('精确物品');
+      expect(await run({add:plan({...family,item:'iron_leggings'})})).toContain('包内 0');
+      expect(await run({revise:{...fix,...plan(family)}})).toContain('精确物品');
+      expect(await run({revise:{...fix,...plan({source:'equipment',slot:'legs',item:'iron_leggings'})}})).toContain('legs=iron_leggings');
+    }finally{h.close();}
+  });
 });

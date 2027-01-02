@@ -262,7 +262,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { goalPositionHint, offsiteVisitIssue, carriedJudgmentConflict, goalInventory, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
+import { goalPositionHint, offsiteVisitIssue, carriedJudgmentConflict, goalInventory, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalVariantIssue, pendingVariantHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -3419,7 +3419,12 @@ export class MinecraftWorld implements World {
       const preparation = idlePreparation(bot, snap, supply);
       if (preparation) idleWork = {sampledAtMs:observedAt,...idleWork,preparation};
     }
-    if (bot && !idleWork && idleAndFree && !attention.first && !attention.cue && !attention.collaboration &&
+    // A bare revised attempt is a request to keep its hold, not a lease on
+    // the whole body. Preserve that check while also exposing independent
+    // peers on an entirely blocked board. Never displace actual prep work.
+    const onlyCheck=idleWork?.recheck && !idleWork.recheck.stock &&
+      Object.keys(idleWork).every(k=>k==='sampledAtMs'||k==='recheck');
+    if (bot && (!idleWork || onlyCheck) && idleAndFree && !attention.first && !attention.cue && !attention.collaboration &&
         !attention.admissionReview && !attention.regionReviewSlots.length && !readiness.meal &&
         !readiness.engaging && !readiness.submerged && !projects.length && !pendingBills.size &&
         !parts.some(p=>p.key==='commitments'||p.key==='projectRecovery') && !snap.cursorItem &&
@@ -3428,7 +3433,7 @@ export class MinecraftWorld implements World {
       const peers=worldKeyForGoals && !attention.adjustment && independentBlockedPeers(this.goals().list,observedAt,{
         world:worldKeyForGoals, excluded:attention.excludedSlots,
       });
-      if (peers) idleWork={sampledAtMs:observedAt,independentWhileDeferred:peers};
+      if (peers) idleWork={...idleWork,sampledAtMs:observedAt,independentWhileDeferred:peers};
     }
     if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
         !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle || idleWork.independentWhileDeferred?.length)) {
@@ -8040,6 +8045,10 @@ export class MinecraftWorld implements World {
           const point=g && placement ? pendingPlacementReading(g,placement) : undefined;
           const corrections=g && placement ? pendingBlockCorrections([g],placement) : [];
           const p=this.bridge?.bot?.entity?.position;
+          const variant = pending && g && !rejectedByPack && (op.kind==='milestone'||op.kind==='done')
+            && result.data?.status!=='waiting_for_task' && (!g.status||g.status==='active') && !g.recheckHold
+            && this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()
+            ? pendingVariantHint(pending,this.goalInventoryContext()) : undefined;
           const arrival=pending && !rejectedByPack && (op.kind==='milestone'||op.kind==='done') &&
             result.data?.status!=='waiting_for_task' && this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()
             ? goalPositionHint(pending,this.goalWorld(),p?[p.x,p.y,p.z]:undefined) : '';
@@ -8047,12 +8056,12 @@ export class MinecraftWorld implements World {
               (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task' &&
               (!g.status || g.status==='active') && !g.recheckHold) {
             this.offerPlan({refused:{skill:'verify_goal',goalSlot:g.slot,
-              reason:result.text+shortage+arrival,code:'goal.'+op.kind}});
+              reason:result.text+(variant??shortage)+arrival,code:'goal.'+op.kind}});
           }
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+evidenceExcerpt(next.do,96)+arrival+shortage+(point?.text??'')+
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+evidenceExcerpt(next.do,96)+arrival+(variant?'。'+variant:shortage)+(point?.text??'')+
             (corrections.length?'\n'+blockCorrectionText(corrections):'')+
             (pendingMeasures.length?'\n'+goalMeasuresText(pendingMeasures):''),
             data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{}),...(corrections.length?{blockCorrections:corrections}:{})}}:{}),
@@ -10229,7 +10238,8 @@ export class MinecraftWorld implements World {
       }
     }
     if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
-      const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
+      const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry)
+        ?? goalVariantIssue(op.plan,this.bridge?.bot?.registry?.itemsByName);
       if (issue) return {error:issue};
       const prior=op.kind==='revise'?table.list.find(x=>x.slot===op.slot):undefined;
       if ((op.kind==='add'||prior&&op.expectedRevision===(prior.revision??1)&&prior.text!==op.text)

@@ -4,7 +4,7 @@ import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
 import { acquisitionRequest, readAcquisition } from './goal-acquisition.ts';
 import { stockLabels } from './goal-delivery.ts';
-import { goalPositionHint, goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
+import { pendingVariantHint, goalPositionHint, goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -156,6 +156,8 @@ export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeCo
       || goalRegionIssue(goal.plan,worldKey)) return;
   const step=goalPlanSummary(goal.plan).next;
   if (!step || step.state!=='pending' || step.blocker) return;
+  const repair=pendingVariantHint(step,ctx);
+  if (repair) return repair;
   const request=acquisitionRequest(step);
   if (request?.via!=='minimum') return;
   const since=Math.max(goal.at,goal.revisionStartedAt??0,goal.recoveredAt??0,goal.resumedAt??0,now-3000);

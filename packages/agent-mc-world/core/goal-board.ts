@@ -10,6 +10,8 @@ import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { passageContract, passageHint, validPassage } from './goal-passage.ts';
 import { stockLabels, deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
+import { zhName } from './names.ts';
+import { GEAR_SLOT_INDEX } from './gear-slots.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
@@ -18,7 +20,7 @@ import { goalAttention } from './goal-attention.ts';
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
-  GOAL_PLAN_SCHEMA, goalPositionHint, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, goalVariantIssue, goalPositionHint, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -91,6 +93,28 @@ export interface GoalTable {
   aside?: GoalAside;
 }
 
+/** A blocked plan can outlive every item condition in its earlier
+ * revisions. A name in the old reason selects a live *display* fact only.
+ * Do not infer acquisition, inventory stock, task progress or a release. */
+function heldEquipmentReading(reason:string, goal:MinecraftGoal, ctx:GoalProbeContext) {
+  if (!ctx.realm || !ctx.dimension || !ctx.inventoryRegistry || !ctx.equipment || ctx.inventoryInFlight ||
+      ctx.inventoryReady?.()!==true || ctx.world.inventoryReady?.()===false || ctx.cursorClear?.()!==true ||
+      goalRegionIssue(goal.plan,ctx.dimension) || ctx.otherAssignment?.(goal)) return;
+  const gear=ctx.equipment();
+  const shown:string[]=[];
+  for (const [slot] of GEAR_SLOT_INDEX) {
+    const item=gear[slot];
+    if (!item || !/^[a-z][a-z0-9_]{0,63}$/u.test(item) || !Object.hasOwn(ctx.inventoryRegistry,item)) continue;
+    const name=zhName(item);
+    const localized=/^[\p{Script=Han}]{2,15}$/u.test(name);
+    if (!(localized&&reason.includes(name)) &&
+        !new RegExp('(?:^|[^a-z0-9_:/.-])(?:minecraft:)?'+item+'(?![a-z0-9_:/-])','i').test(reason)) continue;
+    shown.push(slot+'='+(localized?name:item));
+    if (shown.length===2) break;
+  }
+  if (shown.length) return '现装备 '+shown.join('、');
+}
+
 /** Per-read presentation for snapshots, handoff and reminders. Keep the
  * registered wording on the board and never infer a release from a hold. */
 export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext): MinecraftGoal[] {
@@ -103,6 +127,8 @@ export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext
       const reason = goal.blockerReason;
       if (!reason) return goal;
       const parts:string[]=[];
+      const gear=heldEquipmentReading(reason,goal,ctx);
+      if (gear) parts.push(gear);
       if (/背包|满包|包满|腾格|清包|\b(?:bag|inventory)\b/iu.test(reason)) {
         if (space === undefined) space = confirmedFreeSlots(ctx);
         if (space !== null) parts.push('现空'+space+'格');
@@ -1021,7 +1047,7 @@ export function applyGoal(
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
-    const issue = goalRegionIssue(op.plan, world) ?? (op.kind==='add' ? addedArrivalPathIssue(op.text,op.plan) : undefined) ?? roadPlanIssue(op.text,op.plan) ?? planEvidenceIssue(op.plan,op.text);
+    const issue = goalRegionIssue(op.plan, world) ?? goalVariantIssue(op.plan,items??ctx?.inventoryRegistry) ?? (op.kind==='add' ? addedArrivalPathIssue(op.text,op.plan) : undefined) ?? roadPlanIssue(op.text,op.plan) ?? planEvidenceIssue(op.plan,op.text);
     if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {

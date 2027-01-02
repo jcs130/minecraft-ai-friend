@@ -200,7 +200,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const choice = work && constructionChoice(work);
   if (choice) return [choice];
   const deferred = work?.independentWhileDeferred;
-  if (deferred?.length && deferred.length<=5 && deferred.every(n=>Number.isSafeInteger(n) && n>0 && n<=5)
+  if (!work?.recheck && deferred?.length && deferred.length<=5 && deferred.every(n=>Number.isSafeInteger(n) && n>0 && n<=5)
       && !work?.goal && !work?.meal && !work?.furnace && !work?.collaborationWait) {
     lines.push('保留暂缓目标 '+deferred.map(n=>'#'+n).join('/')+'。没有新证据，不再原地复查、验收或另建同一目标。若已获自主游玩授权且无停手或等候约定，先选一件无关的小事直接做，如取一份确实缺少的补给或实走一条新路线，以实收或实到为准。');
   }
@@ -248,7 +248,10 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     }
   } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
     const {slot, revision} = work.recheck;
-    lines.push(stockRecheckNote(work) ?? `#${slot} v${revision} 已改计划，仍受阻。若获准自主、无停等约定且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
+    if (!work.recheck.stock && deferred?.length && deferred.length<=4 &&
+        deferred.every(n=>Number.isSafeInteger(n)&&n>0&&n<=5&&n!==slot)) {
+      lines.push('#'+slot+' v'+revision+' 改过计划，保留原阻碍，凭据有变化再核。若获准自主且无停等约定，先做一件安全、独立可验收的小事，补给或核实路线，按实收或实到为准。');
+    } else lines.push(stockRecheckNote(work) ?? `#${slot} v${revision} 已改计划，仍受阻。若获准自主、无停等约定且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=blockerNote(b.reason);
