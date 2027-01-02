@@ -468,6 +468,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     private AgentStatePublisher agentStatePublisher;
     private SkillEventPublisher skillEventPublisher;
     private ProtectionAdvisor protectionAdvisor;
+    private final PublicFarm publicFarm = new PublicFarm();
+    PublicFarm publicFarm() { return publicFarm; }
     private BlockAccessPolicy blockAccess;
     BlockAccessPolicy encounterBlockAccess() { return blockAccess; }
     private HousingPolicy housing;
@@ -615,6 +617,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (arenaBuilt) cleanupMobs();
         Bukkit.getScheduler().runTaskTimer(this, this::tickArena, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(this, this::tickPlayerTracking, 10L, 10L);
+        Bukkit.getScheduler().runTaskTimer(this, publicFarm::discardChangedCells, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 if (player.getGameMode() != GameMode.SPECTATOR)
@@ -2534,7 +2537,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 p.sendMessage(ChatColor.GRAY + "奖励在入口个人箱，死亡后也到那里拿。Agent 可像普通箱子一样 openContainer/withdraw/deposit；远程开箱需 2 魔力。");
             }
             case "farming", "farm", "农田", "种地" -> {
-                p.sendMessage(ChatColor.GOLD + "【农田与采集】主城 (-560..-553, 67, -452..-446) 与新村 (-1130..-1123, 64, -610..-604) 农田已开放成熟作物采收与原位补种（耕地、围栏与工坊建筑仍受保护）。");
+                p.sendMessage(ChatColor.GOLD + "【农田与采集】主城 (-560..-553, 67, -452..-446) 与新村 (-1130..-1123, 64, -610..-604) 的登记田格，请收成熟作物后亲自在原格补种同种作物。水渠、耕地、仓库和建筑仍受保护。");
+                p.sendMessage(ChatColor.GRAY + "采收前分别查 /mycli protect break <x> <y> <z> 和 /mycli protect sow wheat <x> <y> <z>。收后再查 sow，确认原格可补种。坐标填作物格，其他作物可选 carrots、potatoes、beetroots。");
                 p.sendMessage(ChatColor.GRAY + "想自由开垦或建家请前往村外保护区外，或 /warp homestead 新宅区；动手前先用 /mycli protect break|place <x> <y> <z> 查询。");
             }
             case "build", "建家", "建筑" -> {
@@ -4919,7 +4923,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             var affected = event instanceof org.bukkit.event.block.BlockMultiPlaceEvent multi
                     ? multi.getReplacedBlockStates() : List.of(event.getBlockReplacedState());
             for (var block : affected) {
-                if (housing.enforce(event.getPlayer(), "place", block.getLocation())) {
+                if (housing.enforce(event.getPlayer(), "place", block.getLocation(), publicFarm.permits(event))) {
                     event.setCancelled(true);
                     return;
                 }
@@ -4991,7 +4995,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (args.length == 2 && args[0].equalsIgnoreCase("skillbook")) return List.of("list", "use");
         if (args.length == 2 && (args[0].equalsIgnoreCase("explain") || args[0].equalsIgnoreCase("help")))
             return AgentCliCatalog.ids();
-        if (args.length == 2 && args[0].equalsIgnoreCase("protect")) return List.of("break", "place", "container", "use", "batch", "--help");
+        if (args.length == 2 && args[0].equalsIgnoreCase("protect")) return List.of("break", "place", "sow", "container", "use", "batch", "--help");
+        if (args.length == 3 && args[0].equalsIgnoreCase("protect") && args[1].equalsIgnoreCase("sow")) return List.of("wheat", "carrots", "potatoes", "beetroots");
         if (args.length == 3 && args[0].equalsIgnoreCase("protect") && args[1].equalsIgnoreCase("batch")) return List.of("break", "place", "container", "use");
         if (args.length == 4 && args[0].equalsIgnoreCase("protect") && args[1].equalsIgnoreCase("batch")) return List.of("--box");
         if (args.length == 2 && args[0].equalsIgnoreCase("guide"))

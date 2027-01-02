@@ -24,6 +24,37 @@ public final class ProtectionQueryTest {
         return out;
     }
     public static void main(String[] args) {
+        for (String crop : List.of("wheat", "carrots", "potatoes", "beetroots")) {
+            var sow = parse("sow " + crop + " -560 67 -449 --json");
+            check("explicit sow " + crop, sow.action().equals("sow") && crop.equals(sow.crop()) && !sow.batch());
+            check("vanilla namespace", parse("sow minecraft:" + crop + " -560 67 -449 --json").equals(sow));
+        }
+        check("generic place has no crop", parse("place -560 67 -449").crop() == null);
+        for (String invalid : List.of("sow -560 67 -449", "sow stone -560 67 -449",
+                "sow mod:wheat -560 67 -449", "sow wheat_seeds -560 67 -449", "sow wheat -560 67 -449 extra",
+                "place wheat -560 67 -449", "batch sow wheat -560,67,-449")) invalid(invalid);
+        var planting = result(-560, "allow_likely", "no_known_protection", null);
+        planting.addProperty("action", "sow");
+        planting.addProperty("sowVersion", 1);
+        planting.addProperty("crop", "minecraft:wheat");
+        planting.addProperty("seedItem", "minecraft:wheat_seeds");
+        planting.addProperty("farmId", "main_city");
+        planting.addProperty("sowPhase", "after_harvest");
+        var sowReceipt = ProtectionQuery.compact(planting);
+        check("safe follow-up remains typed", sowReceipt.get("detailCommand").getAsString().equals("/mycli protect sow wheat -560 64 10 --verbose --json"));
+        check("does not authorize break", sowReceipt.get("nextAction").getAsString().contains("另查同格 break"));
+        for (String field : List.of("crop", "sowPhase", "sowVersion", "farmId", "seedItem"))
+            check("retains " + field, sowReceipt.get(field).equals(planting.get(field)));
+        check("sow help is read-only", AgentCliCatalog.helpData(new String[]{"protect", "sow", "--help"}, List.of()).get("actionReadOnly").getAsBoolean());
+        for (String reason : List.of("sow_crop_mismatch","sow_no_personal_harvest","crop_immature","not_public_farm")) {
+            var denied = result(-560, "deny", reason, null);
+            denied.addProperty("action", "sow");
+            denied.addProperty("actionLabel", "原格补种");
+            denied.addProperty("crop", "minecraft:wheat");
+            String chat = String.join(" ", ProtectionChat.summary(denied));
+            check("denied recheck stays sow " + reason, chat.contains("/mycli protect sow wheat -560 64 10 --verbose")
+                    && !chat.contains("protect break") && chat.contains(ProtectionQuery.nextAction(denied)));
+        }
         var permanent=ProtectionQuery.compact(result(0,"deny","site_dungeon",null));
         String denial=permanent.get("nextAction").getAsString();
         check("no dig exception for interior rooms",denial.contains("外围") && denial.contains("房间内部")

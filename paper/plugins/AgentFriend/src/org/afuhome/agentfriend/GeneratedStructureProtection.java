@@ -215,6 +215,9 @@ final class GeneratedStructureProtection implements Listener {
     private boolean crop(Material type) { return crops && (Tag.CROPS.isTagged(type) || Set.of(Material.SUGAR_CANE, Material.BAMBOO, Material.CACTUS, Material.MELON, Material.PUMPKIN).contains(type)); }
     private boolean plant(Material type) { return crops && (Tag.CROPS.isTagged(type) || type == Material.SUGAR_CANE || type == Material.BAMBOO_SAPLING); }
     boolean deniesEdit(Block block) { return !crop(block.getType()) && reason(block.getLocation()) != null; }
+    boolean deniesPlant(Block at, Material previous, Material planted) {
+        return (!plant(planted) || !crop(previous) && !previous.isAir()) && reason(at.getLocation()) != null;
+    }
     private void deny(Player player, String action, Block block) {
         String reason = reason(block.getLocation());
         if (reason != null) plugin.protectionAdvisor().denied(player, action, block.getLocation(), reason, protectionArea(block.getLocation()));
@@ -226,7 +229,7 @@ final class GeneratedStructureProtection implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true) public void placed(BlockPlaceEvent e) {
         if (plugin.editableDungeon(e.getPlayer(), e.getBlock().getLocation())) return;
         if (plugin.bypassBlockProtection(e.getPlayer(), e.getBlock().getLocation())) return;
-        if ((!plant(e.getBlock().getType()) || !crop(e.getBlockReplacedState().getType()) && !e.getBlockReplacedState().getType().isAir()) && reason(e.getBlock().getLocation()) != null) {
+        if (deniesPlant(e.getBlock(), e.getBlockReplacedState().getType(), e.getBlock().getType())) {
             e.setCancelled(true); deny(e.getPlayer(), "place", e.getBlock());
         }
     }

@@ -11,7 +11,7 @@ final class ProtectionQuery {
     record Point(int x, int y, int z) {
         JsonArray json() { JsonArray a = new JsonArray(); a.add(x); a.add(y); a.add(z); return a; }
     }
-    record Request(String action, List<Point> points, boolean batch, boolean json, boolean verbose,
+    record Request(String action, String crop, List<Point> points, boolean batch, boolean json, boolean verbose,
                    int requested, Point min, Point max) {
         JsonObject targets() {
             JsonObject out = new JsonObject();
@@ -37,7 +37,12 @@ final class ProtectionQuery {
         if (batch) args.removeFirst();
         if (args.isEmpty()) throw invalid();
         String action = args.removeFirst().toLowerCase(Locale.ROOT);
-        if (!ACTIONS.contains(action)) throw invalid();
+        String crop = null;
+        if ("sow".equals(action) && !batch && !args.isEmpty()) {
+            crop = args.removeFirst().toLowerCase(Locale.ROOT);
+            if (crop.startsWith("minecraft:")) crop = crop.substring("minecraft:".length());
+            if (!PublicFarm.SEEDS.containsKey(crop)) throw invalid();
+        } else if (!ACTIONS.contains(action)) throw invalid();
         List<Point> points = new ArrayList<>(); Point min = null, max = null;
         if (!batch) {
             if (args.size() != 3) throw invalid(); points.add(point(args, 0));
@@ -57,7 +62,7 @@ final class ProtectionQuery {
             }
         }
         int requested = points.size();
-        return new Request(action, List.copyOf(new LinkedHashSet<>(points)), batch, json, verbose, requested, min, max);
+        return new Request(action, crop, List.copyOf(new LinkedHashSet<>(points)), batch, json, verbose, requested, min, max);
     }
     private static Point point(List<String> args, int offset) {
         try { return new Point(Integer.parseInt(args.get(offset)), Integer.parseInt(args.get(offset + 1)), Integer.parseInt(args.get(offset + 2))); }
@@ -68,6 +73,7 @@ final class ProtectionQuery {
 
     static String detailCommand(JsonObject data) {
         String action = switch (data.get("action").getAsString()) {
+            case "sow" -> "sow " + data.get("crop").getAsString().substring("minecraft:".length());
             case "place", "bucket", "fertilize" -> "place";
             case "container", "inventory" -> "container";
             case "use", "interact" -> "use";
@@ -75,8 +81,19 @@ final class ProtectionQuery {
         };
         return "/mycli protect " + action + " " + data.get("x") + " " + data.get("y") + " " + data.get("z") + " --verbose --json";
     }
+    static boolean farmReason(String reason) {
+        return reason.startsWith("sow_") || reason.equals("not_public_farm") || reason.equals("crop_immature");
+    }
     static String nextAction(JsonObject data) {
         String reason = data.get("reason").getAsString();
+        if (data.has("sowPhase"))
+            return data.get("sowPhase").getAsString().equals("after_harvest")
+                    ? "另查同格 break；本人采收后再查 sow，确认 replant 后用对应种子复种。"
+                    : "对正下方耕地顶面使用对应种子，只在原格补种。";
+        if (reason.equals("sow_no_personal_harvest")) return "没有本人同种作物的有效收获记录，不要反复播种。";
+        if (reason.equals("crop_immature")) return "作物尚未成熟，请等待成熟后再采收。";
+        if (reason.equals("sow_requires_survival")) return "请在生存模式下本人采收并补种。";
+        if (farmReason(reason)) return "请核对公共田格和作物种类，用 /mycli guide farming 查看规则。";
         if (reason.startsWith("unknown_")) return data.has("nextAction") ? data.get("nextAction").getAsString() : "权限未知，暂缓操作并重新查询。";
         if (reason.equals("public_structure_guard")) return "保护范围内停止同类拆建，范围外按新目标格重新查询。";
         if (reason.equals("event_cancelled")) return "本次操作被取消，原因未确认。仅停止这一格，不推定整片区域。";
