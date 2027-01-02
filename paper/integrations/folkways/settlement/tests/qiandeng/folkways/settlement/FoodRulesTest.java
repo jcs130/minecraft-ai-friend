@@ -130,6 +130,16 @@ public final class FoodRulesTest {
             check(seeds + planted == originalSeed && seeds >= 17, "reserved seed survives");
             check(available == 0 && ready == 0, "all work done");
         }
+        var memo = new TickMemo<Object, Integer>();
+        var serverA = new Object();
+        var serverB = new Object();
+        int[] loads = {0};
+        check(memo.get(serverA, 100L, () -> ++loads[0]) == 1, "first tick loads");
+        check(memo.get(serverA, 100L, () -> ++loads[0]) == 1 && loads[0] == 1, "same tick reuses cache");
+        check(memo.get(serverA, 101L, () -> ++loads[0]) == 2 && loads[0] == 2, "next tick refreshes");
+        check(memo.get(serverB, 101L, () -> ++loads[0]) == 3 && loads[0] == 3, "distinct server refreshes");
+        memo.invalidate();
+        check(memo.get(serverB, 101L, () -> ++loads[0]) == 4 && loads[0] == 4, "invalidate forces reload");
         System.out.println("FoodRulesTest OK " + cases);
     }
 }

@@ -1,11 +1,40 @@
 package qiandeng.folkways.settlement;
 
+import java.util.function.Supplier;
+
 /** One physical action per settlement per interval. No catch-up, credits or inferred harvest. */
 public final class FoodRules {
     static final int PERIOD = 100;
     static final int MIN_SEEDS = 16;
     static final int MAX_BREAD = 60;
     private FoodRules() {}
+
+    /** Single-thread per-tick cache keyed by owner identity and tick count. */
+    static final class TickMemo<K, V> {
+        private K owner;
+        private long tick = Long.MIN_VALUE;
+        private V value;
+        private boolean valid;
+
+        V get(K currentOwner, long currentTick, Supplier<V> loader) {
+            if (valid && owner == currentOwner && tick == currentTick) {
+                return value;
+            }
+            V computed = loader.get();
+            owner = currentOwner;
+            tick = currentTick;
+            value = computed;
+            valid = true;
+            return computed;
+        }
+
+        void invalidate() {
+            owner = null;
+            tick = Long.MIN_VALUE;
+            value = null;
+            valid = false;
+        }
+    }
 
     public enum Meal { ORIGINAL, DEFER, SINGLE }
 
