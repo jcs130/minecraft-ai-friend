@@ -199,6 +199,22 @@ describe('goal help on the compressed tool menu', () => {
     }
   });
 
+  it.each(['mc_goal','mymc_goal'])('identifies omitted road evidence on the failing step only (%s)',name=>{
+    const outline=deferToolParameters({...tool,name})!;
+    for (const op of ['add','revise']) for (const array of [false,true]) {
+      const check={at:[12345,60,4],to:[12349,60,4],dimension:'minecraft:overworld',is:'cobblestone',minCells:5,walk:true};
+      const input=(v:unknown)=>({[op]:{text:'private-project',...(op==='revise'?{slot:1,expectedRevision:4}:{}),
+        plan:[{do:'prepare',judgment:'Check first'}, {do:'pave',verify:array?[{source:'inventory',item:'bread',count:1},v]:v}]}});
+      const bad=outline.validate(input(check))!;
+      expect(bad.data.message).toContain('第 2 步的路面核验缺 source:"path"');
+      expect(bad.data.message).not.toMatch(/private-|12345|cobblestone|status/);
+      expect(bad.data.minimal_legal_example).toHaveProperty(op);
+      expect(outline.validate(input({...check,source:'path'}))).toBeFalsy();
+      expect(outline.validate(input({...check,source:'unknown'}))!.data.message).not.toContain('路面核验缺');
+      expect(outline.validate(input({at:check.at,is:'cobblestone'}))!.data.message).not.toContain('路面核验缺');
+    }
+  });
+
   it.each(['mc_goal','mymc_goal'])('reports equipment slot errors on the original step without implying main-hand use (%s)',name=>{
     const outline=deferToolParameters({...tool,name})!;
     for (const op of ['add','revise']) for (const array of [false,true]) {

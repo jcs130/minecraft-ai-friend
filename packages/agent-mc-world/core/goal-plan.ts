@@ -209,7 +209,7 @@ const COMPARE_SCHEMA = {
 /** Flat fields stay visible to tool decoders that discard fields nested under oneOf. */
 const GOAL_PROBE_SCHEMA = {
   type: 'object',
-  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；path(at,to,is,dimension,minCells?) 实心路面两端逐格连通；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
+  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；path(at,to,is,dimension,minCells?) 验路面连通，到场用 position；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
   properties: {
     source: {
       type: 'string',

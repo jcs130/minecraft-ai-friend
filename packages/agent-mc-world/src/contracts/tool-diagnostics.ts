@@ -57,8 +57,8 @@ function inspectionHint(name: string, schema: Record<string, unknown>, attempt: 
 }
 
 // A union can fail at the parent first. Narrow only a specific schema
-// slot error on the same step. Never echo proposed text, item or slot.
-function equipmentHint(errors: readonly ErrorObject[] | null | undefined, attempt: unknown,
+// error on the same step. Never echo proposed text, item or coordinates.
+function goalCheckHint(errors: readonly ErrorObject[] | null | undefined, attempt: unknown,
   op:string, index:string): string | undefined {
   type Row = Record<string, unknown>;
   const plan=((attempt as Row | undefined)?.[op] as Row | undefined)?.plan;
@@ -66,6 +66,13 @@ function equipmentHint(errors: readonly ErrorObject[] | null | undefined, attemp
   const verify=plan[Number(index)]?.verify;
   const path='/' + op + '/plan/' + index + '/verify';
   const checks=Array.isArray(verify) ? verify : [verify];
+  if (checks.some((v,i)=>Array.isArray(v?.at) && Array.isArray(v.to)
+      && typeof v.is === 'string' && typeof v.dimension === 'string' && !Object.hasOwn(v,'source')
+      && errors?.some(e=>e.keyword==='required' && e.params.missingProperty==='source'
+        && e.instancePath === path + (Array.isArray(verify) ? '/' + i : '')))) {
+    return op + '.plan 第 ' + (Number(index)+1) + ' 步的路面核验缺 source:"path"。保留原两端、世界、铺材、最少格数和 walk。'
+      + (op === 'revise' ? '保留原槽位和版本。仅库存变化无需改写计划。' : '');
+  }
   if (!checks.some((v,i)=>v?.source==='equipment' && errors?.some(e=>
     (e.keyword==='enum' || e.keyword==='type') &&
     e.instancePath === path + (Array.isArray(verify) ? '/' + i : '') + '/slot'))) return;
@@ -105,7 +112,7 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   const correction = inspect ? inspect : !board ? problem
     : slotHint ? slotHint
     : probe && probe[1] === op
-      ? equipmentHint(errors, attempted, op, probe[2]) ?? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/path/inventory/equipment/blueprint/position/entity/item/status。`
+      ? goalCheckHint(errors, attempted, op, probe[2]) ?? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/path/inventory/equipment/blueprint/position/entity/item/status。`
         + 'status 只查自身 field:health/food/oxygen/burning 与 equals。外部任务或命令回执用同一步 judgment 写验收标准，二选一。'
         + (op === 'revise' ? '保留原槽位和版本。' : '')
     : op === 'revise' ? '修订原目标时把 slot、expectedRevision、text、plan 和可选的 reason 放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
