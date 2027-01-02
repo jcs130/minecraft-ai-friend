@@ -55,7 +55,7 @@ const tips:Record<Need,string>={
   equipment:'对方在补装备。先查自己的富余装备、合成原料或已核实补给点，提出一项帮法',
   food:'对方缺口粮。核对可分享的余粮或找食物来源',
   terrain:'对方在找地形。先看已知地标或沿安全路线探查，核准世界和坐标再分享',
-  explore:'对方在探索或踏查。问清其目标和会合点，可一起侦察、照明或护卫',
+  explore:'对方提到探索，核对是否邀约。可商量会合点、侦察、照明或护卫',
   build:'对方在施工。问清缺料和分工，优先备料，不擅改建筑',
   preparation:'对方提议先核对补给。先看随身食物和所需物品，缺什么就核对来源。未确认见面或交付，别原地等人',
   rendezvous:'对方提出会合。先核对位置、同伴意愿和到场状态，到达后先会合，别立刻独自离开',
@@ -126,6 +126,16 @@ export class CooperationFocus {
   }
   sent(scope:string,name:string,id:string|undefined,text:string,now:number){
     const p=this.active(scope,name,id,now);
+    // A peer's self-report is not a standing invitation. Retire the suggestion
+    // after an actual decline to that peer. Never cancel a trip or weaken a
+    // request to be left alone. A new request may open a fresh conversation.
+    if(p&&!p.defer&&(p.need==='explore'||p.need==='rendezvous')&&p.task===undefined
+      &&p.work!=='joining'&&!p.committedUntil&&!accepted.test(text)&&!/[?？“”「」"『』]/u.test(text)
+      &&!/(?:如果|假如|要是|他说|她说|转告|开玩笑)/u.test(text)
+      &&/(?:^|[，。！,!\s])(?:我(?:这次|现在|今天|这回)?(?:先|暂时)?|先|这次)不(?:跟去|跟你去|去了|同行|参加|一起去)(?:了|啦)?(?:$|[，。！,!～~\s])/u.test(text)){
+      this.peers.delete(name.toLowerCase());
+      return;
+    }
     if(p&&!p.defer&&p.meetUntil&&now<=p.meetUntil&&accepted.test(text)&&!negative.test(text)&&!/[“”「」"『』]/u.test(text))p.committedUntil=Math.min(p.meetUntil,now+60_000);
     if(p&&/帮你|陪你|我来帮|需要我|给你|我能帮|can i help/iu.test(text))p.offered=now;
   }
@@ -220,6 +230,6 @@ export class CooperationFocus {
     if(p.work==='blocked')return '【互助】与 '+p.name+' 会合受阻。先确认对方位置，换可达地点再约，不重派原动作。';
     return '【互助】'+p.name+'（'+(p.channel==='party'?'队内':'当面')+'自述，待核）'+tips[p.need]+ready+'。'
       +(p.defer?'暂缓自己的邀约。':'')+(p.offered?'已提议，勿重问；先做不打扰对方的准备。':'')
-      +'可把对方的事列入短目标。先征得同意再同行或交物，不动预留物资；无回应继续原计划。';
+      +'短时互助无需登记目标。先征得同意再同行或交物，不动预留物资；无回应继续原计划。';
   }
 }
