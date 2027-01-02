@@ -629,3 +629,89 @@ it('refuses even built:remove on the precise delivered surface without recommend
     expect(h.dig).toHaveBeenCalledTimes(1);
   } finally {h.close();}
 });
+
+it.each(['1.21.1', '1.21.11'])('a passage preserves a verified wall even with confirm, while a one-cell remodel remains available (%s)', async version => {
+  const h = fixture(version);
+  const detach = installWorldIdentity(h.bot);
+  try {
+    h.bot._client.emit('login', {worldName: 'test:homestead'});
+    const cells = [[1, 64, 'cobblestone'], [1, 65, 'cobblestone'], [2, 64, 'spruce_planks'],
+      [2, 65, 'spruce_planks'], [3, 64, 'brown_terracotta'], [4, 64, 'brown_terracotta']] as const;
+    for (const [x, y, block] of cells) {
+      h.set(x, y, 0, block);
+      h.ctx.works!.note(dimensionOf(h.bot), x, y, 0, {
+        kind: x === 1 ? 'blueprint' : 'built', block, site: x === 1 ? 'sample' : null, world: 'test:homestead',
+      });
+    }
+    const order = {skill: 'tunnel' as const, at: [4, 64, 0] as [number, number, number], confirm: true};
+    await expect(skillTunnel(h.bot, {...order, dryRun: true}, h.ctx)).resolves.toContain('已登记的自建成果');
+    await expect(skillTunnel(h.bot, order, h.ctx)).rejects.toMatchObject({
+      code: 'protection-denied', message: expect.stringContaining('先找门'),
+    });
+    expect(h.dig).not.toHaveBeenCalled();
+    for (const [x, y, name] of cells) expect(h.bot.blockAt(new Vec3(x, y, 0))?.name).toBe(name);
+    await skillExcavate(h.bot, {skill: 'excavate', shape: 'box', anchors: [[1,64,0],[1,64,0]], built: 'remove', tool: 'hand'}, h.ctx);
+    expect(h.dig).toHaveBeenCalledOnce();
+    expect(h.bot.blockAt(new Vec3(1,65,0))?.name).toBe('cobblestone');
+  } finally { detach(); h.close(); }
+});
+
+it.each(['spruce_planks', 'brown_terracotta', 'stone', 'dirt'])('a visible built %s protects its cross-section before the other half is mined', async block => {
+  const h = fixture();
+  const detach = installWorldIdentity(h.bot);
+  try {
+    h.bot._client.emit('login', {worldName: 'test:base'});
+    h.set(1,64,0,block);
+    h.set(1,65,0,'stone');
+    h.ctx.works!.note(dimensionOf(h.bot),1,64,0,{kind:'built',block,site:null,world:'test:base'});
+    await expect(skillTunnel(h.bot,{skill:'tunnel',at:[1,64,0]},h.ctx)).rejects.toMatchObject({
+      code:'protection-denied',message:expect.stringContaining('已登记的自建成果'),
+    });
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally {detach();h.close();}
+});
+
+it.each([64,65])('respects a bound structural cell and the footing under it even without a placement record (anchor y=%s)',async y=>{
+  const h=fixture();
+  try {
+    h.set(1,64,0,'stone');
+    const site={key:'future', anchor:[1,y,0],blueprint:{size_xyz:[1,1,1],layers:[[['stone']]]}};
+    h.ctx.blueprints=(()=>({keys:()=>['future'],get:()=>site})) as unknown as NonNullable<SkillContext['blueprints']>;
+    await expect(skillTunnel(h.bot,{skill:'tunnel',at:[1,64,0]},h.ctx)).rejects.toMatchObject({
+      code:'protection-denied',message:expect.stringContaining('绑定蓝图'),
+    });
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally {h.close();}
+});
+
+it.each(['other-world','different-block','no-entry'])('does not classify natural dirt using stale work evidence (%s)',async reason=>{
+  const h=fixture();
+  const detach=installWorldIdentity(h.bot);
+  try {
+    h.bot._client.emit('login',{worldName:'test:here'});
+    h.set(1,64,0,'dirt');
+    if(reason!=='no-entry')h.ctx.works!.note(dimensionOf(h.bot),1,64,0,{kind:'built',
+      block:reason==='different-block'?'stone':'dirt',site:null,world:reason==='other-world'?'test:other':'test:here'});
+    h.dig.mockRejectedValueOnce(new Error('natural cell reached'));
+    await expect(skillTunnel(h.bot,{skill:'tunnel',at:[1,64,0]},h.ctx)).rejects.toThrow('natural cell reached');
+    expect(h.dig).toHaveBeenCalledOnce();
+  } finally {detach();h.close();}
+});
+
+it.each(['replacement','new-work','world'])('does not reuse tunnel authority on a late retry after %s',async change=>{
+  const h=fixture();
+  const detach=installWorldIdentity(h.bot);
+  try {
+    h.bot._client.emit('login',{worldName:'test:first'});
+    h.set(1,64,0,'dirt');
+    h.dig.mockImplementationOnce(async()=>{
+      if(change==='replacement') h.set(1,64,0,'spruce_planks');
+      if(change==='new-work') h.ctx.works!.note(dimensionOf(h.bot),1,64,0,{kind:'built',block:'dirt',site:null,world:'test:first'});
+      if(change==='world') h.bot._client.emit('respawn',{worldName:'test:second'});
+      throw new Error('服务端没认这一下');
+    });
+    await expect(skillTunnel(h.bot,{skill:'tunnel',at:[1,64,0]},h.ctx)).rejects.toMatchObject({code:'protection-denied'});
+    expect(h.dig).toHaveBeenCalledOnce();
+    expect(h.bot.blockAt(new Vec3(1,64,0))?.name).toBe(change==='replacement'?'spruce_planks':'dirt');
+  } finally {detach();h.close();}
+});

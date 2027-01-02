@@ -161,6 +161,27 @@ function firstProtectedBreak(bot: Bot, cells: readonly Cell[]): string | null {
   return null;
 }
 
+function isBoundBlueprintProtectedCell(ctx: SkillContext, pos: Cell): boolean {
+  const desk = ctx.blueprints?.();
+  if (!desk) return false;
+  for (const key of desk.keys()) {
+    const site = desk.get(key);
+    if (!site?.anchor) continue;
+    const [ax, ay, az] = site.anchor;
+    const [sx, sy, sz] = site.blueprint.size_xyz;
+    if (pos.x < ax || pos.x >= ax + sx || pos.z < az || pos.z >= az + sz) continue;
+    if (pos.y === ay - 1) {
+      const base = site.blueprint.layers[0]?.[pos.z - az]?.[pos.x - ax];
+      if (base && !isAirState(base) && !isStructureVoidState(base)) return true;
+      continue;
+    }
+    if (pos.y < ay || pos.y >= ay + sy) continue;
+    const st = site.blueprint.layers[pos.y - ay]?.[pos.z - az]?.[pos.x - ax];
+    if (st && !isAirState(st) && !isStructureVoidState(st)) return true;
+  }
+  return false;
+}
+
 /** 按形状清空间:自上而下、近的先;液体不按方块挖。 */
 export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 'excavate' }>, ctx: SkillContext,
   { approachOccluded = true, stillTarget }: {
@@ -180,32 +201,12 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   }
   const dim = dimensionOf(bot);
   const worldKey = readWorldIdentity(bot).key;
-  const isBoundBlueprintProtectedCell = (pos: Cell): boolean => {
-    const desk = ctx.blueprints?.();
-    if (!desk) return false;
-    for (const key of desk.keys()) {
-      const site = desk.get(key);
-      if (!site?.anchor) continue;
-      const [ax, ay, az] = site.anchor;
-      const [sx, sy, sz] = site.blueprint.size_xyz;
-      if (pos.x < ax || pos.x >= ax + sx || pos.z < az || pos.z >= az + sz) continue;
-      if (pos.y === ay - 1) {
-        const base = site.blueprint.layers[0]?.[pos.z - az]?.[pos.x - ax];
-        if (base && !isAirState(base) && !isStructureVoidState(base)) return true;
-        continue;
-      }
-      if (pos.y < ay || pos.y >= ay + sy) continue;
-      const st = site.blueprint.layers[pos.y - ay]?.[pos.z - az]?.[pos.x - ax];
-      if (st && !isAirState(st) && !isStructureVoidState(st)) return true;
-    }
-    return false;
-  };
   const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
     const removingStorage = call.storage === 'remove' && isStorageBlock(block.name);
     if (pavingConflict(bot,'break',block.position,block.name))
       return { at: block.position, name: block.name, role: 'material' as const };
     // 区域开挖不能用 built:remove 一次抹掉绑定工地；单格显式拆改仍可用。
-    if (!ctx.clearing && (call.built !== 'remove' || cells.length > 1) && !removingStorage && isBoundBlueprintProtectedCell(block.position)) {
+    if (!ctx.clearing && (call.built !== 'remove' || cells.length > 1) && !removingStorage && isBoundBlueprintProtectedCell(ctx, block.position)) {
       return { at: block.position, name: block.name, role: 'material' as const };
     }
     const evidence = structureProtectionEvidence(bot, block, removingStorage);
@@ -860,6 +861,8 @@ function tunnelPickAdvice(bot: Bot, ctx: SkillContext, block: NonNullable<Return
 }
 
 export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>, ctx: SkillContext): Promise<string> {
+  const origin = readWorldIdentity(bot);
+  const tunnelDim = dimensionOf(bot);
   let start = feetOf(bot);
   const target = resolveAt(bot, call.at);
   const runFrom = (from: Cell) => Math.max(Math.abs(target.x - from.x), Math.abs(target.z - from.z));
@@ -919,6 +922,40 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const corner: SpiralCorner = spiral
     ? pickSpiralCorner(bot, start, rise > 0, planned)
     : SPIRAL_CORNERS[0];
+  // A record of who placed a block is evidence to preserve the work.
+  // A passage order, even with confirm, is not a remodel order.
+  const tunnelProtection = (b: NonNullable<ReturnType<Bot['blockAt']>>) => {
+    const c = b.position;
+    const permission = breakPermissionNote(bot, b);
+    if (permission) return permission;
+    const pavement=pavingConflict(bot,'break',b.position,b.name);
+    if (pavement) return pavement;
+
+    const bound = isBoundBlueprintProtectedCell(ctx, c);
+    const work = ctx.works?.at?.(tunnelDim, c.x, c.y, c.z);
+    if (bound || ((work?.kind === 'built' || work?.kind === 'blueprint')
+      && ctx.works?.isVerifiedOwn(tunnelDim, c.x, c.y, c.z, b.name, origin.key))) {
+      return `${cellText(c)} 是${bound ? '绑定蓝图的施工格或地基' : '已登记的自建成果'}，通道保留该格。先找门、楼梯或其他出口，绕开墙体。仅明确改建时另下单格拆改并核对权限。`;
+    }
+    const preservation = structureProtectionEvidence(bot, b);
+    if (preservation) {
+      const canRemove = !isStorageBlock(b.name) && !isSpawnAnchorBlock(b.name)
+        && !isStorageBlock(preservation.name) && !isSpawnAnchorBlock(preservation.name);
+      const hint = canRemove
+        ? `（本地防误拆保留，非服务端禁挖）。确认归属自己或需拆掉挡路块时，先用 {"skill":"excavate","at":[${c.x},${c.y},${c.z}],"built":"remove"} 拆该格，否则沿现有通路绕行或另选开挖面`
+        : '。沿现有通路绕行或另选开挖面';
+      return `${structureProtectionNote(preservation)}${hint}`;
+    }
+  };
+  const visibleProtection = (cells: readonly Cell[]) => {
+    for (const c of cells) {
+      const b = blockAtCell(bot, c);
+      if (!b || b.boundingBox !== 'block' || !interactionBlockVisible(bot, c)) continue;
+      const why = tunnelProtection(b);
+      if (why) return why;
+    }
+  };
+
   if (call.dryRun) {
     if (spiral) {
       const carve = spiralCells(start, planned, rise > 0, corner);
@@ -932,6 +969,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         `: ${compositionText(reading)}。`];
       const permission = firstProtectedBreak(bot, carve);
       if (permission) lines.push(`${permission}。`);
+      const protectedCut = visibleProtection(carve);
+      if (protectedCut) lines.push(protectedCut);
       const noDrop = noDropMaterials(bot, reading);
       if (noDrop.length > 0) lines.push(`现在的家伙挖 ${noDrop.join('、')} 不掉东西。`);
       lines.push(...miningToolPlanNotes(bot, reading, ctx, call.tool));
@@ -953,6 +992,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (!vertical) lines.push(previewTunnelFooting(bot, floor, ctx));
     const permission = firstProtectedBreak(bot, carve);
     if (permission) lines.push(`${permission}。`);
+    const protectedCut = visibleProtection(carve);
+    if (protectedCut) lines.push(protectedCut);
     if (rise > 0 && vertical) {
       const gap = towerStockGap(bot, ctx, start, planned);
       if (gap) lines.push(gap);
@@ -1001,31 +1042,25 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const toolPlan = miningToolPlan(call.tool);
   let lateralApproachUsed = false;
 
-  const tunnelDim = dimensionOf(bot);
-  const tunnelWorldKey = readWorldIdentity(bot).key;
   const digCell = async (c: Cell): Promise<void> => {
     const b = blockAtCell(bot, c);
     if (!b) return stop(`${cellText(c)} 的区块已不可读，停在这。`);
     if (LIQUIDS.has(b.name)) return stop(`${cellText(c)} 碰上${zhName(b.name)}，停在这。`);
     if (b.boundingBox !== 'block') return;
-    const permission = breakPermissionNote(bot, b);
-    if (permission) stop(permission);
-    const pavement=pavingConflict(bot,'break',b.position,b.name);
-    if (pavement) return stop(pavement,'protection-denied');
-    const preservation = structureProtectionEvidence(bot, b);
-    const ownTunnelWork = preservation !== null
-      && (preservation.role === 'material' || preservation.role === 'built-log')
-      && !isStorageBlock(b.name)
-      && !isSpawnAnchorBlock(b.name)
-      && Boolean(ctx.works?.isVerifiedOwn(tunnelDim, b.position.x, b.position.y, b.position.z, b.name, tunnelWorldKey));
-    if (preservation && !ownTunnelWork) {
-      const canRemove = !isStorageBlock(b.name) && !isSpawnAnchorBlock(b.name)
-        && !isStorageBlock(preservation.name) && !isSpawnAnchorBlock(preservation.name);
-      const hint = canRemove
-        ? `（本地防误拆保留，非服务端禁挖）。确认归属自己或需拆掉挡路块时，先用 {"skill":"excavate","at":[${c.x},${c.y},${c.z}],"built":"remove"} 拆该格，否则沿现有通路绕行或另选开挖面`
-        : '。沿现有通路绕行或另选开挖面';
-      stop(`${structureProtectionNote(preservation)}${hint}`, 'protection-denied');
-    }
+    const protection = tunnelProtection(b);
+    if (protection) return stop(protection, 'protection-denied');
+    // Equipment changes and the mining budget can yield. A late retry must
+    // not apply the first cell's permission to a replacement or a new world.
+    const guardCut = () => {
+      const here = readWorldIdentity(bot);
+      if (origin.key !== here.key || origin.revision !== here.revision || tunnelDim !== dimensionOf(bot))
+        return stop('世界已变化，停止原通道。', 'protection-denied');
+      const live = blockAtCell(bot, c);
+      if (!live || live.name !== b.name || live.stateId !== b.stateId)
+        return stop('开挖格已经变化，未沿用旧许可，先复查通路。', 'protection-denied');
+      const why = tunnelProtection(live);
+      if (why) stop(why, 'protection-denied');
+    };
     // 挖开前检查六个正邻格的岩浆，覆盖侧面和后方。
     if (nearLavaAt(bot, c)) stop(`(${c.x}, ${c.y}, ${c.z}) 紧贴着岩浆,不敢挖,停在这。`);
     // A straight shaft relies on a block underfoot for each step back up.
@@ -1080,7 +1115,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     const dugName = b.name;
     const dugType = b.type;
     try {
-      await digBlock(bot, b, ctx);
+      await digBlock(bot, b, ctx, false, guardCut);
     } catch (digErr) {
       const msg = digErr instanceof Error ? digErr.message : String(digErr);
       const transientLag = msg.includes('服务端没认这一下') && !msg.includes('失败后保护查询');
@@ -1089,8 +1124,9 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       checkAbort(ctx);
       const retryBlock = blockAtCell(bot, c);
       if (retryBlock && !AIR_NAMES.has(retryBlock.name) && !LIQUIDS.has(retryBlock.name) && bot.canDigBlock(retryBlock)) {
+        guardCut();
         await equipToolFor(bot, retryBlock, ctx, toolPlan);
-        await digBlock(bot, retryBlock, ctx);
+        await digBlock(bot, retryBlock, ctx, false, guardCut);
       }
     }
     if (underground) newCuts.add(cellKeyOf(c));
@@ -1214,6 +1250,9 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     const pending = [...cells];
     while (pending.length > 0) {
       checkAbort(ctx);
+      // Inspect the *visible* slice before opening the top half of a wall.
+      const protectedCut = visibleProtection(pending);
+      if (protectedCut) return stop(protectedCut, 'protection-denied');
       // A stair's lower cell can be hidden by the lip at head height. Only
       // cut the current cross-section, in the order physically exposed.
       const index = pending.findIndex(cell => {
