@@ -6822,7 +6822,7 @@ export class MinecraftWorld implements World {
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
         const restricted = args.action === 'run' ? this.restrictedWorld() : null;
-        if (restricted) return { text: restricted, failed: true };
+        if (restricted) return { text: restricted, failed: true, data: { code: 'restricted_world', sent: false } };
         const res = await commands.handler(args, ctx);
         if (args.action === 'run' && typeof res !== 'string' && !res.failed && res.data?.status === 'client_submitted') {
           this.resetObserveCounters();

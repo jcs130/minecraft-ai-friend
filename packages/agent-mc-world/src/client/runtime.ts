@@ -902,9 +902,9 @@ export class MinecraftAgentClient {
       const motion = this.motionReview.admit(name, args, callId, this.journal.run);
       const denied: ToolOutcome | null = command && !command.admitted ? {
         text: 'The same opaque server command was submitted repeatedly without an intervening inspection. '
-          + 'Sending or completing its chat task does not verify the requested game effect. '
+          + 'Command submission alone does not verify the requested game effect. '
           + 'Read the original receipts and server feedback, then inspect prerequisites or choose another plan. No command was sent by this request.',
-        failed: true, data: { status: 'blocked', reason: 'command_repetition_requires_inspection', retryable: false,
+        failed: true, data: { status: 'blocked', reason: 'command_repetition_requires_inspection', retryable: false, sent: false, dispatched: false,
           next_safe_read: { tool: `${this.toolPrefix}_events`, arguments: { run: this.journal.run, after: command.after, limit: 16 } } },
         meta: { commandRepetition: command, admission: { accepted: false, dispatched: false, kind: 'repeat', rule: 'command_feedback_inspection' } },
       } : motion&&!motion.admitted ? {
@@ -937,7 +937,10 @@ export class MinecraftAgentClient {
       if (isTaskManaged && outcome.execution) {
         this.markWorkerExecution(`${outcome.execution.kind}:${outcome.execution.id}`);
       }
-      if (command) outcome.meta = { ...outcome.meta, commandRepetition: command };
+      if (command?.admitted && name.endsWith('_command')
+        && (outcome.meta?.serverCommandRead === true || outcome.data?.sent === false)) {
+        this.commandRepetition.releaseUnsent(command.commandHash, callId);
+      } else if (command) outcome.meta = { ...outcome.meta, commandRepetition: command };
       if (!outcome.failed && /_(?:observe|state|bag|window|tool_help|help|protocol|query|knowledge|read_text)$/.test(name))
         this.commandRepetition.inspected();
       if(!outcome.failed&&outcome.execution?.terminal!==false&&/_(?:observe|scout|state|tool_help)$/.test(name))this.motionReview.inspected();

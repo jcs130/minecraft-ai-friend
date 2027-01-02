@@ -257,15 +257,25 @@ it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and nev
       .toMatchObject({item:'redstone',carried:7,required:8,missing:1});
     expect(f.write('我已经收齐了')).toContain('redstone 随身实收 7/8');
     expect(goalPlanSummary(f.goal.plan).completed).toBe(0);
-    const {currentStockReview,goalContinuity}=await import('../core/goal-attention.ts');
+    const {currentStockReview,goalAttention,goalContinuity,goalContinuityLine}=await import('../core/goal-attention.ts');
     expect(currentStockReview(f.goal,ctx,world,Date.now())).toBeUndefined();
     f.stock({redstone:8});
     const fresh=f.w.goalInventoryContext(), now=Date.now();
     const review=currentStockReview(f.goal,fresh,world,now);
     expect(review).toContain('redstone 8/8');
-    const card=goalContinuity([f.goal],f.goal,world,undefined,review)!;
+    const held={...structuredClone(f.goal),slot:2,status:'blocked',text:'渡口检查',blockerReason:'拿到通行许可后再来。'};
+    const board=[held,f.goal], before=structuredClone(board);
+    const view=goalAttention(board,now);
+    const card=goalContinuity(view.ordered,view.first,world,undefined,review)!;
+    expect(card.focus).toContain('当前目标 #1 v1');
+    expect(card.focus).toContain('库存实测 redstone 8/8，数量已够');
+    expect(card.focus).toContain('第1步里程碑未验收');
+    expect(card.focus).toContain('当前下一步');
     expect(card.focus).toContain('先核对 mc_goal milestone');
-    expect(card.focus).not.toContain('从伙伴处取得');
+    expect(card.focus).not.toMatch(/从伙伴处取得|渡口|通行许可/);
+    expect(card.holds[0]).toMatch(/#2 v1受阻.*非当前目标.*恢复条件.*通行许可/);
+    expect(goalContinuityLine(view,undefined,review)).toContain('里程碑未验收');
+    expect(board).toEqual(before);
     expect(currentStockReview(f.goal,fresh,'other',now)).toBeUndefined();
     expect(currentStockReview(f.goal,fresh,world,now+4000)).toBeUndefined();
     for(const patch of [{inventoryInFlight:true},{cursorClear:()=>false},{eligibleStock:new Map([['redstone',6]])}])
@@ -274,6 +284,9 @@ it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and nev
     expect(f.write('背包实收红石粉≥8，背包实读 redstone×8')).toContain('实测随身 redstone ×8');
     const stored=restoreGoalCheckpoint(createGoalCheckpoint(scope,[f.goal]),scope)[0]!.plan;
     expect(goalPlanSummary(stored).completed).toBe(1);
+    const updated=goalContinuity([f.goal],f.goal,world)!;
+    expect(updated.focus).toContain('里程碑1/2');
+    expect(updated.focus).not.toContain('第1步里程碑未验收');
     expect(JSON.stringify(stored.steps[0]!.evidence)).not.toContain('伙伴');
   } finally { f.close(); }
 });

@@ -6,8 +6,8 @@ import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing, typ
 import type { InventoryCommandDispatch } from './command-inventory-arrival.ts';
 import { SkillBlocked } from './skill-context.ts';
 import { armSingleSale, quoteSingleSale } from './single-sale.ts';
+import { COMMAND_ROOT, playerCommandLine } from '../src/contracts/player-command.ts';
 
-const COMMAND_ROOT = /^[a-z0-9_-]+(?::[a-z0-9_-]+)?$/i;
 const AUTH_COMMANDS = new Set(['login', 'l', 'register', 'reg']);
 const inFlight = new WeakSet<Bot>();
 const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; sender: { chat: (value: string) => unknown }; send: (command: string) => unknown }>();
@@ -47,7 +47,7 @@ export function playerCommandTool(options: {
       const { action, command } = args;
       if (Object.keys(args).some(key => key !== 'action' && key !== 'command')) return schema('请只提供 action 和 command。');
       const bot = options.currentBot();
-      if (!bot || bot._client?.state !== 'play') return { ...fail('游戏账号尚未完成登录。'), data:{code:'login_required'} };
+      if (!bot || bot._client?.state !== 'play') return { ...fail('游戏账号尚未完成登录。'), data:{code:'login_required',sent:false} };
       if (action === 'window') {
         if (command !== undefined) return schema('读取窗口只需 action:window。');
         const window = readOpenWindow(bot, { loreLines: 5 });
@@ -55,8 +55,7 @@ export function playerCommandTool(options: {
         const sale = quoteSingleSale(bot);
         return { text: (sale ? sale + '\n' : '') + renderWindowReadout(window, 2500) + (sale ? '' : next), data: { ...window, slots: window.slots.slice(0, 54) } };
       }
-      if ((action !== 'suggest' && action !== 'run') || typeof command !== 'string' || !command.startsWith('/')
-        || command.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)) return schema('请提供一条以 / 开头的单行命令。');
+      if ((action !== 'suggest' && action !== 'run') || !playerCommandLine(command)) return schema('请提供一条以 / 开头的单行命令。');
       const root = command.slice(1).split(' ', 1)[0];
       if ((root || action === 'run') && !COMMAND_ROOT.test(root)) return schema('命令名格式无效。');
       if (inFlight.has(bot)) return { ...fail('正在等待同一连接的命令补全。'), data:{code:'busy_completion',sent:false} };
@@ -90,9 +89,12 @@ export function playerCommandTool(options: {
       }
       if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return { ...fail('账号登录由连接层处理。'), data:{code:'AUTH_MANAGED',sent:false} };
       const rules = options.rules();
-      if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
+      if (!rules?.commands) return { ...fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。'), data:{sent:false} };
       const read = options.routeRead?.(command, ctx?.signal);
-      if (read) return read;
+      if (read) {
+        const result = await read;
+        return { ...result, meta: { ...result.meta, serverCommandRead: true } };
+      }
       const checkBusy = () => {
         const state = options.busy(bot);
         if (state) return {
@@ -112,7 +114,7 @@ export function playerCommandTool(options: {
       const pacingTarget: object = options.policyInstalled ? bot : entry!.sender;
       const submitCommand = ():ToolOutcome|Promise<ToolOutcome> => {
         if (options.currentBot() !== bot || bot._client?.state !== 'play' || ctx?.signal?.aborted) {
-          return fail('等待命令间隔期间连接或请求已变更，命令未发送。');
+          return { ...fail('等待命令间隔期间连接或请求已变更，命令未发送。'), data:{sent:false} };
         }
         const changed = checkBusy(); if (changed) return changed;
         const repeated=options.inventoryDuplicate?.(bot,command);
@@ -153,7 +155,8 @@ export function playerCommandTool(options: {
         try {
           return await withCommandPacing(pacingTarget, ctx?.signal, submitCommand);
         } catch (error) {
-          if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:')) return fail(error.message);
+          if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:'))
+            return { ...fail(error.message), data:{reason:'LOCAL_COMMAND_TIMEOUT',sent:false} };
           if (!ctx?.signal?.aborted) throw error;
           return fail('命令请求已取消。');
         }
