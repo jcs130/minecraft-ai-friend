@@ -1,5 +1,12 @@
 # 千灯纪 Folkways 聚落
 
+## 0.1.6 热路径减负（无玩法变更）
+
+在保持 0.1.5 全部鲜食、单份配餐、保护与库存守恒语义不变的前提下，减少主线程重复查询与分配：
+
+- `Settlement.verifiedHubs` 改为同游戏刻内复用（按服务端实例与 `getTickCount()` 键控），并在 `init` / `sync` / `ServerStartedEvent` 显式失效，避免 `LivingPresence.wouldEat` 与 `LivingPresence.goals` 在同一刻内重复遍历聚落与 NBT。
+- `FoodCycle` 在每次巡检仅读取一次 `colony.reservedInputs(level)` 并复用物品样本，并在自动执行路径（`execute=true`）于仓库不可用、受限、无在岗农户或冷却期内短路跳过容器全槽位拷贝与农田逐格扫描；只读报表命令 `qd-folkways-settlement food` 输出字段保持不变。
+
 ## 0.1.5 本地鲜食
 
 仅在两处原有登记聚落、普通居民饮食设置仍为原版 `folkways_vanilla:resident_food` 白名单时启用。不改全局食物标签、居民存档或其他聚落。新单在原饮食范围上加普通胡萝卜和苹果，使用完整组件匹配。原生 `FoodSafety.usable` 与 `Hunger.canEatMeal` 先检查实际食物和饱食度，再允许匹配原样、无效果且未列入 `unsafe_food` 的两种果蔬。未成熟、带附加数据或变更的物品不能通过鲜食扩展。

@@ -13,6 +13,7 @@ import io.github.izakyl.folkways.core.inventory.api.StoreRule;
 import io.github.izakyl.folkways.core.item.api.Goods;
 import io.github.izakyl.folkways.core.item.api.ItemSpec;
 import io.github.izakyl.folkways.core.resident.api.Bodies;
+import io.github.izakyl.folkways.core.work.api.ReservedInput;
 import io.github.izakyl.folkways.core.world.api.WorldPos;
 import io.github.izakyl.folkways.vanilla.farming.FarmingContent;
 import io.github.izakyl.folkways.vanilla.person.ResidentEntity;
@@ -60,7 +61,8 @@ final class FoodCycle {
 
     private record Farmer(String role, ResidentEntity body) {}
 
-    private static Farmer farmer(ServerLevel level, Colony colony, Settlement.HubSpec hub, List<String> roles) {
+    private static Farmer farmer(ServerLevel level, Colony colony, Settlement.HubSpec hub,
+            List<String> roles, List<ReservedInput> reserved) {
         for (var resident : colony.residents()) {
             var id = resident.id();
             if (!(level.getEntity(id) instanceof ResidentEntity body) || !SettlementProtection.ownsBody(level, body)
@@ -75,19 +77,20 @@ final class FoodCycle {
             if (actor == null || !FoodRules.mayStaff(actor.doing().map(d -> d.what().toString()).orElse(""),
                             body.getMainHandItem().isEmpty() && body.getOffhandItem().isEmpty())
                     || actor.licences().trade(FarmingContent.trade()).filter(actor.licences()::allows).isEmpty()
-                    || colony.reservedInputs(level).stream().anyMatch(input -> input.resident().filter(id::equals).isPresent()
+                    || reserved.stream().anyMatch(input -> input.resident().filter(id::equals).isPresent()
                         || colony.holder(input.node()).filter(id::equals).isPresent())) continue;
             for (var role : roles) if (body.getTags().contains(ROLE + role)) return new Farmer(role, body);
         }
         return null;
     }
 
-    private static int held(Colony colony, ServerLevel level, WorldPos at, Item item) {
+    private static int held(Colony colony, List<ReservedInput> reserved, WorldPos at, Item item) {
         if (StoreRule.reserves(colony.storeRules(at), ItemSpec.of(item))) return Integer.MAX_VALUE;
+        var sample = new ItemStack(item);
         long held = 0;
-        for (var r : colony.reservedInputs(level)) {
+        for (var r : reserved) {
             if (r.store().isPresent() && !at.equals(r.store().get())) continue;
-            if (Goods.matches(new ItemStack(item), r.goods()) && r.count() > 0) {
+            if (Goods.matches(sample, r.goods()) && r.count() > 0) {
                 held += Math.min(r.count(), Integer.MAX_VALUE);
                 if (held >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
             }
@@ -152,12 +155,28 @@ final class FoodCycle {
                 "lastTick", "lastRole", "lastJob")) {
             out.put(key, key.startsWith("last") && !key.equals("lastTick") ? ledger.getString(key) : ledger.getLong(key));
         }
-        Farmer farmer = farmer(level, colony, hub, roles);
+        var observed = colony.inventory().snapshot().stores().get(new Stash(at));
+        out.put("observation", observed == null ? "missing" : observed.state().name());
+        var rules = colony.storeRules(at);
+        var reservedInputs = colony.reservedInputs(level);
+        Farmer farmer = farmer(level, colony, hub, roles, reservedInputs);
         String role = farmer == null ? "" : farmer.role();
         out.put("farmer", role);
-        var inventory = new Plan(store, colony.storeRules(at));
+        long tick = level.getGameTime();
+        if (execute) {
+            if (observed == null || observed.state() != InventorySnapshot.State.OBSERVED || !observed.storage()
+                    || !observed.usability().usable()) return state(out, "store_unavailable");
+            if (!StoreRule.stores(rules) || !StoreRule.takes(rules)) return state(out, "store_restricted");
+            if (farmer == null) return state(out, "farmer_unavailable");
+            if (!enabled) return state(out, "disabled");
+            if (!FoodRules.due(tick, ledger.contains("lastTick") ? ledger.getLong("lastTick") : -1)) {
+                return state(out, "cooldown");
+            }
+        }
+        var inventory = new Plan(store, rules);
         var stock = new FoodRules.Stock(inventory.count(Items.BREAD), inventory.count(Items.WHEAT),
-                inventory.count(Items.WHEAT_SEEDS), held(colony, level, at, Items.WHEAT), held(colony, level, at, Items.WHEAT_SEEDS));
+                inventory.count(Items.WHEAT_SEEDS), held(colony, reservedInputs, at, Items.WHEAT),
+                held(colony, reservedInputs, at, Items.WHEAT_SEEDS));
         out.put("wheat", stock.wheat()); out.put("bread", stock.bread()); out.put("seeds", stock.seeds());
         int carrots = inventory.count(Items.CARROT);
         boolean localMenu = LocalProduce.defaultMenu(colony);
@@ -166,7 +185,7 @@ final class FoodCycle {
         out.put("apples", inventory.count(Items.APPLE));
         out.put("wheatHeld", stock.wheatHeld()); out.put("seedsHeld", stock.seedsHeld());
         if (!execute) {
-            int reserved = held(colony, level, at, Items.BREAD);
+            int reserved = held(colony, reservedInputs, at, Items.BREAD);
             out.put("breadHeld", reserved);
             out.put("unreservedBread", Math.max(0, stock.bread() - reserved));
             out.put("residentFood", residentFood(level, colony, hub.id()));
@@ -199,15 +218,14 @@ final class FoodCycle {
                 && SettlementProtection.mayWriteResidentBlock(level, compost, composter)
                 ? composter.getValue(ComposterBlock.LEVEL) : -1;
         out.put("compostLevel", compostLevel);
-        var observed = colony.inventory().snapshot().stores().get(new Stash(at));
-        out.put("observation", observed == null ? "missing" : observed.state().name());
-        if (observed == null || observed.state() != InventorySnapshot.State.OBSERVED || !observed.storage()
-                || !observed.usability().usable()) return state(out, "store_unavailable");
-        if (!StoreRule.stores(inventory.rules) || !StoreRule.takes(inventory.rules)) return state(out, "store_restricted");
-        if (farmer == null) return state(out, "farmer_unavailable");
-        if (!enabled) return state(out, "disabled");
-        long tick = level.getGameTime();
-        if (!FoodRules.due(tick, ledger.contains("lastTick") ? ledger.getLong("lastTick") : -1)) return state(out, "cooldown");
+        if (!execute) {
+            if (observed == null || observed.state() != InventorySnapshot.State.OBSERVED || !observed.storage()
+                    || !observed.usability().usable()) return state(out, "store_unavailable");
+            if (!StoreRule.stores(inventory.rules) || !StoreRule.takes(inventory.rules)) return state(out, "store_restricted");
+            if (farmer == null) return state(out, "farmer_unavailable");
+            if (!enabled) return state(out, "disabled");
+            if (!FoodRules.due(tick, ledger.contains("lastTick") ? ledger.getLong("lastTick") : -1)) return state(out, "cooldown");
+        }
         var previous = "baked".equals(ledger.getString("lastJob")) ? Job.BAKE : Job.WAIT;
         Job job = FoodRules.next(stock, hub.isMain(), !empty.isEmpty(), !ripe.isEmpty(),
                 !growing.isEmpty(), compostLevel, inventory.room(Items.WHEAT_SEEDS), previous);

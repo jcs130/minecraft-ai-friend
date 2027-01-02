@@ -218,6 +218,8 @@ public final class Settlement {
     private static final boolean FRESH_FOOD = Boolean.parseBoolean(
             System.getProperty("qiandeng.folkways.fresh", "true"));
     private static final Map<String, Map<String, Object>> mealPlans = new LinkedHashMap<>();
+    private static final FoodRules.TickMemo<MinecraftServer, Map<String, Colony>> verifiedHubCache =
+            new FoodRules.TickMemo<>();
 
     public Settlement() {
         NeoForge.EVENT_BUS.addListener(this::register);
@@ -254,6 +256,10 @@ public final class Settlement {
     }
 
     private static Map<String, Colony> verifiedHubs(MinecraftServer server) {
+        return verifiedHubCache.get(server, server.getTickCount(), () -> computeVerifiedHubs(server));
+    }
+
+    private static Map<String, Colony> computeVerifiedHubs(MinecraftServer server) {
         var byHub = new LinkedHashMap<String, Colony>();
         for (var colony : Colonies.all(server)) {
             var install = colony.kept(INSTALL);
@@ -262,7 +268,7 @@ public final class Settlement {
                 return Map.of();
             }
         }
-        return byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id())) ? byHub : Map.of();
+        return byHub.keySet().equals(Set.of(MAIN_CITY.id(), SPAWN_VILLAGE.id())) ? Map.copyOf(byHub) : Map.of();
     }
 
     public static String mealHub(ServerLevel level, Colony colony) {
@@ -321,6 +327,7 @@ public final class Settlement {
                 throw new IllegalStateException("Expected " + HUBS.size() + " Overworld Folkways colonies, found " + owned.size());
             }
             if (owned.isEmpty() && initialize) {
+                verifiedHubCache.invalidate();
                 Map<String, Colony> seeded = SettlementProtection.provisioning(level, () -> seedAll(server, level));
                 bindAll(level, seeded.values().stream().toList());
                 for (var entry : seeded.entrySet()) {
@@ -329,6 +336,7 @@ public final class Settlement {
                     installation.putString("hub", entry.getKey());
                     entry.getValue().keep(INSTALL, installation);
                 }
+                verifiedHubCache.invalidate();
                 return report(source, level, seeded.values().stream().toList());
             }
             if (owned.isEmpty()) {
@@ -336,7 +344,9 @@ public final class Settlement {
                 return 1;
             }
             if (sync) {
+                verifiedHubCache.invalidate();
                 syncAll(server, level, owned);
+                verifiedHubCache.invalidate();
             }
             return report(source, level, owned);
         } catch (RuntimeException failure) {
@@ -347,6 +357,7 @@ public final class Settlement {
     }
 
     private void restoreProtection(ServerStartedEvent event) {
+        verifiedHubCache.invalidate();
         var server = event.getServer();
         var level = server.getLevel(WORLD);
         if (level == null) return;
