@@ -162,8 +162,8 @@ export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeCo
   const observed=readAcquisition(step,request,'',ctx,since,now,stockLabels,goal.target);
   if (observed?.via!=='item' || (goalInventory(ctx).get(observed.item)??0)<request.required) return;
   const stepNumber=goal.plan.steps.indexOf(step)+1;
-  return '库存实测 '+observed.item+' '+observed.count+'/'+request.required+'，数量已够，来源未核实。'
-    +'第'+stepNumber+'步里程碑未验收。当前下一步：先核对 mc_goal milestone（目标 #'+goal.slot+' 第'+stepNumber+'步），勿重采。';
+  return '背包实测/需求：'+observed.item+' '+observed.count+'/'+request.required+'（数量已够，来源未核）'
+    +' · 第'+stepNumber+'步验收：未验收 · 当前下一步：先核对 mc_goal milestone #'+goal.slot+'，勿重采';
 }
 
 /** Recognise a copied introduction, not a shared topic. Do not merge
@@ -224,7 +224,7 @@ export function goalContinuity(
     const why=reason.length>78 && last && last.length<=52 && last!==reason
       ? clip(reason, 76-last.length)+' '+last : clip(reason,78);
     const label=ref(g)+(g.status==='paused' ? '暂停 ' : '受阻 ')+clip(view.text,32);
-    return current ? label+'（非当前目标，仅记录恢复条件）「'+why+'」' : label+' · '+why;
+    return current ? label+'（非当前目标）恢复条件「'+why+'」' : label+' · '+why;
   });
   const check = goals.find(g=>!held(g)&&!foreign(g)&&!goalPlanSummary(g.plan).next);
   let focus = check ? ref(check)+' '+clip(display(check).text,45)+' 里程碑已记录，仍待验收'

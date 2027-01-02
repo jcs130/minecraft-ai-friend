@@ -268,13 +268,13 @@ it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and nev
     const view=goalAttention(board,now);
     const card=goalContinuity(view.ordered,view.first,world,undefined,review)!;
     expect(card.focus).toContain('当前目标 #1 v1');
-    expect(card.focus).toContain('库存实测 redstone 8/8，数量已够');
-    expect(card.focus).toContain('第1步里程碑未验收');
-    expect(card.focus).toContain('当前下一步');
-    expect(card.focus).toContain('先核对 mc_goal milestone');
+    expect(card.focus).toContain('背包实测/需求：redstone 8/8（数量已够');
+    expect(card.focus).toContain('第1步验收：未验收');
+    expect(card.focus).toContain('当前下一步：先核对 mc_goal milestone #1');
+    expect(card.focus).toContain('里程碑0/2');
     expect(card.focus).not.toMatch(/从伙伴处取得|渡口|通行许可/);
     expect(card.holds[0]).toMatch(/#2 v1受阻.*非当前目标.*恢复条件.*通行许可/);
-    expect(goalContinuityLine(view,undefined,review)).toContain('里程碑未验收');
+    expect(goalContinuityLine(view,undefined,review)).toContain('第1步验收：未验收');
     expect(board).toEqual(before);
     expect(currentStockReview(f.goal,fresh,'other',now)).toBeUndefined();
     expect(currentStockReview(f.goal,fresh,world,now+4000)).toBeUndefined();
@@ -286,7 +286,7 @@ it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and nev
     expect(goalPlanSummary(stored).completed).toBe(1);
     const updated=goalContinuity([f.goal],f.goal,world)!;
     expect(updated.focus).toContain('里程碑1/2');
-    expect(updated.focus).not.toContain('第1步里程碑未验收');
+    expect(updated.focus).not.toContain('第1步验收：未验收');
     expect(JSON.stringify(stored.steps[0]!.evidence)).not.toContain('伙伴');
   } finally { f.close(); }
 });
