@@ -18,6 +18,11 @@ import liveops_audit  # noqa: E402
 import qa_smoke_plan  # noqa: E402
 
 
+def _pin_mtime(path: Path, when: datetime) -> None:
+    stamp = when.timestamp()
+    os.utime(path, (stamp, stamp))
+
+
 class LiveOpsAuditTest(unittest.TestCase):
     def test_server_log_and_resident_turns_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,6 +310,22 @@ class LiveOpsAuditTest(unittest.TestCase):
             self.assertEqual(res["levels"].get("INFO", 0), 1)
             self.assertEqual(res["levels"].get("FATAL", 0), 1)
             self.assertEqual(res["levels"].get("ERROR", 0), 1)
+            self.assertEqual(res["firstTimestamp"], "12:00:00")
+            self.assertEqual(res["lastTimestamp"], "12:01:15")
+            self.assertIsNone(res["earliestLineAt"])
+            report = liveops_audit.build_report(
+                log_path=log_path,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=None,
+            )
+            self.assertEqual(report["serverLog"]["scope"], "single_file")
+            self.assertEqual(report["serverLog"]["firstTimestamp"], "12:00:00")
+            self.assertEqual(report["serverLog"]["lastTimestamp"], "12:01:15")
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("`12:00:00` ~ `12:01:15`", md)
+            self.assertNotIn("None ~ None", md)
 
     def test_same_display_name_distinct_character_ids_not_merged(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,6 +422,8 @@ class LiveOpsAuditTest(unittest.TestCase):
                 archive.writestr("debug.log", "[11:30:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
             latest = root / "latest.log"
             latest.write_text(current + "\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(latest, bench)
             canon = root / "world-canon.json"
             canon.write_text(
                 json.dumps(
@@ -419,7 +442,7 @@ class LiveOpsAuditTest(unittest.TestCase):
                 roster_path=None,
                 canon_path=canon,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 12, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             server_log = report["serverLog"]
@@ -531,13 +554,15 @@ class LiveOpsAuditTest(unittest.TestCase):
                 "[99:99:99] [Server thread/ERROR]: bad-clock\n[12:00:02] [Server thread/ERROR]: counted\n",
                 encoding="utf-8",
             )
+            bench = datetime(2027, 1, 2, 18, 0, 0)
+            _pin_mtime(latest, bench)
             report = liveops_audit.build_report(
                 log_path=latest,
                 turns_db=None,
                 roster_path=None,
                 canon_path=None,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 18, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             server_log = report["serverLog"]
@@ -567,13 +592,15 @@ class LiveOpsAuditTest(unittest.TestCase):
                 handle.write(body("Beta"))
             latest = root / "latest.log"
             latest.write_text("[12:00:01] [Server thread/INFO]: quiet\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 18, 0, 0)
+            _pin_mtime(latest, bench)
             report = liveops_audit.build_report(
                 log_path=latest,
                 turns_db=None,
                 roster_path=None,
                 canon_path=None,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 18, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             top = report["serverLog"]["topErrors"]
@@ -592,13 +619,15 @@ class LiveOpsAuditTest(unittest.TestCase):
                 handle.write("[11:00:00] [Server thread/ERROR]: earlier-archive\n")
             latest = root / "latest.log"
             latest.write_text("", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 8, 0, 0)
+            _pin_mtime(latest, bench)
             report = liveops_audit.build_report(
                 log_path=latest,
                 turns_db=None,
                 roster_path=None,
                 canon_path=None,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 8, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             server_log = report["serverLog"]
@@ -613,16 +642,19 @@ class LiveOpsAuditTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "latest.log").mkdir()
+            missing_current = root / "latest.log"
+            missing_current.mkdir()
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(missing_current, bench)
             with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
                 handle.write("[11:00:00] [Server thread/ERROR]: archive-only\n")
             report = liveops_audit.build_report(
-                log_path=root / "latest.log",
+                log_path=missing_current,
                 turns_db=None,
                 roster_path=None,
                 canon_path=None,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 12, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             md = liveops_audit.render_markdown(report)
@@ -654,13 +686,15 @@ class LiveOpsAuditTest(unittest.TestCase):
             root = Path(tmp)
             latest = root / "latest.log"
             latest.write_text("[12:00:30] [Server thread/ERROR]: just-after\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(latest, bench)
             report = liveops_audit.build_report(
                 log_path=latest,
                 turns_db=None,
                 roster_path=None,
                 canon_path=None,
                 since_hours=24,
-                now=datetime(2027, 1, 2, 12, 0, 0),
+                now=bench,
                 log_dir=root,
             )
             self.assertEqual(report["serverLog"]["levels"].get("ERROR", 0), 1)

@@ -473,10 +473,15 @@ def _merge_log_metrics(parts: list[dict[str, Any]], max_samples: int) -> dict[st
             merged["earliestLineAt"] = part["earliestLineAt"]
             if part.get("firstTimestamp"):
                 merged["firstTimestamp"] = part["firstTimestamp"]
+        elif not part.get("earliestLineAt") and merged["earliestLineAt"] is None and part.get("firstTimestamp"):
+            if merged["firstTimestamp"] is None:
+                merged["firstTimestamp"] = part["firstTimestamp"]
         if part.get("latestLineAt") and (merged["latestLineAt"] is None or part["latestLineAt"] > merged["latestLineAt"]):
             merged["latestLineAt"] = part["latestLineAt"]
             if part.get("lastTimestamp"):
                 merged["lastTimestamp"] = part["lastTimestamp"]
+        elif not part.get("latestLineAt") and merged["latestLineAt"] is None and part.get("lastTimestamp"):
+            merged["lastTimestamp"] = part["lastTimestamp"]
         levels.update(part.get("levels") or {})
         private_errors = part.get("_errorCounts")
         if isinstance(private_errors, Counter):
