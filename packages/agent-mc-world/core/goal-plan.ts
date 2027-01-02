@@ -1670,29 +1670,54 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
   return !claim || claim===check || claim===action || claim===action+check || claim===check+action;
 }
 
-// Checking a result can succeed when the check itself fails. Do not
-// credit a step requiring a positive outcome on that same negative report.
-// A later explicit correction in the same note supersedes an earlier failure.
-function acceptanceIssue(step:GoalPlanStep,note:string) {
-  const criterion=(step.judgment??'').normalize('NFKC');
-  if (!/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*true\b|验收(?:成功|通过)|通过验收|(?:交付|提交|交单)成功|\b(?:verification passed|accepted by server)\b)/iu.test(criterion)
-    || /是否|不要求|无需|不必|无论|失败也|即使失败|(?:或|或者)\s*(?:未通过|失败)|\b(?:whether|regardless|or failed)\b/iu.test(criterion)) return;
-  // Ignore proposed future retries. Only an explicit readback or a
-  // past-tense result can correct a denial, never "等修好再验收通过".
-  let denied=false;
-  for(const m of note.normalize('NFKC').matchAll(/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*(?:true|false)\b|(?:验收|核验|交付|交单|提交|复验)(?:不通过|失败|被拒|未成功)|(?:未能?|未获|没能?|没有)通过(?:验收)?|(?:核验|复验|验收|交付|交单|提交)已(?:通过|成功)|(?:已经|最终|现已|成功)通过验收|目标已完成|\b(?:verification failed|not accepted|verification passed)\b)/giu)) {
-    const negative=/false|失败|被拒|未|不通过|没|failed|not accepted/iu.test(m[0]);
-    if(!negative && /(?:希望|等待|再查|需要|需要等到|应为|直到|目标|要求|确认是否|预期|期望|如果|若|等|when|until|expect)\s*[:：]?\s*["'{]*$/iu.test(note.slice(Math.max(0,m.index!-14),m.index)))continue;
-    denied=negative;
+// Distinguish three facts: the input changed, the downstream mechanism
+// responded, and the end result was accepted. Narrative evidence can satisfy a
+// judgment, never a server receipt or a live block probe.
+function mechanismOutputIssue(criterion:string,note:string) {
+  if(!/(?:开关|拉杆|按钮|switch|lever)/iu.test(criterion)
+      || !/(?:活塞(?:的)?(?:动作|伸缩|伸出|响应|作动)|piston (?:movement|extension))/iu.test(criterion))return;
+  let observed=false;
+  for(const part of note.split(/[。;!\n]/u)){
+    if(/(?:下次|待查|预计|希望|预期|计划|如果|等到|等待|应当|应该|待确认|待核|未核|将会|准备|想要|假设|是否|[?]|expect|pending|should)/iu.test(part))continue;
+    // Output counts must be non-empty and complete. A lever state alone,
+    // including a pair of powered transitions, says nothing about the piston.
+    const signal=/(?:通断输出|实际通断|实测通断|outputs?)\s*[:=]?\s*(\d{1,6})\s*\/\s*(\d{1,6})(?!\d)/iu.exec(part);
+    if(signal)observed=Number(signal[1])>0&&Number(signal[1])===Number(signal[2]);
+    else if(/(?:活塞|piston)[^,;。]{0,14}(?:未伸出|未响应|没有动作|没动|无动作|未通电|未触发|did not move)/iu.test(part))observed=false;
+    else if(/(?:活塞(?:均|都|实际|确实)?(?:已|已经|成功)?(?:伸出|伸缩|缩回|有动作|动作正常)|\bpiston (?:extended|moved)\b|\bextended["']?\s*[:=]\s*true\b)/iu.test(part))observed=true;
   }
-  if (denied) return '步要求验收或交付成功，给出的结果仍未通过。保留待办或记录阻碍，核对新的有效结果再继续，不要直接领奖';
+  if(!observed)return '步要求机关输出实测。只看到输入端变化不能证明活塞动作，缺输出证据时保留待办或记录阻碍';
+}
+function acceptanceIssue(step:GoalPlanStep,note:string,attempt?:string) {
+  const criterion=(step.judgment??'').normalize('NFKC');
+  const text=note.normalize('NFKC');
+  if (!criterion || /是否|不要求|无需|不必|无论|失败也|即使失败|(?:或|或者)\s*(?:未通过|失败)|\b(?:whether|regardless|or failed)\b/iu.test(criterion)) return;
+  const output=mechanismOutputIssue(criterion,text);
+  if(output)return output;
+  const requiresPass=/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*true\b|(?:验收|复验|核验|校验|\bverify|\bverification)\s*(?:成功|通过)|通过验收|(?:交付|提交|交单)成功|\b(?:verification pass(?:ed|es)|accepted by server)\b)/iu.test(criterion);
+  if(!requiresPass)return;
+  const conditionalReward=/(?:通过|成功|pass(?:ed|es)).{0,10}(?:领取|领奖|交付|交单|提交)|\b(?:claim|collect)\b.{0,24}\bafter\b/iu.test(criterion);
+  // Only a concrete subsequent readback may supersede a denial. A general
+  // claim of completion or a future retry is not evidence of approval.
+  let approved:boolean|undefined;
+  for(const m of text.matchAll(/(?:\b(?:ready|success|accepted|passed)["']?\s*[:=]\s*(?:true|false)\b|(?:验收|核验|交付|交单|提交|复验|校验|verify)\s*(?:不通过|失败|被拒|未成功|待核|待定)|(?:未能?|未获|没能?|没有)通过(?:验收)?|(?:核验|复验|验收|交付|交单|提交|校验|verify)\s*(?:已|已经)?(?:通过|成功)|(?:已|已经|最终|现已|成功)通过验收|\b(?:verification (?:failed|passed|pending)|not accepted)\b)/giu)) {
+    const negative=/false|失败|被拒|未|不通过|没|failed|not accepted|待核|待定|pending/iu.test(m[0]);
+    const prefix=text.slice(Math.max(0,m.index!-24),m.index);
+    if(!negative && /(?:希望|等待|再查|需要|需要等到|应为|直到|目标|要求|确认是否|预期|期望|如果|准备|计划|若|等|再|when|until|expect)\s*[:：]?\s*["'{]*$/iu.test(prefix))continue;
+    const tail=text.slice(m.index!+m[0].length);
+    if(!negative && /^(?:后|才|再|的话|时|[?])/u.test(tail))continue;
+    if(negative && /^(?:不(?:领奖|宣称|领取|认定)|也(?:不|算))/u.test(tail)
+        && /(?:如果|假如|若|原则|约定|规则)\s*[:：]?\s*$/u.test(prefix))continue;
+    approved=!negative;
+  }
+  if(approved===false || (conditionalReward&&!approved&&!attempt))return '步要求验收或交付成功，目前未证实通过。保留待办或记录阻碍，核对新的有效结果再继续，不要直接领奖';
 }
 
 // Every write and every projection of a restored judgment must apply
 // the same rules. In particular a replay cannot turn a refusal into credit.
 function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, at: number, receipt?: GoalReceiptLink):
   {ok:false; incomplete:true; error:string} | undefined {
-  const unmet = acceptanceIssue(step,trimmed) ?? heightIssue(step, receipt?.heightSample, at) ?? physicalJudgmentIssue(step,trimmed,at,receipt?.physical)
+  const unmet = acceptanceIssue(step,trimmed,receipt?.verifiedAttempt) ?? heightIssue(step, receipt?.heightSample, at) ?? physicalJudgmentIssue(step,trimmed,at,receipt?.physical)
     ?? progressIssue(step, trimmed, receipt?.verifiedAttempt);
   if (unmet) return {ok:false, incomplete:true, error:'第 '+stepNumber+' 步'+unmet};
   const boat = boatRequirement(step);

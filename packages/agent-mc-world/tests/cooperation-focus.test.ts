@@ -42,3 +42,29 @@ it('ignores ordinary talk and suppresses unsolicited contact after a refusal',()
  expect(f.refusal('A','Peer','id','能帮你吗',t)).toBeTruthy();
  expect(f.refusal('A','Peer','other','能帮你吗',t)).toBeUndefined();
 });
+
+it('replaces a stale meeting request with a specific shared preparation, without starting travel',()=>{
+  const f=new CooperationFocus();
+  f.observe('A','Peer','id','nearby','到我这来一起会合',t);
+  f.sent('A','Peer','id','我来找你',t+500);
+  expect(f.observe('A','Peer','id','nearby','我到你附近了。先一起确认装备和补给，再找山脊。',t+1000)).toBe(true);
+  const hint=f.hint('A',online,t+1100);
+  expect(hint).toContain('补给');
+  expect(hint).not.toMatch(/对方提出会合|已经到场|已核对过/);
+  let joins=0;
+  f.service('A',t+1200,{online,inventory:()=>undefined,distance:()=>22,canJoin:()=>true,
+    join:()=>{joins++},publish:()=>{}});
+  expect(joins).toBe(0);
+  expect(f.hint('A',online,t+13*60_000)).toBeUndefined();
+});
+it('does not infer a meeting from a shared supply check or override a pause or a private channel',()=>{
+  const f=new CooperationFocus();
+  f.observe('A','Peer','id','private','先一起核对食物与工具，再出发',t);
+  expect(f.hint('A',online,t+1)).toContain('私聊');
+  expect(f.hint('A',online,t+1)).not.toContain('补给');
+  f.observe('A','Peer','id','nearby','先不去，等我补给',t+10);
+  expect(f.hint('A',online,t+20)).toBeUndefined();
+  f.observe('A','Peer','id','nearby','别打扰我',t+30);
+  f.observe('A','Peer','id','nearby','先一起确认口粮，再出发',t+50);
+  expect(f.hint('A',online,t+60)).toBeUndefined();
+});
