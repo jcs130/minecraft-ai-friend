@@ -261,7 +261,9 @@ it.each(['1.21.1','1.21.11'])('separates a quantity prefix from the item and nev
     expect(currentStockReview(f.goal,ctx,world,Date.now())).toBeUndefined();
     f.stock({redstone:8});
     const fresh=f.w.goalInventoryContext(), now=Date.now();
-    const review=currentStockReview(f.goal,fresh,world,now);
+    const result=currentStockReview(f.goal,fresh,world,now);
+    expect(result?.checkpoint).toEqual({slot:1,revision:1,step:1,count:8,required:8});
+    const review=result?.text;
     expect(review).toContain('redstone 8/8');
     const held={...structuredClone(f.goal),slot:2,status:'blocked',text:'渡口检查',blockerReason:'拿到通行许可后再来。'};
     const board=[held,f.goal], before=structuredClone(board);

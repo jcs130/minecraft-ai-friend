@@ -3088,8 +3088,9 @@ export class MinecraftWorld implements World {
     const verified = snap.invSynced ? verifiedStock(goals,inventoryContext) : [];
     const heldInventory = heldInventoryChecks(goals,inventoryContext);
     const worldKeyForGoals = this.goalWorld();
-    const stockReview = attention.first && goals.includes(attention.first)
+    const stockAssessment = attention.first && goals.includes(attention.first)
       ? currentStockReview(attention.first, inventoryContext, worldKeyForGoals, Date.now()) : undefined;
+    const stockReview = stockAssessment?.text;
     // Derived holds are display copies. Check the actual current board
     // with the same assignment filter, never a clone or slot number alone.
     const revisionNote=this.goalRevisionReview?.read(this.currentAssignments(this.goals().list),worldKeyForGoals,Date.now());
@@ -3357,6 +3358,7 @@ export class MinecraftWorld implements World {
         s.observedEffect?.changed.position === false && s.observedEffect.changed.inventory === false &&
         s.observedEffect.changed.target === false));
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(stockAssessment && performanceActivity?.mode==='idle' ? {stockCheckpoint:stockAssessment.checkpoint} : {}),
       ...(stationary ? {stationaryArrival: attention.first!.slot} : {}),
       ...(performanceActivity?.mode === 'idle' && attention.admissionReview
         ? {admissionReview: attention.admissionReview} : {}),

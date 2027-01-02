@@ -150,7 +150,7 @@ function clip(value: string, size: number) {
  * verification before another pickup. It says nothing about the source of
  * the stacks, delivery to another person, or completion of the project. */
 export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeContext|undefined,
-  worldKey:string|null, now:number):string|undefined {
+  worldKey:string|null, now:number) {
   if (!goal || !ctx || !ctx.realm || !worldKey || ctx.dimension!==worldKey ||
       goal.status==='paused' || goal.status==='blocked' || goal.recheckHold || goal.materialHold
       || goalRegionIssue(goal.plan,worldKey)) return;
@@ -162,8 +162,11 @@ export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeCo
   const observed=readAcquisition(step,request,'',ctx,since,now,stockLabels,goal.target);
   if (observed?.via!=='item' || (goalInventory(ctx).get(observed.item)??0)<request.required) return;
   const stepNumber=goal.plan.steps.indexOf(step)+1;
-  return '背包实测/需求：'+observed.item+' '+observed.count+'/'+request.required+'（数量已够，来源未核）'
+  if (stepNumber < 1 || judgmentNeedsReview(step,stepNumber-1) || planEvidenceIssue(goal.plan,goal.text)) return;
+  const checkpoint={slot:goal.slot, revision:goal.revision??1, step:stepNumber, count:observed.count, required:request.required};
+  const text='背包实测/需求：'+observed.item+' '+observed.count+'/'+request.required+'（数量已够，来源未核）'
     +' · 第'+stepNumber+'步验收：未验收 · 当前下一步：先核对 mc_goal milestone #'+goal.slot+'，勿重采';
+  return {text,checkpoint};
 }
 
 /** Recognise a copied introduction, not a shared topic. Do not merge
