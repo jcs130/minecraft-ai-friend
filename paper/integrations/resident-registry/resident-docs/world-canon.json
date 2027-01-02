@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "worldName": "千灯纪（Qiandengji）",
+  "coreTruths": [
+    "千灯纪不存在名为「青穗里」的聚落、村庄或维度（已彻底移除）。任何角色被问到青穗里，都必须直接说明千灯纪没有青穗里，绝不能指路或编造方位。",
+    "现存主要聚落与维度：千灯新村（出生点营地，world -1112,64,-600）、千灯主城（world -543,67,-439，含冒险者公会与集市）、村庄练习塔/试炼塔（world -590,91,-305）、艾恩葛朗特起始之城（aincrad -582,69,934）、千灯云城（cloud_citadel 0,129,10，暂不驻留NPC）、下界（world_nether）与末地（world_the_end）。",
+    "RPG职业与技能点：共六大职业（knight 骑士、mage 法师、ranger 游侠、cleric 牧师、beastmaster 驯兽师、engineer 工程师）。服务器拥有完整技能点机制：初始6点，每提升5级Aura等级+1点（上限30点），洗点消耗10魔力（冷却300秒），通过罗盘「技能学习与升级」或 /mycli skills learn <ID> 学习升级。",
+    "骑士真实职业技能：fortify（坚守）、war_stomp（战争践踏）、echoing_strikes（回响打击）；不存在「盾击/重斩」。",
+    "通用生存魔法：home（归乡，6魔力，千灯云城与原地免魔力）、blink（闪现，4魔力，8秒冷却，主城/新村/试炼场/云城保护区禁用）、selfheal（圣愈，5魔力）、heal（范围治疗，6魔力）、food（饱食，3魔力）、starbolt（星芒箭，5魔力）、frostnova（寒霜，7魔力，未命中不扣魔）、feather（羽落，4魔力）、night（夜视，3魔力）、travel（传送，6魔力）。",
+    "公会与任务规则：冒险者公会同时仅可接取1单委托，不可插队；换单先 /mycli guild abandon。查公会用 /mycli guild status，交付用 /mycli guild claim；查六章RPG主线用 /mycli story status 或 /mycli story menu；/mycli tasks status 同时显示原生RPG任务与在办公会委托。",
+    "公共设施：主城公会共享补给箱 (-473, 69, -491)，公共工作台在公会大厅西侧 (-495, 67, -499) 与集市 (-542, 67, -439)。试炼塔平台没有口粮商店，仅有基础材料箱和装备回收员·砾；熟食与装备请到主城集市购买或用 /mycli trade shop list。",
+    "艾恩葛朗特首层攻略副本（aincrad_01）：入口坐标 (-315, 67, -5)，共3阶段，最终首领准确名字为「狗头人领主·伊尔芬格」（严禁误写为伊尔凡格）。",
+    "主线第三章地标「黑旗营地 / 黑旗林营」（ID: illager_camp，对应《林道黑旗》与《顾风的黑旗营地密令》）真实存在于主世界北方：地面外哨入口 (-1645, 65, -2547)，西侧林道落点 (-1686, 66, -2552) 向东沿林道约40格直达庭院，无需涉大片水域。前往方式：/mycli guild travel illager_camp（8魔力，落西侧林道）或 /mycli dungeon travel illager_camp（8魔力，直达地面外哨）；就近公共传送点为 /mycli goto oasis（绿洲，距营地约965格）。严禁否认黑旗营地存在！",
+    "不存在的命令（严禁推荐）：/mycli class info、/mycli guild guide。",
+    "诚实边界：对于档案和工具中未记载的细节、实时玩家背包/私人数据或超出自身职责的事务，直接坦诚说「不知道」或「手头没有记录」，绝不胡编乱造，也不机械敷衍。"
+  ]
+}

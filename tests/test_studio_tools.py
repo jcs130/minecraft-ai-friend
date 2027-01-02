@@ -1,8 +1,12 @@
+import gzip
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 
 import sys
 
@@ -355,6 +359,177 @@ class LiveOpsAuditTest(unittest.TestCase):
             self.assertEqual(len(by_cid), 2)
             self.assertEqual(by_cid["cid-guard-1"]["delivered"], 1)
             self.assertEqual(by_cid["cid-guard-2"]["failed"], 1)
+
+    def test_since_hours_includes_rotated_archives_and_splits_current_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = "\n".join(
+                [
+                    "[08:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                ]
+            )
+            archive_hit = "\n".join(
+                [
+                    "[18:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                    "[18:00:01] [Server thread/ERROR]: Nag author(s): 'Lumine' of 'MythicMobs v5.9.5' about the following: This plugin is not properly shutting down its async tasks when it is being shut down.",
+                    "[18:00:02] [RCON Client /10.1.2.3 #5/ERROR]: Thread RCON Client /10.1.2.3 #5 failed main thread check: Command Dispatched Async: minecraft:save-all",
+                    "[18:00:03] [vortex-file-io/WARN] [VortexRPG]: Revision conflict while saving 00000000-0000-4000-8000-000000000099 (disk=1, expected=0)",
+                    "[18:00:04] [vortex-file-io/WARN] [VortexRPG]: Native profile save not confirmed: CompletionException",
+                    "[18:00:05] [Server thread/WARN] [NumenPathing]: [numen-path] Kirito#abc123 主线程这一刻寻路用了 12.5ms(阈值 5.0ms)",
+                    "[18:00:06] [Server thread/INFO] [folkways-labor]: pathfinding denied farEnd from=1,2,3 goal=4,5,6 goals=1",
+                ]
+            )
+            early_restart = "[03:10:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n"
+            current = "\n".join(
+                [
+                    "[11:00:00] [Server thread/ERROR]: [AgentFriend] boom",
+                    "[11:05:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                ]
+            )
+            with gzip.open(root / "2027-01-01-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(outside + "\n")
+            with gzip.open(root / "2027-01-01-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(archive_hit + "\n")
+            with gzip.open(root / "2026-12-30-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[22:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with gzip.open(root / "2026-12-31-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[23:50:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with zipfile.ZipFile(root / "2027-01-02-1.log.zip", "w") as archive:
+                archive.writestr("2027-01-02-1.log", early_restart)
+            with zipfile.ZipFile(root / "debug-1.log.zip", "w") as archive:
+                archive.writestr("debug.log", "[11:30:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            latest = root / "latest.log"
+            latest.write_text(current + "\n", encoding="utf-8")
+            canon = root / "world-canon.json"
+            canon.write_text(
+                json.dumps(
+                    {
+                        "worldName": "千灯纪",
+                        "coreTruths": ["青穗里已移除", "黑旗营地仍在", "首领是伊尔芬格", "六大职业可选"],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=canon,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 12, 0, 0),
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertEqual(server_log["scope"], "window")
+            self.assertEqual(server_log["cantKeepUpCount"], 3)
+            self.assertEqual(server_log["kiritoPathingWarns"], 1)
+            self.assertEqual(server_log["pathfindingDenied"], 1)
+            self.assertTrue(server_log["shutdownSave"]["detected"])
+            self.assertEqual(server_log["shutdownSave"]["vortexRevisionConflicts"], 1)
+            self.assertEqual(server_log["shutdownSave"]["rconAsyncDispatchFailures"], 1)
+            self.assertEqual(server_log["shutdownSave"]["mythicMobsShutdownFailures"], 1)
+            self.assertEqual(server_log["currentLog"]["cantKeepUpCount"], 1)
+            self.assertEqual(server_log["currentLog"]["levels"]["ERROR"], 1)
+            self.assertEqual(server_log["currentLog"]["kiritoPathingWarns"], 0)
+            self.assertEqual(server_log["windowLog"]["cantKeepUpCount"], 3)
+            scanned = set(server_log["filesScanned"])
+            self.assertIn("2027-01-01-2.log.gz", scanned)
+            self.assertIn("2027-01-02-1.log.zip", scanned)
+            self.assertIn("latest.log", scanned)
+            self.assertNotIn("debug-1.log.zip", scanned)
+            self.assertNotIn("2026-12-30-1.log.gz", scanned)
+            self.assertNotIn("2026-12-31-1.log.gz", scanned)
+            blob = json.dumps(server_log, ensure_ascii=False)
+            self.assertNotIn("10.1.2.3", blob)
+            self.assertNotIn("00000000-0000-4000-8000-000000000099", blob)
+            self.assertEqual(report["worldCanon"]["status"], "OK")
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("全窗口（含旋转日志）", md)
+            self.assertIn("当前 `latest.log`", md)
+            self.assertIn("关服存盘冲突：`CONFLICT`", md)
+            self.assertIn("核对状态：`OK`", md)
+
+    def test_single_family_save_conflict_triggers_conflict(self):
+        cases = [
+            (
+                "vortex-revision",
+                "[12:00:00] [vortex-file-io/WARN] [VortexRPG]: Revision conflict while saving profile (disk=1, expected=0)\n",
+                True,
+            ),
+            (
+                "vortex-unconfirmed",
+                "[12:00:00] [vortex-file-io/WARN] [VortexRPG]: Native profile save not confirmed: CompletionException\n",
+                True,
+            ),
+            (
+                "rcon-only",
+                "[12:00:00] [RCON Client/ERROR]: Thread RCON Client failed main thread check: Command Dispatched Async: minecraft:save-all\n",
+                True,
+            ),
+            (
+                "mythic-only",
+                "[12:00:00] [Server thread/INFO]: [MythicMobs] This plugin is not properly shutting down its async tasks when it is being shut down.\n",
+                False,
+            ),
+        ]
+        for name, line, expect_conflict in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    latest = Path(tmp) / "latest.log"
+                    latest.write_text(line, encoding="utf-8")
+                    report = liveops_audit.build_report(
+                        log_path=latest,
+                        turns_db=None,
+                        roster_path=None,
+                        canon_path=None,
+                        since_hours=None,
+                    )
+                    shutdown = report["serverLog"]["shutdownSave"]
+                    self.assertEqual(shutdown["detected"], expect_conflict)
+                    md = liveops_audit.render_markdown(report)
+                    if expect_conflict:
+                        self.assertIn("关服存盘冲突：`CONFLICT`", md)
+                        self.assertEqual(report["status"], "ATTENTION")
+                    else:
+                        self.assertIn("关服存盘冲突：`CLEAR`", md)
+                        self.assertTrue(shutdown["mythicObserved"])
+                        self.assertGreater(shutdown["mythicMobsShutdownFailures"], 0)
+                        self.assertEqual(report["status"], "ATTENTION")
+                        self.assertIn("MythicMobs 关服失败单独观察", md)
+
+    def test_world_canon_incomplete_when_anchor_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canon = Path(tmp) / "world-canon.json"
+            canon.write_text(json.dumps({"worldName": "千灯纪", "coreTruths": ["只有一句"]}), encoding="utf-8")
+            report = liveops_audit.analyze_world_canon(canon)
+            self.assertEqual(report["status"], "INCOMPLETE")
+            self.assertIn("黑旗", report["missingAnchors"])
+
+    def test_public_resident_docs_omit_private_ids_and_keep_voice_fixes(self):
+        docs = REPO_ROOT / "paper/integrations/resident-registry/resident-docs"
+        canon = (docs / "world-canon.json").read_text(encoding="utf-8")
+        dossiers = json.loads((docs / "dossiers.json").read_text(encoding="utf-8"))
+        blob = canon + json.dumps(dossiers, ensure_ascii=False)
+        self.assertIsNone(re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", blob, re.I))
+        self.assertIsNone(re.search(r"[A-Za-z]:\\", blob))
+        self.assertNotIn("-1625, 86, -2552", blob)
+        self.assertIn("-1645, 65, -2547", canon)
+        self.assertIn("/mycli guild travel illager_camp", canon)
+        residents = dossiers["residents"]
+        self.assertEqual(len(residents), 37)
+        self.assertIn("arena start recommended", json.dumps(residents["trial-platform-manager"], ensure_ascii=False))
+        self.assertIn("背包和装备保留", json.dumps(residents["trial-platform-manager"], ensure_ascii=False))
+        self.assertIn("不负责工坊运转", json.dumps(residents["storyteller"], ensure_ascii=False))
+        self.assertNotIn("逛逛工坊", json.dumps(residents["storyteller"], ensure_ascii=False))
+        peddler = json.dumps(residents["village_travel_peddler"], ensure_ascii=False)
+        self.assertIn("/mycli trade shop list", peddler)
+        self.assertIn("绿宝石", peddler)
+        self.assertIn("不要复读「只认金币或指定物资」", peddler)
+        guide = json.dumps(residents["spawn-quest-guide"], ensure_ascii=False)
+        self.assertIn("-1686,66,-2552", guide)
+        self.assertIn("/mycli goto oasis", guide)
 
 
 class QaSmokePlanTest(unittest.TestCase):
