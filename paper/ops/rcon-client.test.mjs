@@ -4,7 +4,7 @@ import net from 'node:net';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { assertSafeSelectorRanges, closeAll, command } from './rcon-client.mjs';
+import { assertSafeSelectorRanges, closeAll, command, isRconPaused } from './rcon-client.mjs';
 
 function encodePacket(id, type, body) {
   const payload = Buffer.from(body, 'utf8');
@@ -130,6 +130,36 @@ test('idle timeout and closeAll release pooled sockets', async () => {
     assert.equal(await command('pong', 2000, conn), 'reply:pong');
     assert.equal(mock.stats.connections, 2);
   } finally {
+    await mock.stop();
+  }
+});
+
+test('pauseFile blocks pooled RCON polling, closes open sockets, and allows bypassPause for maintenance stop', async () => {
+  const mock = await startMockRcon((cmd) => `ok:${cmd}`);
+  const pauseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rcon-pause-test-'));
+  const pauseFile = path.join(pauseDir, 'rcon-pollers.paused');
+  try {
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 5000, pauseFile };
+    assert.equal(isRconPaused(pauseFile), false);
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+    assert.equal(mock.sockets.size, 1);
+
+    await fs.writeFile(pauseFile, 'stopping\n', 'utf8');
+    assert.equal(isRconPaused(pauseFile), true);
+    await assert.rejects(() => command('maidagent resident-admin list', 2000, conn), /RCON paused for server maintenance/);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(mock.sockets.size, 0, 'existing pooled socket closes immediately when paused');
+    assert.equal(mock.stats.commands.length, 1, 'paused command never reaches the server');
+
+    // Maintenance script can still issue save-all / stop with bypassPause + keepAlive=false
+    assert.equal(await command('stop', 2000, { ...conn, bypassPause: true, keepAlive: false }), 'ok:stop');
+    assert.equal(mock.stats.commands.at(-1), 'stop');
+
+    await fs.unlink(pauseFile);
+    assert.equal(isRconPaused(pauseFile), false);
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+  } finally {
+    await fs.rm(pauseDir, { recursive: true, force: true });
     await mock.stop();
   }
 });

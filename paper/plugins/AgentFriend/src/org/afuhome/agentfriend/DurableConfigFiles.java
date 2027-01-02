@@ -69,7 +69,7 @@ final class DurableConfigFiles implements AutoCloseable {
         if(older.size()>=MAX_RECORDS)throw new IOException("state_commit_capacity_preserve_existing");
         try(var staged=AtomicConfigFile.stage(target,image,directory,".state")){
             try {
-                staged.commitOnce();
+                staged.commitBrief();
                 accepted=image.clone();revision=publishedRevision=next;publishedHash=sha(image);pending=null;lastError="";
                 // A successful durable publication must not be reported as a
                 // failed game action merely because obsolete files are busy.
@@ -98,7 +98,7 @@ final class DurableConfigFiles implements AutoCloseable {
         if(!initialized||poisoned)return false;
         if(pending!=null){
             try(var staged=new AtomicConfigFile.Staged(target,directory.resolve(pending.image))){
-                staged.retain();staged.commitOnce();publishedRevision=revision;publishedHash=sha(accepted);pending=null;lastError="";
+                staged.retain();staged.commitBrief();publishedRevision=revision;publishedHash=sha(accepted);pending=null;lastError="";
             }catch(IOException error){lastError=error.getClass().getSimpleName();return false;}
         }
         try{cleanup(records());}catch(IOException error){cleanupDeferred=true;lastError=error.getClass().getSimpleName();}

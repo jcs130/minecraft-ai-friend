@@ -1,7 +1,14 @@
 package org.afuhome.agentfriend;
 
-/** Regressions for SiteDungeonManager unknown dungeon ID guard:
- *  NullPointerException in SiteDungeonManager.info/start when siteView(id) is null for unknown dungeon IDs. */
+import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Regressions for liveops-audit stability fixes:
+ *  - SiteDungeonManager unknown dungeon ID guard.
+ *  - NativeRpg.unwrapCallFailure root-cause preservation (no opaque masking of ABI/NoSuchMethodException).
+ *  - AtomicConfigFile.Staged.commitBrief / DurableConfigFiles transient Windows lock retry. */
 public final class LiveopsAuditFixesTest {
     private static int checks;
 
@@ -10,9 +17,39 @@ public final class LiveopsAuditFixesTest {
         if (!ok) throw new AssertionError("FAILED: " + label);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         testUnknownSiteGuard();
+        testNativeRpgCausePreservation();
+        testCommitBrief();
         System.out.println("PASS " + checks + " liveops-audit regression checks");
+    }
+
+    private static void testNativeRpgCausePreservation() {
+        NoSuchMethodException missing = new NoSuchMethodException("residentCombatCheckpoint");
+        IllegalStateException wrappedMissing = NativeRpg.unwrapCallFailure(missing);
+        check("RPG资料暂不可用；稍后查询 /mycli status，不要重复执行。".equals(wrappedMissing.getMessage()),
+                "player-facing message stays identical");
+        check(wrappedMissing.getCause() == missing, "NoSuchMethodException root cause is preserved");
+
+        IllegalArgumentException targetFailure = new IllegalArgumentException("vortex_profile_not_ready");
+        IllegalStateException wrappedTarget = NativeRpg.unwrapCallFailure(new InvocationTargetException(targetFailure));
+        check(wrappedTarget.getCause() == targetFailure, "InvocationTargetException unwraps to target cause");
+    }
+
+    private static void testCommitBrief() throws Exception {
+        Path root = Files.createTempDirectory("af-commit-brief-").toRealPath();
+        try {
+            Path target = root.resolve("config.yml");
+            Files.writeString(target, "before\n", StandardCharsets.UTF_8);
+            try (var staged = AtomicConfigFile.stage(target, "after\n".getBytes(StandardCharsets.UTF_8))) {
+                staged.commitBrief();
+            }
+            check("after\n".equals(Files.readString(target, StandardCharsets.UTF_8)), "commitBrief commits staged image");
+        } finally {
+            try (var stream = Files.walk(root)) {
+                for (Path p : stream.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
+        }
     }
 
     private static void testUnknownSiteGuard() {

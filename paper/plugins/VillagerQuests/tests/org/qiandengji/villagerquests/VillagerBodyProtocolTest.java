@@ -19,11 +19,35 @@ public final class VillagerBodyProtocolTest {
 
     public static void main(String[] args) throws Exception {
         textAudience();
+        voiceFailureClassification();
         rules();
         deliveryRange();
         deliverySettlement();
         ledger();
         System.out.println("passed=true checks=" + checks);
+    }
+
+    private static void voiceFailureClassification() {
+        Throwable transientTarget = new IllegalArgumentException("VILLAGER_VOICE_BODY_UNAVAILABLE");
+        Throwable wrappedTransient = new java.lang.reflect.InvocationTargetException(transientTarget);
+        check(VillagerBodyPort.unwrapVoiceFailure(wrappedTransient) == transientTarget,
+                "InvocationTargetException unwraps to target cause");
+        check("IllegalArgumentException: VILLAGER_VOICE_BODY_UNAVAILABLE".equals(VillagerBodyPort.describeVoiceFailure(wrappedTransient)),
+                "safe error code token is included in diagnostic");
+        check(VillagerBodyPort.isTransientVoiceBodyUnavailable(wrappedTransient),
+                "VILLAGER_VOICE_BODY_UNAVAILABLE is recognized as transient per-body state");
+
+        Throwable mismatch = new java.lang.reflect.InvocationTargetException(new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_MISMATCH"));
+        check("IllegalArgumentException: VILLAGER_VOICE_IDENTITY_MISMATCH".equals(VillagerBodyPort.describeVoiceFailure(mismatch)),
+                "identity mismatch code is preserved");
+        check(!VillagerBodyPort.isTransientVoiceBodyUnavailable(mismatch),
+                "identity mismatch is NOT treated as transient body unavailability");
+
+        Throwable noisy = new java.lang.reflect.InvocationTargetException(new IllegalStateException("contains spaces and uuid 00000000-0000-0000-0000-000000000000"));
+        check("IllegalStateException".equals(VillagerBodyPort.describeVoiceFailure(noisy)),
+                "free-form exception message is omitted from log summary");
+        check("NoSuchMethodException".equals(VillagerBodyPort.describeVoiceFailure(new NoSuchMethodException("nearbyVillagerAudience"))),
+                "direct reflective failure reports its class name");
     }
 
     private static void deliveryRange() {

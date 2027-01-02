@@ -43,6 +43,8 @@ final class AtomicConfigFile {
         void commit()throws IOException {
             commit(3);
         }
+        /** Single 2 ms retry absorbs sub-millisecond Windows sharing glitches without stalling a server tick. */
+        void commitBrief()throws IOException {commit(1);}
         void commitOnce()throws IOException {commit(0);}
         private void commit(int retries)throws IOException {
             if(committed)throw new IllegalStateException("configuration image already committed");

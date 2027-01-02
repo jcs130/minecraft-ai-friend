@@ -90,6 +90,7 @@ final class VillagerBodyPort implements Listener {
     private Method speakCaptioned;
     private Method bindVoice, speakReply, speakReplyDirect, speakNearby, nearbyAudience, speechStatus, recordManagedReply, finishPrivateReply;
     private boolean voiceWarning;
+    private final Set<String> transientVoiceWarnings = new java.util.HashSet<>();
     private Plugin bubbles;
     private Method managedBubble;
     private boolean bubbleWarning;
@@ -777,25 +778,58 @@ final class VillagerBodyPort implements Listener {
         }
     }
 
+    static Throwable unwrapVoiceFailure(Throwable failure) {
+        Throwable cursor = failure;
+        while (cursor instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null && ite.getCause() != cursor) {
+            cursor = ite.getCause();
+        }
+        return cursor;
+    }
+
+    static String describeVoiceFailure(Throwable failure) {
+        if (failure == null) return "unknown";
+        Throwable root = unwrapVoiceFailure(failure);
+        String type = root.getClass().getSimpleName();
+        String msg = root.getMessage();
+        if (msg != null && msg.matches("[A-Z0-9_]{3,64}")) return type + ": " + msg;
+        return type;
+    }
+
+    static boolean isTransientVoiceBodyUnavailable(Throwable failure) {
+        Throwable root = unwrapVoiceFailure(failure);
+        return root instanceof IllegalArgumentException && "VILLAGER_VOICE_BODY_UNAVAILABLE".equals(root.getMessage());
+    }
+
     private List<Player> nearbyAudience(VillagerBodyRules.Binding binding, EntityView view) {
-        try {
-            connectVoice();
-            if (nearbyAudience != null) {
-                JsonObject row = JsonParser.parseString((String) nearbyAudience.invoke(voice, plugin, binding.bodyId())).getAsJsonObject();
-                JsonArray ids = row.getAsJsonArray("players");
-                if (ids == null) return List.of();
-                List<Player> audience = new ArrayList<>();
-                for (JsonElement value : ids) {
-                    Player player = Bukkit.getPlayer(VillagerBodyRules.uuid(value.getAsString()));
-                    if (player != null && eligibleNearby(player, view.villager, true)) audience.add(player);
+        // Non-service villagers without AI cannot be active voice bodies; use local conservative text audience directly.
+        if (view.villager.hasAI() || managedCounter(binding)) {
+            try {
+                connectVoice();
+                if (nearbyAudience != null) {
+                    JsonObject row = JsonParser.parseString((String) nearbyAudience.invoke(voice, plugin, binding.bodyId())).getAsJsonObject();
+                    voiceWarning = false;
+                    transientVoiceWarnings.remove(binding.residentId());
+                    JsonArray ids = row.getAsJsonArray("players");
+                    if (ids == null) return List.of();
+                    List<Player> audience = new ArrayList<>();
+                    for (JsonElement value : ids) {
+                        Player player = Bukkit.getPlayer(VillagerBodyRules.uuid(value.getAsString()));
+                        if (player != null && eligibleNearby(player, view.villager, true)) audience.add(player);
+                    }
+                    return List.copyOf(audience);
                 }
-                return List.copyOf(audience);
-            }
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            if (!voiceWarning) {
-                voiceWarning = true;
-                plugin.getLogger().warning("Shared villager voice audience unavailable; using conservative local text audience: "
-                        + unavailable.getClass().getSimpleName());
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                if (isTransientVoiceBodyUnavailable(unavailable)) {
+                    if (transientVoiceWarnings.add(binding.residentId())) {
+                        plugin.getLogger().warning("Shared villager voice audience temporarily unavailable for "
+                                + binding.residentId() + " (" + describeVoiceFailure(unavailable)
+                                + "); using conservative local text audience");
+                    }
+                } else if (!voiceWarning) {
+                    voiceWarning = true;
+                    plugin.getLogger().warning("Shared villager voice audience unavailable; using conservative local text audience: "
+                            + describeVoiceFailure(unavailable));
+                }
             }
         }
         List<Player> audience = new ArrayList<>();
@@ -1006,7 +1040,7 @@ final class VillagerBodyPort implements Listener {
         } catch (ReflectiveOperationException unavailable) {
             if (!voiceWarning) {
                 voiceWarning = true;
-                plugin.getLogger().warning("QiandengVoice body inbox binding unavailable: " + unavailable.getClass().getSimpleName());
+                plugin.getLogger().warning("QiandengVoice body inbox binding unavailable: " + describeVoiceFailure(unavailable));
             }
         }
     }
@@ -1037,6 +1071,7 @@ final class VillagerBodyPort implements Listener {
             voice = Bukkit.getPluginManager().getPlugin("QiandengVoice");
             speakCaptioned = bindVoice = speakReply = speakReplyDirect = speakNearby = nearbyAudience = speechStatus = recordManagedReply = finishPrivateReply = null;
             voiceWarning = false;
+            transientVoiceWarnings.clear();
         }
         if (voice == null || !voice.isEnabled()) throw new NoSuchMethodException("QiandengVoice");
         if (bindVoice != null && speakReply != null) return;

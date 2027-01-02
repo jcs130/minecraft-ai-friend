@@ -1,9 +1,17 @@
 import net from 'node:net';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const sessions = new Map();
 const DEFAULT_IDLE_MS = 60000;
 const DEFAULT_SETTLE_MS = 150;
+const DEFAULT_PAUSE_FILE = fileURLToPath(new URL('./rcon-pollers.paused', import.meta.url));
+
+export function isRconPaused(pauseFile = process.env.MC_RCON_PAUSE_FILE || DEFAULT_PAUSE_FILE) {
+  if (!pauseFile) return false;
+  try { return existsSync(pauseFile); }
+  catch { return false; }
+}
 
 // Paper's spatial entity lookup scans the bounding-box sections, even when
 // almost all of them are empty. Never turn a loaded-entity census into a
@@ -240,6 +248,11 @@ export function closeAll() {
 
 export function command(text, timeoutMs = 60000, connection = {}) {
   assertSafeSelectorRanges(text);
+  const pauseFile = connection.pauseFile !== undefined ? connection.pauseFile : (process.env.MC_RCON_PAUSE_FILE || DEFAULT_PAUSE_FILE);
+  if (connection.bypassPause !== true && isRconPaused(pauseFile)) {
+    closeAll();
+    return Promise.reject(new Error('RCON paused for server maintenance'));
+  }
   const host = connection.host ?? '127.0.0.1';
   const port = connection.port ?? 25575;
   const propertiesPath = connection.properties ?? 'E:/MC/server/server.properties';
