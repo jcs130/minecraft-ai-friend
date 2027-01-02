@@ -150,7 +150,7 @@ function clip(value: string, size: number) {
  * verification before another pickup. It says nothing about the source of
  * the stacks, delivery to another person, or completion of the project. */
 export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeContext|undefined,
-  worldKey:string|null, now:number):string|undefined {
+  worldKey:string|null, now:number) {
   if (!goal || !ctx || !ctx.realm || !worldKey || ctx.dimension!==worldKey ||
       goal.status==='paused' || goal.status==='blocked' || goal.recheckHold || goal.materialHold
       || goalRegionIssue(goal.plan,worldKey)) return;
@@ -161,7 +161,12 @@ export function currentStockReview(goal:MinecraftGoal|undefined, ctx:GoalProbeCo
   const since=Math.max(goal.at,goal.revisionStartedAt??0,goal.recoveredAt??0,goal.resumedAt??0,now-3000);
   const observed=readAcquisition(step,request,'',ctx,since,now,stockLabels,goal.target);
   if (observed?.via!=='item' || (goalInventory(ctx).get(observed.item)??0)<request.required) return;
-  return '随身 '+observed.item+' '+observed.count+'/'+request.required+'，先核对 mc_goal milestone，勿重采；不证明来源';
+  const stepNumber=goal.plan.steps.indexOf(step)+1;
+  if (stepNumber < 1 || judgmentNeedsReview(step,stepNumber-1) || planEvidenceIssue(goal.plan,goal.text)) return;
+  const checkpoint={slot:goal.slot, revision:goal.revision??1, step:stepNumber, count:observed.count, required:request.required};
+  const text='背包实测/需求：'+observed.item+' '+observed.count+'/'+request.required+'（数量已够，来源未核）'
+    +' · 第'+stepNumber+'步验收：未验收 · 当前下一步：先核对 mc_goal milestone #'+goal.slot+'，勿重采';
+  return {text,checkpoint};
 }
 
 /** Recognise a copied introduction, not a shared topic. Do not merge
@@ -221,7 +226,8 @@ export function goalContinuity(
     const last=reason.match(/[^。！？；\n]+[。！？；]?$/u)?.[0]?.trim();
     const why=reason.length>78 && last && last.length<=52 && last!==reason
       ? clip(reason, 76-last.length)+' '+last : clip(reason,78);
-    return ref(g)+(g.status==='paused' ? '暂停 ' : '受阻 ')+clip(view.text,32)+' · '+why;
+    const label=ref(g)+(g.status==='paused' ? '暂停 ' : '受阻 ')+clip(view.text,32);
+    return current ? label+'（非当前目标）恢复条件「'+why+'」' : label+' · '+why;
   });
   const check = goals.find(g=>!held(g)&&!foreign(g)&&!goalPlanSummary(g.plan).next);
   let focus = check ? ref(check)+' '+clip(display(check).text,45)+' 里程碑已记录，仍待验收'
@@ -243,8 +249,8 @@ export function goalContinuity(
       const advance=issue ? '核验条件待修订 '+clip(issue,56)
         : !next ? '待验收' : next.blocker ? '先核实阻碍 '+clip(next.blocker.reason,52)
         : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
-        : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
-      focus=label+site+' · '+advance;
+        : stockReview || '第'+(step+1)+'步待做 '+clip(next.do,60);
+      focus='当前目标 '+label+site+' · '+advance;
     }
   }
   // A second incident on one project can occupy both detailed slots. Retain
@@ -290,7 +296,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next,first.plan.steps.indexOf(plan.next)) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
-      }) : '') + ' 下一步:' + (stockReview || clip(plan.next.do, 64)) + passageHint(plan.next)
+      }) : '') + (stockReview ? ' '+stockReview : ' 下一步:'+clip(plan.next.do, 64)) + passageHint(plan.next)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')

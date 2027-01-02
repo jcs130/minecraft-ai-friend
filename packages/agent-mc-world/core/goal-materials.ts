@@ -533,7 +533,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
       +(r.lead.lastDeposit?'（本人当次存×'+r.lead.lastDeposit.count+'）':'')
       +(r.lead.anotherDeposit?'，另曾存×'+r.lead.anotherDeposit.count+'到['+r.lead.anotherDeposit.at+']':'')
-      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):''));
+      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 数量已够'+(r.carried>r.required?' 余'+(r.carried-r.required):''));
   });
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
     +(shown.some(r=>r.lead && !r.recipeChange && !r.depositReview)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')

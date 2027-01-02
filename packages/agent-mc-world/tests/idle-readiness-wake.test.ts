@@ -453,3 +453,30 @@ it('uses existing cues to expose a confirmed clear board without waking earlier 
   const other={...work,parked:{slots:[1],night:true as const}};
   expect(describeIdleWork(other).join('')).not.toContain('目标板为空');
 });
+
+it('keeps a recovery reminder tied to the same active revision when enough stock awaits verification',()=>{
+  const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+  for (const nowMs of [0,10_000,30_000]) policy.sample({nowMs,ready:true,busy:false});
+  const at=120_000;
+  const facts:any={world:{key:'world'},performanceActivity:{mode:'idle',scopeId:'body',observedAt:at},
+    liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},
+    readiness:{at,gates:[],stockCheckpoint:{slot:1,revision:2,step:3,count:10,required:8}},
+    idleWork:{sampledAtMs:at,goal:{slot:2,revision:2}}};
+  expect(policy.takeIdleRecovery(facts,at,true)).toBeUndefined();
+  facts.idleWork.goal={slot:1,revision:1};
+  expect(policy.takeIdleRecovery(facts,at,true)).toBeUndefined();
+  facts.idleWork.goal.revision=2;
+  facts.idleWork.preparation={note:'prepare unrelated stock',steps:[]};
+  expect(policy.preparationOpportunity(facts,at)).toBeUndefined();
+  expect(policy.followThrough(facts,at)).toBeUndefined();
+  const later={...facts,performanceActivity:{...facts.performanceActivity,observedAt:at+1},
+    liveQueue:{...facts.liveQueue,observedAt:at+1},readiness:{...facts.readiness,at:at+1},
+    idleWork:{...facts.idleWork,sampledAtMs:at+1}};
+  expect(policy.followThrough(later,at+1)?.note).toContain('当前 #1 第3步库存 10/8 已够，里程碑未验收');
+  expect(policy.takeIdleRecovery(facts,at+3000,true)).toBeUndefined();
+  const notice=policy.takeIdleRecovery(facts,at,true);
+  expect(notice?.attempt).toBe(1);
+  expect(notice?.note).toContain('当前 #1 第3步库存 10/8 已够，里程碑未验收');
+  expect(notice?.note).not.toMatch(/mc_do|补前提|缺料/);
+  expect(policy.takeIdleRecovery(facts,at,true)).toBeUndefined();
+});

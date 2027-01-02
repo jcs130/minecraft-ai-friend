@@ -1257,3 +1257,23 @@ it('reports unchanged partially occluded targets despite a new scene revision an
   expect(clear.data.siteEvidenceChanged).toBeUndefined();
   expect(clear.data.summary.sites[0].target).toBe('cobblestone');
 });
+
+it('keeps an idle progress hint on the fresh pending milestone and off unrelated prerequisites', () => {
+  const queue={observedAt:1000,waiting:[],hold:null,running:null};
+  const stockCheckpoint={slot:2,revision:3,step:1,count:8,required:8};
+  const ready={at:1000,gates:[],stockCheckpoint};
+  const menu={continuingChoice:'progress'};
+  for (const prefix of ['mc','mymc']) {
+    const line=actionStateText(queue,ready,1100,prefix,undefined,menu);
+    expect(line).toContain('当前 #2 第1步库存 8/8 已够，里程碑未验收');
+    expect(line).toContain('核对本目标的 '+prefix+'_goal milestone');
+    expect(line).not.toMatch(/_do|补一个前提/);
+  }
+  expect(actionStateText(queue,{at:1000,gates:[]},1100,'mc',undefined,menu)).toContain('mc_do');
+  expect(actionStateText(queue,ready,4000,'mc',undefined,menu)).not.toMatch(/8\/8|补一个前提/);
+  expect(actionStateText(queue,{...ready,stockCheckpoint:{...stockCheckpoint,count:7}},1100,'mc',undefined,menu))
+    .not.toMatch(/已够|milestone/);
+  expect(actionStateText(queue,{...ready,submerged:{oxygen:3,rescue:'off'}},1100)).toContain('先换气');
+  expect(actionStateText(queue,{...ready,commandBusy:true},1100)).not.toMatch(/milestone/);
+  expect(actionStateText({...queue,observedAt:999},ready,1100)).not.toMatch(/milestone/);
+});

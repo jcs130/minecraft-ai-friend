@@ -34,6 +34,8 @@ export type ActionReadiness = {
   admissionReview?: readonly {slot: number; revision: number}[];
   /** A stationary arrival is useful position evidence but not goal completion. */
   stationaryArrival?: number;
+  /** Current pending checkpoint with a settled item count. No free-form goal or blocker text. */
+  stockCheckpoint?: { slot:number; revision:number; step:number; count:number; required:number };
   /** Exact board state, independent of the availability of a co-op partner. */
   pausedGoalsOnly?: true;
   /** Last native failure and current open slot are separate facts; no task/goal link inferred. */
@@ -289,6 +291,15 @@ export function focusAfterBlock(
   return { slot:goal.slot,at:receipt.at };
 }
 
+/** A pending quantity check takes precedence over generic advice to find another prerequisite. */
+export function stockCheckpointHint(ready: ActionReadiness, now:number, prefix='mc') {
+  const c=ready.stockCheckpoint;
+  if (!c || !(now>=ready.at && now-ready.at<3000) ||
+      ![c.slot,c.revision,c.step,c.count,c.required].every(n=>Number.isSafeInteger(n) && n>0)
+      || c.slot>99 || c.step>99 || c.count<c.required) return;
+  return '当前 #'+c.slot+' 第'+c.step+'步库存 '+c.count+'/'+c.required+' 已够，里程碑未验收。下一步只核对本目标的 '+prefix+'_goal milestone。其他受阻项另计。';
+}
+
 export function breathingCue(state: ActionReadiness['submerged']): string | undefined {
   if (!state || !['off','enabled','active'].includes(state.rescue)) return;
   const n = state.oxygen;
@@ -507,7 +518,14 @@ function renderActionState(
   const canSuggest = available && ready && q.observedAt===ready.at && !ready.engaging && !ready.meal
     && !ready.submerged && !ready.gates?.some(g=>(g.tool==='do'||g.tool==='mc_do'||g.tool===prefix+'_do')
         && (g.busy || g.occupied || (g.until??0)>now));
-  if (canSuggest && next && (!group || group.phase==='defer')) {
+  // The final request suffix must not undo the current handoff by suggesting
+  // another goal's prerequisite. Drop optional advice in a crowded header.
+  if (canSuggest && ready.stockCheckpoint && !group && !ready.pausedGoalsOnly
+      && !ready.blockedGoalsOnly?.length && !ready.inactiveMixGoals && !ready.admissionReview?.length) {
+    const review=stockCheckpointHint(ready, now, prefix);
+    if (review) hint(review) || hint('库存数量已够，里程碑未验收，先核对当前步骤。');
+    groupShown = true;
+  } else if (canSuggest && next && (!group || group.phase==='defer')) {
     const keep = choice==='progress'||choice==='prepare' ? '' : '保留挂起事项。';
     groupShown = hint(keep+'已空闲多轮。允许自主且无停等约定时，本轮用 '+prefix+'_do '+next+'。');
   }

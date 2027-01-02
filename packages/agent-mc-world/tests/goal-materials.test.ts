@@ -44,6 +44,9 @@ it('deduplicates shared halves, excludes old, unknown, menu and other-player sto
   const first=goalMaterialRows(needs,[{name:item,count:5}],stock);
   expect(first[0]).toMatchObject({carried:5,reserved:5,stored:8,retrieve:8,missing:40});
   expect(goalMaterialsText(first)).toContain('先核取2@private');
+  const sufficient=goalMaterialsText(goalMaterialRows(needs,[{name:item,count:53}],[]));
+  expect(sufficient).toContain('53/53 数量已够');
+  expect(sufficient).not.toContain('已验收');
   expect(goalStockSamples([box],[],2_000_000)).toEqual([]);
   expect(goalMaterialRows(needs,[{name:item,count:13}],[])[0]).toMatchObject({retrieve:0,missing:40});
 });

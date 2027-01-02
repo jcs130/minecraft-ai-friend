@@ -59,7 +59,9 @@ describe('independent server query through the public World tool',()=>{
     const message=new ChatMessage({text:'REPORT ',extra:[{text:body.slice(7),color:'green'}]});
     expect(message.toString()).toBe(body.slice(0,4096));
     r.bot.emit('message',message,'system');
-    expect((await read).data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
+    const receipt=await read;
+    expect(receipt.meta?.serverCommandRead).toBe(true);
+    expect(receipt.data).toMatchObject({phase:'replied',reply:{data:{owner:'Fixture'}}});
     expect(feedback).toHaveBeenCalledWith(body);
   });
   it('accepts a native network string with MessageBuilder empty arguments, never hidden arguments',async()=>{

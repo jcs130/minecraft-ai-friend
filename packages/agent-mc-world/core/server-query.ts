@@ -644,7 +644,8 @@ export class ServerQueryLane {
         return failure('This receipt has no continuation. Read the same requestId without an offset. No query was sent.');
       }
     }
-    return { text, data,
+    // Extensions can route an exact command alias straight to the typed query lane.
+    return { text, data, meta: { serverCommandRead: true },
       ...(record.receipt.phase === 'send_failed' || record.receipt.reply?.ok === false ? { failed: true as const } : {}) };
   }
 

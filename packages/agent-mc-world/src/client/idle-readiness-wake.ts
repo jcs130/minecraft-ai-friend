@@ -1,3 +1,4 @@
+import { stockCheckpointHint } from '../../core/action-feedback.ts';
 import { constructionChoice, prerequisiteAdvice, stockRecheckNote } from './idle-work.ts';
 import type { WorldRequestFacts } from './contracts.ts';
 
@@ -46,7 +47,7 @@ export class IdleReadinessWakePolicy {
   /** One extra decision per quiet period, backed by current item evidence. Never dispatches work. */
   preparationOpportunity(facts: WorldRequestFacts | null | undefined, now: number): string | undefined {
     const w=facts?.idleWork, r=facts?.readiness, q=facts?.liveQueue, b=facts?.performanceActivity;
-    if (!w?.preparation || this.preparationIssued || !this.retryIssued || this.idleSinceMs == null
+    if (!w?.preparation || r?.stockCheckpoint || this.preparationIssued || !this.retryIssued || this.idleSinceMs == null
         || !Number.isFinite(now) || now-this.idleSinceMs<80_000 || !facts?.world?.key
         || b?.mode!=='idle' || !b.scopeId || b.inventoryRecovery || b.parkedBoatId!=null
         || !Number.isFinite(b.observedAt) || b.observedAt<this.idleSinceMs || b.observedAt>now || now-b.observedAt>10_000
@@ -109,6 +110,14 @@ export class IdleReadinessWakePolicy {
         !q || q.observedAt!==b.observedAt || q.running!==null || q.hold!==null || q.waiting?.length!==0) return;
     const partner=w.collaborationWait ?? r.collaboration;
     if (partner && partner.phase!=='defer') return;
+    if (r.stockCheckpoint && !partner) {
+      const review=stockCheckpointHint(r,now);
+      if (!review || !w.goal || r.stockCheckpoint.slot!==w.goal.slot || r.stockCheckpoint.revision!==w.goal.revision
+          || r.pausedGoalsOnly || r.blockedGoalsOnly?.length || r.inactiveMixGoals || w.admissionReview?.length) return;
+      this.lastCueAtMs=b.observedAt;
+      this.recoveryScope=JSON.stringify([facts.world.key,b.scopeId]);
+      return {attempt:++this.recoveryIndex, note:'遵守停手和等候约定。'+review};
+    }
     // Absence of a goal in filtered facts proves nothing. Only a positive
     // same-sample empty-board reading can extend continuous play. Share the
     // existing 120/300 s budget. No polling, no dispatch, no renewal.
@@ -200,6 +209,12 @@ export class IdleReadinessWakePolicy {
     this.idleStreak={scope,at:body.observedAt,count:streakCount,goalCompleted,
       measurement:measurement??(sameScope?prevStreak?.measurement:undefined)};
 
+    if (r.stockCheckpoint) {
+      const note=stockCheckpointHint(r,now);
+      if (!note || !w.goal || goal.slot!==r.stockCheckpoint.slot || goal.revision!==r.stockCheckpoint.revision
+          || (count===1 && streakCount<2)) return;
+      return {slot:goal.slot,revision:goal.revision,observations:count===1?streakCount:count,note};
+    }
     if (count===1) {
       if (streakCount<2) return;
       return {
