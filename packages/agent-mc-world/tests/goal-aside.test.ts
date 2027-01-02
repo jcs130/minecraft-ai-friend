@@ -78,6 +78,18 @@ describe('one independent reminder, never a sixth project',()=>{
     }
     expect(write(t,{revise:{...edit,reason:'背包已满，先清理附近材料再交接'}})).toContain('goal-revision');
   });
+  it('catches a newly described side test even when capacity is mentioned only in the reason',()=>{
+    const t=full(),before=structuredClone(t);
+    const change={slot:1,expectedRevision:1,reason:'目标板已满，原采购仍在办，补充材料缺口。',
+      text:'保留原采购。候选独立测试位设在屋内。',plan};
+    expect(write(t,{revise:change})).toContain('未修订');
+    expect(t).toEqual(before);
+  });
+  it('allows a regular revision that explicitly declines to repurpose a slot',()=>{
+    const t=full();
+    expect(write(t,{revise:{slot:1,expectedRevision:1,plan,
+      text:'在原址先检查独立供电',reason:'目标板已满，不另开，不借用别的槽位，在原址改走南侧。'}})).toContain('goal-revision');
+  });
   it('compares exact note versions, handles duplicates and retires without marking success',()=>{
     const t=board();
     write(t,{aside:draft});

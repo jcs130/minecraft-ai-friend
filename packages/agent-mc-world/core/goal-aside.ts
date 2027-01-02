@@ -87,8 +87,13 @@ export function editAside(table: {aside?: GoalAside}, op: AsideEdit, now: number
 /** Only act on an explicit admission of reusing a full slot for other work.
  * No fuzzy comparison of subjects, names or coordinates. Normal project
  * replanning, e.g. taking another route to the same destination, stays open. */
-export function repurposesSlot(reason: string, bound: boolean) {
+export function repurposesSlot(reason: string, bound: boolean, proposed: string, prior: string) {
   const pressure = /(?:目标(?:板|槽|位)|槽位|目标格|五格|5格).{0,10}(?:用完|满|没空|不足)|(?:board|slots?).{0,12}(?:full|no room)/iu.test(reason);
-  if (pressure && /(?:挪用|借用|腾出|另开|另起|并入|并到|塞进|独立|新目标|临时使用|合入原槽|unrelated|side task|repurpose)/iu.test(reason)) return true;
+  // The reason can mention capacity while only the new text names the
+  // separate task. Do not veto continuing a project that used the same words.
+  const secondary = /(?:候选|新增|另做|另行|顺带|额外|添加).{0,6}独立(?:测试|试验|项目|计划|目标|任务)|\b(?:new|separate) side task\b/iu;
+  if (pressure && secondary.test(proposed) && !secondary.test(prior)) return true;
+  const intent = reason.replace(/(?:不再|未曾|没有|不要|无需|不必|不|未)(?:挪用|另开|另起|借用|并入|并到)/gu,'');
+  if (pressure && /(?:挪用|借用|腾出|另开|另起|并入|并到|塞进|独立(?:行程|项目|测试|试验|计划|目标|任务)|临时使用|合入原槽|unrelated|side task|repurpose)/iu.test(intent)) return true;
   return bound && /(?:改做|改成|换成|暂借|改为).{0,10}(?:独立|无关|临时目标|另一件|另一个目标)|repurpose.{0,16}unrelated/iu.test(reason);
 }

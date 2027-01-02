@@ -1122,7 +1122,7 @@ export function applyGoal(
         status:hit.status ?? 'active', reason:'same-plan',walkReceipt,
         next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
     }
-    if (!op.restartAttempt && table.list.length >= GOAL_SLOTS && repurposesSlot(op.reason, !!hit.evidenceScope)) {
+    if (!op.restartAttempt && table.list.length >= GOAL_SLOTS && repurposesSlot(op.reason, !!hit.evidenceScope, op.text, hit.text)) {
       return '#'+op.slot+' 未修订：不能因满板把独立事项写进原验收。'+ASIDE_GUIDE;
     }
     // An active measured handoff can lack a formal delivery target. Editing
