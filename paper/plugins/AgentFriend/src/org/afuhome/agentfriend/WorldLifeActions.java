@@ -82,21 +82,28 @@ final class WorldLifeActions implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void harvest(BlockBreakEvent event) {
         Player player = event.getPlayer(); Block block = event.getBlock();
+        PublicFarm.Cell cell = PublicFarm.cell(block);
+        plugin.publicFarm().changed(cell);
         if (!eligible(player) || !event.isDropItems() || !CROPS.contains(block.getType())
                 || !(block.getBlockData() instanceof Ageable age) || age.getAge() != age.getMaximumAge()) return;
         String crop = block.getType().name(), location = key(block), token = plugin.taskMarket().stepToken(player);
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (eligible(player) && token.equals(plugin.taskMarket().stepToken(player))
-                    && block.getType().isAir()) plugin.taskMarket().harvest(player, crop, location);
+            if (!eligible(player) || !block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)
+                    || !block.getType().isAir()) return;
+            plugin.publicFarm().harvested(cell, player.getUniqueId(), crop.toLowerCase(java.util.Locale.ROOT));
+            if (token.equals(plugin.taskMarket().stepToken(player))) plugin.taskMarket().harvest(player, crop, location);
         });
     }
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void plant(BlockPlaceEvent event) {
         Player player = event.getPlayer(); Block block = event.getBlockPlaced();
+        if (!event.canBuild()) return;
+        plugin.publicFarm().changed(PublicFarm.cell(block));
         if (!eligible(player) || !CROPS.contains(block.getType()) || !(block.getBlockData() instanceof Ageable age) || age.getAge() != 0) return;
         Material crop = block.getType(); String location = key(block), token = plugin.taskMarket().stepToken(player);
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (eligible(player) && token.equals(plugin.taskMarket().stepToken(player)) && block.getType() == crop
+            if (eligible(player) && token.equals(plugin.taskMarket().stepToken(player))
+                    && block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4) && block.getType() == crop
                     && block.getBlockData() instanceof Ageable data && data.getAge() == 0) {
                 if (plugin.taskMarket().harvested(player, crop.name(), location))
                     plugin.taskMarket().replanted(player, crop.name(), location);

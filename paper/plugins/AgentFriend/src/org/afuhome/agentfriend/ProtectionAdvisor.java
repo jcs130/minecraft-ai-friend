@@ -121,7 +121,8 @@ final class ProtectionAdvisor implements Listener {
             emitBatch(player, result, query.json(), query.verbose()); return;
         }
         ProtectionQuery.Point point = query.points().getFirst();
-        JsonObject result = evaluate(player, query.action(), point.x(), point.y(), point.z(), limited ? "unknown_rate_limited" : null);
+        JsonObject result = evaluate(player, query.action(), point.x(), point.y(), point.z(), limited ? "unknown_rate_limited" : null, query.crop());
+        if ("break".equals(query.action())) result.addProperty("sowVersion", PublicFarm.VERSION);
         result.addProperty("subjectUuid", player.getUniqueId().toString());
         if (limited) result.addProperty("retryAfterMs", next - now);
         plugin.communication().stamp(player, result);
@@ -130,6 +131,9 @@ final class ProtectionAdvisor implements Listener {
     }
 
     private JsonObject evaluate(Player player, String action, int x, int y, int z, String forcedReason) {
+        return evaluate(player, action, x, y, z, forcedReason, null);
+    }
+    private JsonObject evaluate(Player player, String action, int x, int y, int z, String forcedReason, String crop) {
         JsonObject result = new JsonObject();
         result.addProperty("schemaVersion", 1);
         result.addProperty("readOnly", true);
@@ -139,12 +143,23 @@ final class ProtectionAdvisor implements Listener {
         result.addProperty("y", y);
         result.addProperty("z", z);
         String reason;
-        try { reason = forcedReason != null ? forcedReason : inspect(player, action, x, y, z); }
+        if (crop != null) {
+            result.addProperty("sowVersion", PublicFarm.VERSION);
+            result.addProperty("crop", "minecraft:" + crop);
+            result.addProperty("seedItem", "minecraft:" + PublicFarm.SEEDS.get(crop));
+        }
+        try { reason = forcedReason != null ? forcedReason : inspect(player, crop == null ? action : "place", x, y, z, crop); }
         catch (RuntimeException | LinkageError unavailable) { reason = "unknown_worldguard"; }
         if (reason == null) {
             result.addProperty("status", "allow_likely");
             result.addProperty("allowed", true);
             result.addProperty("reason", "no_known_protection");
+            if (crop != null) {
+                Block target = player.getWorld().getBlockAt(x, y, z);
+                result.addProperty("farmId", PublicFarm.farm(target));
+                result.addProperty("sowPhase", target.getType().isAir() ? "replant" : "after_harvest");
+                result.addProperty("nextAction", ProtectionQuery.nextAction(result));
+            }
         } else if (reason.startsWith("unknown_")) {
             result.addProperty("status", "unknown");
             result.add("allowed", com.google.gson.JsonNull.INSTANCE);
@@ -199,7 +214,8 @@ final class ProtectionAdvisor implements Listener {
 
     private void queryText(Player player, JsonObject data, boolean verbose) {
         if (data.get("status").getAsString().equals("allow_likely")) {
-            player.sendMessage("§a【保护查询】目标 (" + data.get("x") + "," + data.get("y") + "," + data.get("z") + ") 可尝试操作；最终以实际操作结果为准。");
+            player.sendMessage("§a【保护查询】目标 (" + data.get("x") + "," + data.get("y") + "," + data.get("z") + ") "
+                    + (data.has("sowPhase") ? ProtectionQuery.nextAction(data) : "可尝试操作；最终以实际操作结果为准。"));
         } else if (verbose) detailedText(player, data);
         else for (String line : ProtectionChat.summary(data)) player.sendMessage(line.replace("【操作未执行】", "【保护查询】"));
     }
@@ -225,7 +241,7 @@ final class ProtectionAdvisor implements Listener {
 
     static String actionLabel(String action) {
         return switch (action) {
-            case "break" -> "拆除方块"; case "place" -> "放置方块";
+            case "break" -> "拆除方块"; case "place" -> "放置方块"; case "sow" -> "原格补种";
             case "container", "inventory" -> "打开或取放箱内物品"; case "use", "interact" -> "使用设施";
             case "bucket" -> "倒出或舀取液体"; case "fertilize" -> "施肥改动方块";
             case "harvest" -> "收获作物"; case "display", "damage" -> "操作展示物或伤害实体";
@@ -237,6 +253,8 @@ final class ProtectionAdvisor implements Listener {
     void enrich(Player player, JsonObject data, Location at, ProtectionArea... forced) {
         String action = data.get("action").getAsString(), reason = data.get("reason").getAsString();
         data.addProperty("actionLabel", actionLabel(action));
+        boolean sow = action.equals("sow");
+        if (sow) action = "place"; // report protection using the same gates as the actual block event
         JsonArray commands = new JsonArray();
         if (reason.startsWith("unknown_")) {
             String hint = switch (reason) {
@@ -301,7 +319,10 @@ final class ProtectionAdvisor implements Listener {
         boolean tagged = List.of("pickup", "display", "inventory").contains(action)
                 && !areas.isEmpty() && areas.values().stream().noneMatch(a -> a.contains(at));
         String next;
-        if (reason.equals(PublicStructureGuards.REASON)) {
+        if (ProtectionQuery.farmReason(reason)) {
+            next = ProtectionQuery.nextAction(data);
+            commands.add("/mycli guide farming");
+        } else if (reason.equals(PublicStructureGuards.REASON)) {
             next = "这是受保护的公共设施。停止范围内同类拆建，保留原建筑；换到范围外后先查询目标格。";
         } else if (reason.startsWith("housing_")) {
             next = switch (reason) {
@@ -353,7 +374,8 @@ final class ProtectionAdvisor implements Listener {
         } else next = "停止操作；用 /mycli land here 核对归属，联系主人或服主确认允许的位置后重新查询。";
         if (guild && (edit || action.equals("drop"))) { next += "领物资请用 /mycli guild shared；不要拆公共箱。"; commands.add("/mycli guild shared"); }
         if (data.has("landCommand")) commands.add(data.get("landCommand").getAsString());
-        if (edit) commands.add("/mycli protect " + (action.equals("place") ? "place" : "break") + " <目标x> <目标y> <目标z>");
+        if (sow) commands.add(ProtectionQuery.detailCommand(data));
+        else if (edit) commands.add("/mycli protect " + (action.equals("place") ? "place" : "break") + " <目标x> <目标y> <目标z>");
         else commands.add("/mycli protect " + (action.equals("container") || action.equals("inventory") ? "container" : "use") + " <目标x> <目标y> <目标z>");
         data.addProperty("nextAction", next); data.add("nextCommands", commands);
     }
@@ -528,7 +550,7 @@ final class ProtectionAdvisor implements Listener {
     JsonObject observe(Player player,String action,int x,int y,int z) {
         return evaluate(player, action, x, y, z, null);
     }
-    private String inspect(Player player,String action,int x,int y,int z) {
+    private String inspect(Player player,String action,int x,int y,int z,String crop) {
         if (y < player.getWorld().getMinHeight() || y >= player.getWorld().getMaxHeight())
             return "unknown_invalid_y";
         Location eye = player.getEyeLocation();
@@ -539,11 +561,16 @@ final class ProtectionAdvisor implements Listener {
         Block block = player.getWorld().getBlockAt(x, y, z);
         var facility = structures.lookup(player, action, block.getLocation());
         if (facility != null) return facility.reason();
-        HousingPolicy housing = plugin.housing();
-        if (housing != null) {
-            String denial = housing.denial(player, action, block.getLocation());
+        if (crop != null) {
+            String denial = plugin.publicFarm().denial(player, block, crop, block.getType());
             if (denial != null) return denial;
         }
+        HousingPolicy housing = plugin.housing();
+        if (housing != null) {
+            String denial = housing.denial(player, action, block.getLocation(), crop != null);
+            if (denial != null) return denial;
+        }
+        if (action.equals("break") && PublicFarm.immature(block)) return "crop_immature";
         if (BlockAccessRules.blockAction(action) && plugin.dungeonBuildPolicy() != null) {
             String reason = plugin.dungeonBuildPolicy().denial(player, action, block.getLocation());
             if (reason != null) return reason;
@@ -582,7 +609,10 @@ final class ProtectionAdvisor implements Listener {
                 : plugin.trialRoad().deniesPlace(block)) return "trial_road";
         if (plugin.deniesArenaEdit(block)) return "arena";
         if (plugin.pvpProtectionArea(block.getLocation()) != null) return "pvp_arena";
-        if (!plugin.editableDungeon(player, block.getLocation()) && plugin.generatedStructures() != null && plugin.generatedStructures().deniesEdit(block)) return plugin.generatedStructures().reason(block.getLocation());
+        if (!plugin.editableDungeon(player, block.getLocation()) && plugin.generatedStructures() != null
+                && (crop == null ? plugin.generatedStructures().deniesEdit(block)
+                        : plugin.generatedStructures().deniesPlant(block, block.getType(), Material.valueOf(crop.toUpperCase(java.util.Locale.ROOT)))))
+            return plugin.generatedStructures().reason(block.getLocation());
         try {
             boolean allowed = plugin.lands().stateAllows(player, action, block.getLocation());
             if (!allowed) return "worldguard";

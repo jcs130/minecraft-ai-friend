@@ -39,7 +39,7 @@ final class ProtectionChat {
             next = "权限未确认；停止操作，先查询详情，服务异常请联系服主。";
         } else if (reason.equals("worldguard") && data.has("regionGuidance")) {
             next = data.get("regionGuidance").getAsString();
-        } else if (reason.equals("site_dungeon") || reason.equals("dungeon")) {
+        } else if (ProtectionQuery.farmReason(reason) || reason.equals("site_dungeon") || reason.equals("dungeon")) {
             next = ProtectionQuery.nextAction(data);
         } else if (List.of("generated_structure", "village_structure", "life_guild_building").contains(reason)) {
             next = "沿原有门、楼梯或梯子通行；施工请选择保护范围外位置后重新查询。";
@@ -52,14 +52,7 @@ final class ProtectionChat {
         } else {
             next = "先确认主人授权或可施工位置，换目标后重新查询权限。";
         }
-        String action = switch (data.get("action").getAsString()) {
-            case "place", "bucket", "fertilize" -> "place";
-            case "container", "inventory" -> "container";
-            case "use", "interact" -> "use";
-            default -> "break";
-        };
-        lines.add("§a【正确做法】" + next + "详情：/mycli protect " + action + " "
-                + data.get("x") + " " + data.get("y") + " " + data.get("z") + " --verbose");
+        lines.add("§a【正确做法】" + next + "详情：" + ProtectionQuery.detailCommand(data).replace(" --json", ""));
         return List.copyOf(lines);
     }
 }

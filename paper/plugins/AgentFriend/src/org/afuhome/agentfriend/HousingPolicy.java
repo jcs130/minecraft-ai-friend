@@ -180,6 +180,7 @@ final class HousingPolicy {
         payload.addProperty("status", result.status());
         payload.addProperty("ownerUuid", player.getUniqueId().toString());
         payload.addProperty("purpose", "residence");
+        payload.addProperty("sowVersion", PublicFarm.VERSION);
         payload.addProperty("boundsInclusive", true);
         // This describes only the housing gate, never a grant to modify blocks.
         // A block may also be subject to region, project, event and item checks.
@@ -210,6 +211,10 @@ final class HousingPolicy {
     }
 
     String denial(Player player, String action, Location at) {
+        return denial(player, action, at, false);
+    }
+
+    String denial(Player player, String action, Location at, boolean publicReplant) {
         if (!EDITS.contains(action)) return null;
         UUID actor = player.getUniqueId();
         boolean managed = assignments.containsKey(actor);
@@ -223,6 +228,7 @@ final class HousingPolicy {
         Residence residence = residence(actor);
         LandManager.Land land = residence.land();
         if ("assigned".equals(residence.status()) && contains(land, at)) return null;
+        if ("assigned".equals(residence.status()) && action.equals("place") && publicReplant) return null;
         if (plugin.taskMarket() != null && plugin.taskMarket().authorizedProjectBuild(player, at)) return null;
         if (plugin.dungeonParticipant(player) && plugin.editableDungeon(player, at)) return null;
         return switch (residence.status()) {
@@ -233,7 +239,11 @@ final class HousingPolicy {
     }
 
     boolean enforce(Player player, String action, Location at) {
-        String reason = denial(player, action, at);
+        return enforce(player, action, at, false);
+    }
+
+    boolean enforce(Player player, String action, Location at, boolean publicReplant) {
+        String reason = denial(player, action, at, publicReplant);
         if (reason == null) return false;
         plugin.protectionAdvisor().denied(player, action, at, reason);
         return true;
