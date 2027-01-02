@@ -46,6 +46,19 @@ public final class ChunkBudgetErrorPatchTest {
         check(LocationCandidateErrors.isUngenerated(wrappedUngen), "wrapped UngeneratedChunkException");
         check(!LocationCandidateErrors.isUngenerated(realErr), "RuntimeException is not ungenerated");
 
+        // 1b) Cycle and deep-nesting termination guards
+        class CyclicCompletion extends CompletionException { CyclicCompletion() { super(); } }
+        CyclicCompletion cycleA = new CyclicCompletion();
+        CyclicCompletion cycleB = new CyclicCompletion();
+        cycleA.initCause(cycleB);
+        cycleB.initCause(cycleA);
+        check(LocationCandidateErrors.unwrap(cycleA) != null, "A->B->A cycle terminates within depth bound");
+        check(!LocationCandidateErrors.isChunkBudget(cycleA), "cyclic CompletionException is not chunk budget");
+        check(!LocationCandidateErrors.isUngenerated(cycleA), "cyclic CompletionException is not ungenerated");
+        Throwable deep = budgetEx;
+        for (int i = 0; i < 12; i++) deep = new CompletionException(deep);
+        check(LocationCandidateErrors.unwrap(deep) instanceof CompletionException, "deep nesting stops at depth bound");
+
         // 2) Patched LocationFinder.lambda$searchNextBatch$3 end-to-end invocation
         // Allocate SearchContext via sun.misc.Unsafe so we don't need a live Bukkit World/Plugin.
         Field unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");

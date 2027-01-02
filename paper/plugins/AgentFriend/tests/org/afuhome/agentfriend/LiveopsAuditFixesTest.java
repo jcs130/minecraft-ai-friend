@@ -1,9 +1,12 @@
 package org.afuhome.agentfriend;
 
+import java.io.InterruptedIOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Regressions for liveops-audit stability fixes:
  *  - SiteDungeonManager unknown dungeon ID guard.
@@ -45,6 +48,63 @@ public final class LiveopsAuditFixesTest {
                 staged.commitBrief();
             }
             check("after\n".equals(Files.readString(target, StandardCharsets.UTF_8)), "commitBrief commits staged image");
+
+            // 1) Transient single AccessDeniedException is absorbed by the 1x 2 ms retry
+            AtomicInteger transientAttempts = new AtomicInteger();
+            try (var staged = AtomicConfigFile.stage(target, "retried\n".getBytes(StandardCharsets.UTF_8))) {
+                staged.commitBrief((src, dst) -> {
+                    if (transientAttempts.incrementAndGet() == 1) {
+                        throw new AccessDeniedException("transient-lock");
+                    }
+                    DurableFileMove.replace(src, dst);
+                });
+            }
+            check(transientAttempts.get() == 2, "commitBrief retries once after transient AccessDeniedException");
+            check("retried\n".equals(Files.readString(target, StandardCharsets.UTF_8)), "commitBrief succeeds on retry");
+
+            // 2) Permanent AccessDeniedException fails closed after initial attempt + 1 retry
+            AtomicInteger permanentAttempts = new AtomicInteger();
+            try (var staged = AtomicConfigFile.stage(target, "never\n".getBytes(StandardCharsets.UTF_8))) {
+                try {
+                    staged.commitBrief((src, dst) -> {
+                        permanentAttempts.incrementAndGet();
+                        throw new AccessDeniedException("permanent-lock");
+                    });
+                    throw new AssertionError("expected AccessDeniedException");
+                } catch (AccessDeniedException expected) {
+                    check(permanentAttempts.get() == 2, "commitBrief stops after 1 retry on permanent denial");
+                }
+            }
+            check("retried\n".equals(Files.readString(target, StandardCharsets.UTF_8)), "permanent denial leaves file intact");
+
+            // 3) Pre-interrupted thread throws InterruptedIOException and preserves interrupt flag
+            try (var staged = AtomicConfigFile.stage(target, "interrupted-before\n".getBytes(StandardCharsets.UTF_8))) {
+                Thread.currentThread().interrupt();
+                try {
+                    staged.commitBrief();
+                    throw new AssertionError("expected InterruptedIOException");
+                } catch (InterruptedIOException expected) {
+                    check(Thread.currentThread().isInterrupted(), "pre-interrupt flag remains true");
+                } finally {
+                    Thread.interrupted();
+                }
+            }
+
+            // 4) Interruption arriving during the 2 ms backoff throws InterruptedIOException and preserves interrupt flag
+            try (var staged = AtomicConfigFile.stage(target, "interrupted-during\n".getBytes(StandardCharsets.UTF_8))) {
+                try {
+                    staged.commitBrief((src, dst) -> {
+                        Thread.currentThread().interrupt();
+                        throw new AccessDeniedException("transient-lock-before-interrupt");
+                    });
+                    throw new AssertionError("expected InterruptedIOException after backoff interrupt");
+                } catch (InterruptedIOException expected) {
+                    check(Thread.currentThread().isInterrupted(), "interrupt flag remains true after LockSupport backoff");
+                } finally {
+                    Thread.interrupted();
+                }
+            }
+            check("retried\n".equals(Files.readString(target, StandardCharsets.UTF_8)), "interrupted commit leaves file intact");
         } finally {
             try (var stream = Files.walk(root)) {
                 for (Path p : stream.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);

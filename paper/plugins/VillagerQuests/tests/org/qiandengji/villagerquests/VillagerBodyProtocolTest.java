@@ -48,6 +48,24 @@ public final class VillagerBodyProtocolTest {
                 "free-form exception message is omitted from log summary");
         check("NoSuchMethodException".equals(VillagerBodyPort.describeVoiceFailure(new NoSuchMethodException("nearbyVillagerAudience"))),
                 "direct reflective failure reports its class name");
+
+        // Verify shared transient vs global warning latch policy used by both nearbyAudience() and bindInbox()
+        VillagerBodyPort.VoiceWarningState state = new VillagerBodyPort.VoiceWarningState();
+        check(state.shouldLog("resident-a", wrappedTransient), "first transient failure for resident-a logs once");
+        check(!state.shouldLog("resident-a", wrappedTransient), "repeat transient failure for resident-a is throttled");
+        check(!state.isGlobalWarned(), "transient failure must NOT latch global voiceWarning");
+        check(state.shouldLog("resident-b", wrappedTransient), "transient failure for another resident still logs once");
+        check(state.shouldLog("resident-a", mismatch), "non-transient failure is NOT suppressed by earlier transient failures");
+        check(state.isGlobalWarned(), "non-transient failure latches global voiceWarning");
+        check(!state.shouldLog("resident-b", new NoSuchMethodException("bindVillagerInbox")), "duplicate non-transient failure is suppressed");
+        state.markRecovered("resident-a");
+        check(!state.isGlobalWarned(), "recovery resets global voiceWarning latch");
+        check(!state.isResidentTransient("resident-a") && state.isResidentTransient("resident-b"),
+                "recovery clears only the recovered resident transient latch");
+        check(state.shouldLog("resident-a", wrappedTransient), "recovered resident can report a fresh transient outage");
+        state.resetAll();
+        check(!state.isGlobalWarned() && !state.isResidentTransient("resident-a") && !state.isResidentTransient("resident-b"),
+                "resetAll clears global and per-resident latches");
     }
 
     private static void deliveryRange() {

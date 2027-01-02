@@ -40,19 +40,21 @@ final class AtomicConfigFile {
         Staged(Path target,Path temporary){this.target=target;this.temporary=temporary;}
         Path image(){return temporary;}
         void retain(){retained=true;}
+        interface Replacer { void replace(Path source,Path target)throws IOException; }
         void commit()throws IOException {
-            commit(3);
+            commit(3,DurableFileMove::replace);
         }
-        /** Single 2 ms retry absorbs sub-millisecond Windows sharing glitches without stalling a server tick. */
-        void commitBrief()throws IOException {commit(1);}
-        void commitOnce()throws IOException {commit(0);}
-        private void commit(int retries)throws IOException {
+        /** Single 2 ms retry absorbs transient Windows sharing glitches (<= 2 ms main-thread bound). */
+        void commitBrief()throws IOException {commit(1,DurableFileMove::replace);}
+        void commitBrief(Replacer replacer)throws IOException {commit(1,replacer);}
+        void commitOnce()throws IOException {commit(0,DurableFileMove::replace);}
+        private void commit(int retries,Replacer replacer)throws IOException {
             if(committed)throw new IllegalStateException("configuration image already committed");
             long[] waits={2_000_000L,6_000_000L,14_000_000L};
             for(int attempt=0;;attempt++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("configuration commit interrupted");
                 try {
-                    DurableFileMove.replace(temporary,target);
+                    replacer.replace(temporary,target);
                     committed=true;return;
                 } catch(AccessDeniedException denied) {
                     // Total requested wait is 22 ms; permanent denial still fails

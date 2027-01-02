@@ -11,13 +11,15 @@ import java.util.concurrent.ExecutionException;
 public final class LocationCandidateErrors {
     private static final String CHUNK_BUDGET = "com.olencounters.location.LocationFinder$ChunkBudgetExceededException";
     private static final String UNGENERATED = "com.olencounters.location.LocationFinder$UngeneratedChunkException";
+    private static final int MAX_UNWRAP_DEPTH = 8;
 
     private LocationCandidateErrors() {}
 
     public static Throwable unwrap(Throwable error) {
         Throwable cursor = error;
-        while ((cursor instanceof CompletionException || cursor instanceof ExecutionException)
-                && cursor.getCause() != null && cursor.getCause() != cursor) {
+        for (int depth = 0; depth < MAX_UNWRAP_DEPTH
+                && (cursor instanceof CompletionException || cursor instanceof ExecutionException)
+                && cursor.getCause() != null && cursor.getCause() != cursor; depth++) {
             cursor = cursor.getCause();
         }
         return cursor;
