@@ -2748,7 +2748,7 @@ export function breakPermissionNote(bot: Bot, block: NonNullable<ReturnType<Bot[
     : `(${x}, ${y}, ${z}) 的破坏权限尚未从服务端同步，先不挖`;
 }
 
-export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext, deferLedger = false): Promise<void> {
+export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blockAt']>>, ctx: SkillContext, deferLedger = false, beforeDispatch?: () => void): Promise<void> {
   const permission = breakPermissionNote(bot, target);
   if (permission) throw new SkillBlocked(permission, [], 'server', 'protection-denied', { completed: 0, remaining: 1, unit: 'cells' });
   // Mineflayer's range check does not test line of sight. The native dig
@@ -2759,6 +2759,7 @@ export async function digBlock(bot: Bot, target: NonNullable<ReturnType<Bot['blo
   // Honest mining throttle (mining-limiter.ts): short gaps are waited here, long ones are a blocked step.
   await awaitMiningBudget(bot as any, target.name, () => ctx.aborted(), target.hardness);
   if (ctx.aborted()) throw new Aborted(ctx.abortedBy?.() ?? null);
+  beforeDispatch?.();
   const budget = Math.max(15_000, bot.digTime(target) * 3);
   let finished = false;
   const guard = setTimeout(() => {
