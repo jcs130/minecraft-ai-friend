@@ -19,8 +19,8 @@ $child=Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\power
 try{
  $limit=(Get-Date).AddSeconds(15);while(-not(Test-Path -LiteralPath (Join-Path $outputPath 'listening'))){if((Get-Date)-gt$limit){throw 'Fixture child did not start'};Start-Sleep -Milliseconds 50}
  $tokens=$null;$parseErrors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$parseErrors)
- $method=@($ast.FindAll({param($n)$n-is[Management.Automation.Language.FunctionDefinitionAst]-and$n.Name-eq'Stop-Server'},$true));if($parseErrors.Count-or$method.Count-ne 1){throw 'Invalid reviewed stop function'}
- Invoke-Expression $method[0].Extent.Text
+ $method=@($ast.FindAll({param($n)$n-is[Management.Automation.Language.FunctionDefinitionAst]-and$n.Name-in@('Stop-Server','Stop-GameSidecars')},$true));if($parseErrors.Count-or$method.Count-ne 2){throw 'Invalid reviewed stop function'}
+ foreach($definition in $method){ . ([scriptblock]::Create($definition.Extent.Text)) }
  function Listener {if(Test-Path -LiteralPath (Join-Path $outputPath 'listening')){[pscustomobject]@{OwningProcess=$child.Id}}}
  function Stop-AgentEyeWatcher{};function Stop-SpectateWatcher{};function Stop-Goddess{};function Stop-Gateway{param([switch]$RetainProtectedGateway)};function Stop-YsmServices{};function Probe{}
  function Rcon([string]$command){if($command-eq'stop'){[IO.File]::WriteAllText((Join-Path $outputPath 'stop.request'),'stop')}}
