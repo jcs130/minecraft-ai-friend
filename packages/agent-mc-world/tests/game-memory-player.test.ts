@@ -43,6 +43,15 @@ it('keeps three recent, attributed summaries, excludes archived/expired notes, a
     const result = recall.recall({ name: 'Alex', direct: true }, ctx)!;
     expect(result.meta).toMatchObject({ historical: true, currentWorldVerified: false, localOnly: true });
     expect(result.meta.entries).toHaveLength(3);
+    const [lead, ...rows] = result.text.split('\n');
+    expect(lead).toContain('mc_memory({action:"get",id:memoryId})');
+    expect(rows).toHaveLength(3);
+    for (const [i,row] of rows.entries()) {
+      const note = JSON.parse(row);
+      const entry = (result.meta.entries as {id:string}[])[i]!;
+      expect(note.memoryId).toEqual(entry.id);
+      expect(note).not.toHaveProperty('id');
+    }
     const subject=(name:string, context=ctx, id?:string) => recall.recall({name,uuid:id,direct:true},context)!.subjectRef;
     expect(subject('alex')).toBe(result.subjectRef);
     expect(subject('Alex',ctx,uuid)).not.toBe(result.subjectRef);
