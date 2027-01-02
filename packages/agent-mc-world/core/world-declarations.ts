@@ -1,3 +1,4 @@
+import { ASIDE_SCHEMA } from './goal-aside.ts';
 import { methodLearningCall } from '../src/learning/method-capability.ts';
 import { MINECRAFT_ANALYSIS_TOOL, SCENE_REVIEW_MODES, SCENE_REVIEW_PURPOSES } from './analysis-jobs.ts';
 import { BLUEPRINT_SUBMIT_TOOL } from './blueprint-compact.ts';
@@ -374,7 +375,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Operations (one per call): {} lists slots; no top-level status/action; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
       + 'revise:{slot,expectedRevision,text,plan,reason} (reason optional); milestone:{slot,step,judgment,evidenceId?}; '
       + 'reopen:{slot,step,reason}; block:{slot,reason,step?,kind?} (material_shortage keeps stock); defer with pause:slot or pause:{slot,reason}; resume:slot after conditions change; anchorSign:{slot,pos,dimension?,text?}; done:slot; cancel permanently with drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
-      + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
+      + 'Use aside:{text,next} for a separate 24h reminder. Do not repurpose a slot. Recheck before resuming. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
       + 'evidence for understood information, conversation and server command results. '
@@ -407,6 +408,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         { milestone: { slot: 1, step: 1, judgment: 'Verified from live observation' } },
       ],
       properties: {
+        aside: ASIDE_SCHEMA,
         sightings: { type:'integer', minimum:1, maximum:GOAL_SLOTS, description:'单独传槽位号，查本世界该步全部探索旁证。' },
         add: {
           type: 'object',

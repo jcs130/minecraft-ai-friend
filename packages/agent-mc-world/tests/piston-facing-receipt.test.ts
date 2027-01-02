@@ -4,6 +4,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
 import { parseSteps } from '../core/skills.ts';
+import { deriveExpect, Executor, type TaskReport } from '../core/executor.ts';
 import { skillBuild } from '../core/skills-build.ts';
 import { installMineflayerFixes } from '../core/mineflayer-fixes.ts';
 import { summarizeSpatialObservation } from '../core/spatial-observation.ts';
@@ -129,6 +130,28 @@ describe.each(['1.21.1','1.21.11'])('piston wire and receipt %s', version => {
     await expect(skillBuild(bot,build({anchors:[at],face:'east'}),ctx)).rejects.toThrow(/north.*east/);
     expect(wire.filter(x=>x.name==='block_place')).toHaveLength(1);
     expect(bot.dig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['up', false], ['up', true], ['east', false], ['east', true],
+  ] as const)('keeps the geometry verdict through the executor, facing=%s explicit=%s',async(actual,explicit)=>{
+    const {bot,ctx,wire}=rig(version,actual);
+    await skillBuild(bot,build({anchors:[at]}),ctx);
+    const step=build({anchors:[at],face:'east',...(explicit?{expect:{block:'sticky_piston',at}}:{})});
+    expect(deriveExpect(bot,step)).toBeNull();
+    const reports:TaskReport[]=[];
+    const log={child(){return this;},info(){},warn(){},error(){},debug(){},trace(){},emit(){}};
+    const executor=new Executor({getBot:()=>bot,log:log as never,nextId:()=>1,fleeHealth:()=>0,report:r=>reports.push(r)});
+    try {
+      expect(executor.submitDetailed([step],'now').accepted).toBe(true);
+      const terminal=()=>reports.find(r=>r.kind==='done'||r.kind==='blocked');
+      await vi.waitFor(()=>expect(terminal()).toBeDefined(),{timeout:3000});
+      expect(terminal()?.kind).toBe(actual==='east'?'done':'blocked');
+      expect(terminal()?.steps?.[0]?.outcome).toBe(actual==='east'?'ok':'fail');
+      if(actual==='up') expect(JSON.stringify(terminal())).toMatch(/up.*east/);
+      expect(wire.filter(x=>x.name==='block_place')).toHaveLength(1);
+      expect(bot.dig).not.toHaveBeenCalled();
+    }finally{executor.shutdown();}
   });
 
   it('never digs an extended head when a base was requested',async()=>{

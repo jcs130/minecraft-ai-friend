@@ -1,3 +1,4 @@
+import { readAside, type GoalAside } from './goal-aside.ts';
 import { checkedWitness } from './goal-physical-witness.ts';
 import { arrivalHeight, heightIssue } from './goal-measurements.ts';
 import { validBoatReturn } from './goal-boat-return.ts';
@@ -10,7 +11,7 @@ import { attestedChange } from './goal-production.ts';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
 import { validateExploration } from './goal-exploration.ts';
 import { normalizeLegacyMcZhText } from './names.ts';
-import type { MinecraftGoal } from './goal-board.ts';
+import type { GoalTable, MinecraftGoal } from './goal-board.ts';
 
 export interface GoalCheckpointScope { realm: string; account: string; agent: string }
 export interface GoalCheckpoint {
@@ -18,6 +19,7 @@ export interface GoalCheckpoint {
   scope: GoalCheckpointScope;
   savedAt: number;
   goals: MinecraftGoal[];
+  aside?: GoalAside;
 }
 const MAX_BYTES = 1024 * 1024;
 const scopeKey = (scope: GoalCheckpointScope) => createHash('sha256')
@@ -213,20 +215,34 @@ export class GoalCheckpointBook {
   private readonly memory = new Map<string,GoalCheckpoint>();
   constructor(private readonly directory: string | null) {}
   load(scope: GoalCheckpointScope): MinecraftGoal[] {
-    if (!this.directory) {const saved=this.memory.get(scopeKey(scope));return saved?restoreGoalCheckpoint(saved,scope):[];}
+    return this.loadTable(scope).list;
+  }
+  loadTable(scope: GoalCheckpointScope): GoalTable {
+    const decode = (value: unknown): GoalTable => {
+      const list = restoreGoalCheckpoint(value, scope);
+      const saved = value as GoalCheckpoint;
+      const aside = readAside(saved.aside, Date.now());
+      return {list, ...(aside && aside.writtenAt <= saved.savedAt ? {aside} : {})};
+    };
+    if (!this.directory) {const saved=this.memory.get(scopeKey(scope));return saved?decode(saved):{list:[]};}
     const key = scopeKey(scope), file = join(this.directory, `${key}.json`);
     try {
       if (statSync(file).size > MAX_BYTES) throw Error('Goal checkpoint exceeds size limit');
-      return restoreGoalCheckpoint(JSON.parse(readFileSync(file, 'utf8')), scope);
+      return decode(JSON.parse(readFileSync(file, 'utf8')));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {list:[]};
       this.invalid.add(key); throw error;
     }
   }
-  save(scope: GoalCheckpointScope, goals: readonly MinecraftGoal[]): void {
+  save(scope: GoalCheckpointScope, goals: readonly MinecraftGoal[], aside?: GoalAside): void {
     const key = scopeKey(scope);
     if (this.invalid.has(key)) throw Error('Existing goal checkpoint is invalid; retained for explicit repair');
     const checkpoint=createGoalCheckpoint(scope, goals);
+    const note=readAside(aside, checkpoint.savedAt);
+    if (note) {
+      checkpoint.aside = note;
+      if (Buffer.byteLength(JSON.stringify(checkpoint)) > MAX_BYTES) throw Error('Goal checkpoint exceeds size limit');
+    }
     if(!this.directory){this.memory.set(key,checkpoint);return;}
     const data = JSON.stringify(checkpoint);
     mkdirSync(this.directory, { recursive: true });
