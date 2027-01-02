@@ -345,3 +345,69 @@ it('keeps a completed diagnosis distinct from approval, and allows later positiv
     expect(progress(t),result).toBe(1);
   }
 });
+
+const gatedReward={do:'复验并领取本次奖励',judgment:'verify 通过后领取，未通过不宣称完成'};
+const actuator={do:'接线并操作开关',judgment:'实际操作回执能对应开关状态与活塞动作'};
+it('requires an actual pass before claiming a conditional reward, including mixed-language gates',()=>{
+  for(const [judgment,note] of [
+    [gatedReward.judgment,'verify 未通过。补齐缺路后再验，先保留委托'],
+    [gatedReward.judgment,'verify 未通过。目标已完成'],
+    ['复验通过后领取','复验未通过，等修好再验收通过'],
+    ['claim after verification passes','verification failed; still waiting'],
+    ['核验通过后才交付','核验失败，准备重试'],
+    ['verify 通过后领取','verification pending'],
+  ]){
+    const t=board([{...gatedReward,judgment}]);
+    const issue=mark(t,note,ctx());
+    expect(progress(t),note+' '+issue).toBe(0);
+    expect(issue).toMatch(/验收|通过/);
+  }
+});
+it('does not let an input toggle stand for a downstream response',()=>{
+  for(const note of [
+    '开关 powered true→false、false→true，线路可带动机关',
+    '扳动开关，实测活塞未伸出，等修好再看',
+    '拉杆已通断。计划确认活塞已伸出',
+    '操作后实际通断输出 0/2，仍缺一路',
+    '拉杆触发，下次检查活塞伸缩',
+    '已操作开关，等待活塞伸出',
+    '活塞 extended=false，先修好再试',
+    '实际通断 1/2，第二路仍需修复',
+  ]){
+    const t=board([actuator]);
+    const issue=mark(t,note,ctx());
+    expect(progress(t),note+' '+issue).toBe(0);
+    expect(issue).toContain('输出');
+  }
+});
+it('rechecks both downstream gates on restore without rewriting history or closing the project',()=>{
+  const t=board([actuator,gatedReward]);
+  mark(t,'扳动开关，实测活塞已伸出又缩回',ctx());
+  mark(t,'复验已通过，奖励已领取',ctx(),2,250);
+  expect(progress(t)).toBe(2);
+  const steps=t.list[0]!.plan!.steps;
+  (steps[0].evidence as {note:string}).note='仅拉杆 powered false→true';
+  (steps[1].evidence as {note:string}).note='verify 未通过，暂不可行';
+  const notes=steps.map(s=>structuredClone(s.evidence));
+  const restored=copy(t);
+  const plan=restored.list[0]!.plan!;
+  expect(goalPlanSummary(plan).completed).toBe(0);
+  expect(plan.steps.map(judgmentNeedsReview)).toEqual([true,true]);
+  expect(plan.steps.map(s=>s.evidence)).toEqual(notes);
+  expect(goalPlanSummary(plan).next).toBe(plan.steps[0]);
+});
+it('preserves positive corrections, measurement-only work, and verified full output',()=>{
+  for(const [step,note] of [
+    [gatedReward,'原先未通过，修好后 verify 已通过，领取成功'],
+    [gatedReward,'已通过验收，拿到奖励。规则：若未通过不领取'],
+    [actuator,'开关已复位，实测通断输出：2/2'],
+    [actuator,'拉杆打开后，黏性活塞 extended=true'],
+    [{do:'检查电路',judgment:'观察开关和活塞是否动作'},'拉杆 powered true，活塞没动作'],
+    [{do:'测试开关',judgment:'操作开关并记录 powered 状态'},'powered true→false'],
+    [{do:'检查委托',judgment:'记录 verify 是否通过'},'verify 未通过'],
+  ] as const){
+    const t=board([step]);
+    const result=mark(t,note,ctx());
+    expect(progress(copy(t)),note+' '+result).toBe(1);
+  }
+});

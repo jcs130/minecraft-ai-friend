@@ -4,7 +4,7 @@
 import { VILLAGER_PROFESSION_ZH } from './names.ts';
 
 export type CooperationChannel = 'party' | 'private' | 'public' | 'nearby';
-type Need = 'equipment'|'food'|'terrain'|'explore'|'build'|'rendezvous'|'later'|'leave';
+type Need = 'equipment'|'food'|'terrain'|'explore'|'build'|'preparation'|'rendezvous'|'later'|'leave';
 type Support = 'requested'|'prepared'|'joining'|'nearby'|'blocked';
 type Supplies = {stacks:readonly {name:string;count:number}[];reserved:readonly {item:string;reserved:number}[]};
 type Peer = {profession?:string; nextLook?:number; terrain?:string; found?:boolean; work?:Support; ready?:string; item?:RegExp; meetUntil?:number; committedUntil?:number; task?:number; name:string; id:string; at:number; expires:number; need:Need; channel:CooperationChannel; defer:boolean; offered?:number};
@@ -57,6 +57,7 @@ const tips:Record<Need,string>={
   terrain:'对方在找地形。先看已知地标或沿安全路线探查，核准世界和坐标再分享',
   explore:'对方在探索或踏查。问清其目标和会合点，可一起侦察、照明或护卫',
   build:'对方在施工。问清缺料和分工，优先备料，不擅改建筑',
+  preparation:'对方提议先核对补给。先看随身食物和所需物品，缺什么就核对来源。未确认见面或交付，别原地等人',
   rendezvous:'对方提出会合。先核对位置、同伴意愿和到场状态，到达后先会合，别立刻独自离开',
   later:'对方暂时无空，先做独立事项，等对方重新联系',
   leave:'对方希望独处，不主动打扰'
@@ -66,6 +67,10 @@ const request=/(?:一起|来找我|来帮|能帮|一起吗|汇合|会合|join me
 const invite=/(?:来集合|邀|组队|快来|来不来|约你|等你了|要不要一起|一起(?:打|去|刷|开|过)|join me|team up)/iu;
 function recognize(s:string):Need|undefined{
   if(/别打扰|别来|不要找我|不用帮|别再叫|leave me alone|don't contact/iu.test(s))return 'leave';
+  // A shared stock check supersedes an old meeting cue. This never
+  // commits a trip, reserves goods or treats an arrival claim as proof.
+  if(!postpone.test(s)&&!approach.test(s)&&!negative.test(s.replace(/[?？]/gu,''))
+    && /(?:一起|共同)(?:先)?(?:核对|检查|确认|清点|准备|补充)[^。！？!?；;，,]{0,14}(?:补给|口粮|食物|干粮|物资)|(?:check|prepare) (?:our )?supplies together/iu.test(s))return 'preparation';
   if(wantedProfession(s))return 'terrain';
   if(/(?:在找|寻找|去哪找|找不到|我想找|looking for).{0,12}(?:山地|山脉|森林|林地|村庄|沙漠|雪地|平原|群系|mountain|village|biome)/iu.test(s))return 'terrain';
   if(/(?:我|装备|现在|手头|^).{0,16}(?:缺|不齐|补|拿不到|没拿到|还没拿|找|需要|没有).{0,13}(?:装[备甲]|头盔|护腿|靴子|胸甲|弓弩|武器|石剑|铁甲|弹药)|装备不齐|(?:need|missing).{0,12}(?:armor|armour|boots|weapon)/iu.test(s))return 'equipment';
