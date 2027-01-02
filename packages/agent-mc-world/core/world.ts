@@ -200,7 +200,7 @@ import { beginViewerInteraction } from './viewer-interaction.ts';
 import { MinecraftChatProvenance, incomingPrivateParts, outgoingPrivateParts, isServerNotice, serverRelayMetadata, type ChatIdentityEvidence } from '../src/chat-provenance.ts';
 import { nearbySpeakerContext, type NearbySpeakerOrigin } from './nearby-speaker.mjs';
 import { chatInputEpoch, configureChatDedup, noteChatInput } from './chat-dedup.ts';
-import { PublicSpeechDrafts } from './public-speech-drafts.ts';
+import { PRIVATE_REPEAT_NOTE, PublicSpeechDrafts } from './public-speech-drafts.ts';
 import { PublicChatTurns, RejectedChatDrafts, sameDraft } from './public-chat-turns.ts';
 import { railwayReadout } from '../src/railway.ts';
 import {
@@ -4860,6 +4860,9 @@ export class MinecraftWorld implements World {
     // not only at admission, since invitations may change while the body is busy.
     const outbound = chatDeliveryMessage(text);
     const bot = this.bridge?.bot;
+    if (outbound?.channel === 'public' && this.publicSpeechDrafts?.privateRepeat(outbound.text)) {
+      throw new SkillNoop(PRIVATE_REPEAT_NOTE);
+    }
     if (outbound && !routed) {
       const blocked = this.bystanderRejection(outbound.to, bot);
       if (blocked) throw new Error(blocked.error);
@@ -4894,6 +4897,7 @@ export class MinecraftWorld implements World {
       }
       const message = chatDeliveryMessage(text);
       if (!message) return;
+      if (message.channel === 'private') this.publicSpeechDrafts?.privateSent(message.text);
       if(bot)notePlayerLine(bot,message.channel,message.text);
       const audience = message.channel === 'public' ? this.extensionChatAudience(text) : undefined;
       delivery = { protocol: 'agent-mc/chat-delivery/v1', id: `${this.executionEpoch}:chat:${++this.chatDeliverySequence}`,
@@ -5369,6 +5373,7 @@ export class MinecraftWorld implements World {
           const distance = requireSoleNearby ? this.nativeVoiceDistance() : null;
           if (requireSoleNearby && (distance === null || !this.isSoleNearbyPlayer(scene.bot, speaker.speakerUuid, distance))) return false;
           if (this.groupArrivalRejection(text, now)) return false;
+          if (this.publicSpeechDrafts?.privateRepeat(text, now)) return false;
           const queued = this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }, requireSoleNearby) || false;
           if (typeof queued === 'string' && queued && activeInv) {
             this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -5611,6 +5616,14 @@ export class MinecraftWorld implements World {
     this.pacedDrafts.reject(text, undefined, now);
   }
 
+  private privateRepeatResult(text: string) {
+    if (!this.publicSpeechDrafts?.privateRepeat(text)) return;
+    return {
+      text: PRIVATE_REPEAT_NOTE,
+      data: { status: 'noop', code: 'PRIVATE_REPLY_REUSE', sent: false, terminal: true, retryable: false, goal_completed: false },
+    };
+  }
+
   private sendPlayerChat(
     name: 'mc_chat' | 'mc_do',
     args: Record<string, unknown>,
@@ -5643,6 +5656,12 @@ export class MinecraftWorld implements World {
       const reason = connection && connection.protocolState !== 'closed' && !connection.ready
         ? '正在等待服务器登录或出生点就绪' : '当前没有已认证游戏连接';
       return rejected(reason + '，聊天未发送；系统正在自动重连，请立刻 end_turn 等待重连事件，勿重复调用 mc_chat');
+    }
+    if (parsed?.channel === 'public') {
+      const duplicate = this.privateRepeatResult(parsed.text);
+      if (duplicate) return { ...duplicate, meta: { chatDelivery: {
+        protocol: 'agent-mc/chat-delivery/v1' as const, status: 'rejected' as const, dispatchStarted: false,
+      } } };
     }
     if (!activeInv && parsed?.channel === 'public' && isMeetingClaim(parsed.text)
       && this.socialInvitations.list(scope, now).some(inv => ['pending', 'running', 'blocked'].includes(inv.status))) {
@@ -6875,6 +6894,8 @@ export class MinecraftWorld implements World {
           || args.text.length > 2000 || args.audio_handle !== undefined) return this.proximityVoice.call(args);
         const text = supplyWording(args.text,this.bridge?.bot?.registry?.itemsByName,this.bridge?.bot?.players);
         if(text!==args.text) args={...args,text};
+        const duplicate = this.privateRepeatResult(text);
+        if (duplicate) return duplicate;
         const draft = this.publicSpeechDrafts.find(text);
         if (args.requestId === undefined && this.useNativeSpeech()) {
           const existing = this.simpleVoiceChat.recentPublicChatSpeech(text);

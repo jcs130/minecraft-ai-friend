@@ -4,13 +4,67 @@ type Draft = { via: 'suppressed' | 'svc' | 'voice'; at: number; until: number; r
 const keyOf = (text: string) => text.normalize('NFKC').toLowerCase().trim()
   .replace(/\s+/gu, ' ').replace(/[，,。!?！？…~～、]+$/u, '').trim();
 
+// Outgoing whispers have a different audience. A new public input can
+// reset public cooldowns, but cannot authorize quoting a recent whisper.
+// No account, world, or original message goes into a diagnostic or journal.
+const privateWindowMs = 60_000;
+const compact = (text: string) => text.slice(0, 2048).normalize('NFKC').toLowerCase()
+  .replace(/§[0-9a-fk-orx]/gu, '').replace(/[^\p{L}\p{N}]+/gu, '');
+
+function repeatsPrivateLine(a: string, b: string): boolean {
+  const shorter = Math.min(a.length, b.length);
+  if (shorter < 12) return false; // Greetings, brief warnings and acknowledgements.
+  if (a.includes(b) || b.includes(a)) return true;
+  if (shorter < 18 || shorter < 0.6 * Math.max(a.length, b.length)) return false;
+  // Small edits, greetings and particles shouldn't disguise a repeated reply.
+  // Use multiset overlap, not the number of times one common phrase is repeated.
+  const triples = new Map<string, number>();
+  for (let i = 2; i < a.length; ++i) {
+    const s = a.slice(i-2, i+1);
+    triples.set(s, (triples.get(s) ?? 0) + 1);
+  }
+  let shared = 0;
+  for (let i = 2; i < b.length; ++i) {
+    const s = b.slice(i-2, i+1);
+    const n = triples.get(s) ?? 0;
+    if (!n) continue;
+    triples.set(s, n-1);
+    ++shared;
+  }
+  return shared >= 12 && shared >= (shorter - 2) * 0.68;
+}
+
+export const PRIVATE_REPEAT_NOTE = '未发送。刚才已在私聊回复过相同内容，勿在公屏或附近复述。新问候可单独回应，无需补发。';
+
 export class PublicSpeechDrafts {
   private readonly drafts = new Map<string, Draft>();
   private lastInput = -Infinity;
+  #whispers: { at: number; key: string }[] = [];
+
+  private pruneWhispers(now: number): void {
+    if (this.#whispers.length) this.#whispers = this.#whispers.filter(w => w.at <= now && now - w.at < privateWindowMs);
+  }
+
+  // Only after actual dispatch. Rejections and mere suggestions never own speech.
+  privateSent(text: string, now = Date.now()): void {
+    this.pruneWhispers(now);
+    const key = compact(text);
+    if (key.length < 12) return;
+    if (this.#whispers.length >= 16) this.#whispers.shift();
+    this.#whispers.push({ at: now, key });
+  }
+
+  privateRepeat(text: string, now = Date.now()): boolean {
+    this.pruneWhispers(now);
+    if (!this.#whispers.length) return false;
+    const key = compact(text);
+    return this.#whispers.some(w => repeatsPrivateLine(w.key, key));
+  }
   private repeat?: { key: string; at: number; restUntil?: number };
 
   reset(): void {
     this.drafts.clear();
+    this.#whispers = [];
     this.repeat = undefined;
     this.lastInput = -Infinity;
   }
