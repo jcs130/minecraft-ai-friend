@@ -69,12 +69,14 @@ function Get-HostedBackupListener([int]$Port) {
     [int]$listeners[0].OwningProcess
 }
 
-function Get-HostedBackupLoop($State, [string]$Operation = 'status') {
+function Get-HostedBackupLoop($State, [string]$Operation = 'status', $PriorFailure = $null) {
     if ((Get-HostedBackupListener $State.Profile.controllerPort) -ne $State.ControllerPid) { throw 'Hosted controller process changed' }
     $url = 'http://127.0.0.1:' + [int]$State.Profile.controllerPort
     if ($Operation -eq 'status') {
         $loop = (Invoke-RestMethod -Uri ($url + '/api/status') -TimeoutSec 5 -MaximumRedirection 0).loop
     } else {
+        # Listener inspection can outlast a concurrent operator pause.
+        if ($Operation -eq 'resume') { Assert-HostedResumeAllowed $State $PriorFailure }
         $loop = Invoke-RestMethod -Uri ($url + '/api/run/' + $Operation) -Method Post -Headers @{Origin=$url} -Body '{}' -ContentType 'application/json' -TimeoutSec 5 -MaximumRedirection 0
     }
     if ($loop.paused -isnot [bool]) { throw 'Hosted loop pause state unavailable' }
@@ -180,7 +182,17 @@ function Test-HostedBackupDrain($State) {
         }).Count -eq 0 -and (Test-HostedBackupLease $State))
 }
 
-function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'complete') {
+function Assert-HostedResumeAllowed($State, $PriorFailure) {
+    # A reviewed window releases its own game marker before recovery. Any
+    # marker observed here belongs to another operator, including on veto.
+    if ($State.Window -and (Test-Path -LiteralPath $State.PausePath -ErrorAction Stop)) {
+        Write-HostedBackupIntent $State 'pause_owner_unresolved'
+        if ($PriorFailure) { throw $PriorFailure }
+        throw 'Operator pause present, preserving maintenance state'
+    }
+}
+
+function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'complete', $PriorFailure = $null) {
     $game = Get-HostedBackupListener 25565
     if (-not $GameReady -or -not $game) {
         Write-HostedBackupIntent $State 'game_unavailable'
@@ -192,8 +204,10 @@ function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'comp
     }
     Write-HostedBackupIntent $State 'resuming_writers'
     $strongRecovery = $State.OwnsHold
+    Assert-HostedResumeAllowed $State $PriorFailure
     Remove-HostedBackupHold $State
     if (-not (Wait-HostedBackup {
+        Assert-HostedResumeAllowed $State $PriorFailure
         try {
             if ((Get-HostedBackupListener 25565) -ne $game) { return $false }
             $native = Read-HostedBackupNative $State
@@ -218,7 +232,9 @@ function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'comp
     if ($State.Window -and ((Read-HostedBackupJson $State.Intent).operation -cne $State.Operation -or
         (Get-HostedBackupListener 25565) -ne $game -or (Test-Path -LiteralPath $State.Profile.sharedHold) -or
         !(Test-HostedWindowProof (Test-HostedReleaseRecovered $State)))) { throw 'Recovery ownership or fleet changed' }
-    if (-not $State.WasPaused -and (Get-HostedBackupLoop $State 'resume').paused -ne $false) {
+    # Recovery checks may take time or run site callbacks. Check again at resume.
+    Assert-HostedResumeAllowed $State $PriorFailure
+    if (-not $State.WasPaused -and (Get-HostedBackupLoop $State 'resume' $PriorFailure).paused -ne $false) {
         throw 'Hosted backup loop resume was not acknowledged'
     }
     Write-HostedBackupIntent $State $Terminal
@@ -257,6 +273,7 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid, $Window = $null) {
             $state.Body -cne $Window.Body -or $state.OriginalEpoch -ne $Window.Epoch -or
             $GamePid -ne $Window.GamePid) { throw 'Admission identity changed before drain' }
         $state.Window = $Window
+        $state.PausePath = $pausedFile
         if ($null -ne (Assert-HostedReleaseAdmission $state)) { throw 'Admission returned unexpected output' }
     }
     Write-HostedBackupIntent $state 'prepared' -Begin
@@ -283,7 +300,7 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid, $Window = $null) {
         $state
     } catch {
         if ($pauseAcknowledged) {
-            Resume-HostedBackup $state ((Get-HostedBackupListener 25565) -eq $GamePid) 'aborted'
+            Resume-HostedBackup $state ((Get-HostedBackupListener 25565) -eq $GamePid) 'aborted' $_
         } else {
             # A timed-out pause may still have changed the original controller.
             # Keep the intent and leave all controls for those exact processes.

@@ -2,6 +2,7 @@
 # separately reviewed release policy, external services, and cold copy only.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../hosted-backup.ps1')
+$loopTransport = ${function:Get-HostedBackupLoop}
 $errors = $null
 $manager = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '../manage-server.ps1'), [ref]$null, [ref]$errors)
@@ -47,12 +48,22 @@ function Backup-CopyBytes { 0 }
 function Assert-BackupDestination {}
 function Get-PSDrive($Name) { @{Free=5GB} }
 function Get-HostedBackupProfile { $fixture }
-function Get-HostedBackupListener($Port) { if ($Port -eq 25565) { $sim.game } else { 5006 } }
+function Get-HostedBackupListener($Port) {
+    if ($Port -eq 25565) { return $sim.game }
+    if ($scenario -eq 'operator-before-post' -and $sim.rechecks -ge 2) {
+        [IO.File]::WriteAllText($pausedFile,'operator')
+    }
+    5006
+}
+function Invoke-RestMethod { throw 'Unexpected controller request' }
 function Listener { if ($sim.game) { @{OwningProcess=$sim.game} } }
 function Get-HostedBackupShared($State,[switch]$Drained) { $true }
 function Test-HostedBackupWorld($State) { $true }
 function Wait-HostedBackup([scriptblock]$Check,[int]$Seconds) { & $Check }
 function Get-HostedBackupLoop($State,$Operation) {
+    if ($scenario -eq 'operator-before-post' -and $Operation -eq 'resume') {
+        return (& $loopTransport $State $Operation)
+    }
     if ($Operation -in 'pause','resume') {
         Record $Operation
         $sim.paused = $Operation -eq 'pause'
@@ -102,6 +113,10 @@ function Assert-HostedReleaseAdmission($State) {
 }
 function Assert-HostedReleaseEnvironment($Window) {
     Record 'environment'
+    if ($scenario -eq 'operator-in-drain') {
+        [IO.File]::WriteAllText($pausedFile,'operator')
+        throw 'drain interrupted'
+    }
     if ($scenario -eq 'noisy-assertion') { 'extra text' }
     if ($scenario -eq 'join-drain') { throw 'new connection' }
     $s = $sim.owner
@@ -122,6 +137,9 @@ function Test-HostedReleaseDrained($State) {
 }
 function Test-HostedReleaseRecovered($State) {
     $sim.rechecks++
+    if ($sim.rechecks -eq 2 -and $scenario -in 'operator-last-recovery','operator-veto-recovery') {
+        [IO.File]::WriteAllText($pausedFile,'operator')
+    }
     if ($scenario -eq 'noisy-recovery') { 'extra text'; return $false }
     $scenario -ne 'unverified' -and !($scenario -eq 'late-recovery' -and $sim.rechecks -gt 1)
 }
@@ -130,7 +148,8 @@ function Wait-HeldContentWindow($State) {
     Assert ($sim.paused -and (Test-HostedBackupLease $State)) 'notice without valid lease'
     $sim.notified = $State.Window.Notified = $true
     Record 'notice'
-    if ($scenario -eq 'during-notice') { throw 'countdown interrupted' }
+    if ($scenario -eq 'operator-in-notice') { [IO.File]::WriteAllText($pausedFile,'operator') }
+    if ($scenario -in 'during-notice','operator-in-notice','operator-veto-recovery') { throw 'countdown interrupted' }
     if ($scenario -eq 'changed') { $sim.game = 5001 }
     $State.Window.CountdownComplete = $scenario -ne 'incomplete'
 }
@@ -194,6 +213,7 @@ function Start-Server {
     $sim.game = 6000
 }
 $cases = @(
+    'operator-in-drain','operator-in-notice','operator-last-recovery','operator-veto-recovery','operator-before-post',
     'noisy-drain','string-drain','noisy-assertion','noisy-recovery','operator-in-copy','new-game-in-copy',
     'operator-after-notice','operator-before-stop',
     'success','offline','changed-at-stop','veto','veto-changed','stop-unknown','exit-timeout','human-before','paused','service-paused','admission','lost-ack','join-drain','unknown','running',
@@ -252,6 +272,24 @@ foreach ($scenario in $cases) {
         } elseif ($scenario -in 'operator-in-copy','new-game-in-copy') {
             Assert ($failure -and $phase -ceq 'restart_owner_changed' -and $seq -ceq 'pause,notice,final,stop,copy' -and
                 $hold -and $sim.paused -and (Test-Path $pausedFile)) 'started over a foreign owner'
+        } elseif ($scenario -in 'operator-in-drain','operator-in-notice','operator-last-recovery','operator-veto-recovery','operator-before-post') {
+            $beforeRelease = $scenario -in 'operator-in-drain','operator-in-notice'
+            Assert ($phase -ceq 'pause_owner_unresolved' -and $sim.paused -and 'resume' -cnotin $events -and
+                $hold -eq $beforeRelease -and $intent.ownsSharedHold -eq $hold -and
+                [IO.File]::ReadAllText($pausedFile) -ceq 'operator') 'operator pause ignored during recovery'
+            if ($hold) {
+                Assert ([IO.File]::ReadAllText($fixture.sharedHold) -ceq $intent.operation) 'operation lost its hold'
+            }
+            if ($scenario -eq 'operator-in-drain') {
+                Assert ($failure -ceq 'drain interrupted' -and $seq -ceq 'pause') 'original drain refusal lost'
+            } elseif ($scenario -in 'operator-last-recovery','operator-before-post') {
+                Assert ($failure -match 'Operator pause present' -and $seq -ceq 'pause,notice,final,stop,copy,start') 'late pause ignored'
+            } else {
+                Assert ($failure -ceq 'countdown interrupted' -and $seq -ceq 'pause,notice,cancelled') 'original notice refusal lost'
+            }
+            $blocked = $false
+            try { Assert-HostedBackupIntentAvailable $intentFile } catch { $blocked = $_ -match 'prior hosted backup' }
+            Assert ($blocked) 'unresolved operator pause permitted a new operation'
         } elseif ($scenario -in 'operator-after-notice','operator-before-stop') {
             $expected = if ($scenario -eq 'operator-after-notice') { 'pause_owner_unresolved' } else { 'pause_owner_changed' }
             Assert ($failure -and $phase -ceq $expected -and $seq -ceq 'pause,notice,final,cancelled' -and

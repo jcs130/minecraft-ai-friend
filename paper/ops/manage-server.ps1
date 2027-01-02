@@ -1013,6 +1013,7 @@ function Backup-Server($HostedProfile) {
         }
         $goddessStopped = $false
         $proceed = $false
+        $windowFailure = $null
         try {
             if ($early) {
                 if ($Action -cne 'ScheduledBackup' -or !$RequireHostedBackupProfile -or
@@ -1066,6 +1067,9 @@ function Backup-Server($HostedProfile) {
                 if ($null -ne (Assert-HeldContentWindow $hostedBackup -Final)) { throw 'Invalid final proof' }
             }
             $proceed = $true
+        } catch {
+            $windowFailure = $_
+            throw
         } finally {
             if (-not $proceed -and $announcedContent -and (!$early -or $window.Notified)) {
                 try { Send-ContentWindowNotice $announcedContent 'cancelled' }
@@ -1076,7 +1080,7 @@ function Backup-Server($HostedProfile) {
                 catch { Log "WARN failed to close observation handle: $_" }
             }
             if (-not $proceed -and $goddessStopped) { try { Start-Goddess } catch { Log "WARN Goddess bridge restart: $_" } }
-            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' }
+            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' $windowFailure }
         }
     }
     $startedAgain = $false
