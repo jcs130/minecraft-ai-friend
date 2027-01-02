@@ -26,11 +26,12 @@ import sys
 import time
 from typing import Any
 import zipfile
+import zlib
 from urllib.parse import quote
 
 
 LOG_TS_RE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\]")
-DATED_ARCHIVE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-\d+\.log\.(?:zip|gz)$", re.I)
+DATED_ARCHIVE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(\d+)\.log\.(?:zip|gz)$", re.I)
 IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 KIRITO_PATH_RE = re.compile(r"\[numen-path\]\s+Kirito#\S*.*寻路用了")
 PATH_DENIED_RE = re.compile(r"pathfinding denied", re.I)
@@ -42,11 +43,12 @@ MYTHIC_SHUTDOWN_RE = re.compile(
     re.I,
 )
 CANON_ANCHORS = ("青穗里", "黑旗", "伊尔芬格", "六大职业")
-LOG_LEVEL_RE = re.compile(r"^(?:\[[^\]]+\]\s+)?\[([^/\]]+)/(INFO|WARN|ERROR|FATAL)\]")
+LOG_LEVEL_RE = re.compile(r"^(?:\[[^\]]+\]\s+)?\[([^\]]+)/(INFO|WARN|ERROR|FATAL)\]")
 # Matches both Paper/Spigot (`[Server thread/ERROR]: [Plugin] msg`) and
 # Youer/NeoForge Log4j2 (`[Server thread/WARN] [Plugin]: msg` or `[Server thread/ERROR] [Bukkit]: [Plugin] msg`).
+# Thread names may contain slashes, as in `RCON Client /127.0.0.1 #5`.
 LOG_SOURCE_RE = re.compile(
-    r"^(?:\[[^\]]+\]\s+)?\[[^/\]]+/(?:INFO|WARN|ERROR|FATAL)\](?:\s*\[([^\]]+)\])?:\s*(?:\[([^\]]+)\])?\s*(.*)$"
+    r"^(?:\[[^\]]+\]\s+)?\[[^\]]+/(?:INFO|WARN|ERROR|FATAL)\](?:\s*\[([^\]]+)\])?:\s*(?:\[([^\]]+)\])?\s*(.*)$"
 )
 WATCHDOG_DETAIL_RE = re.compile(r"(?:无响应|has not responded)", re.I)
 EXC_TAIL_RE = re.compile(r"([A-Za-z0-9_$.]+(?:Exception|Error)(?::\s*[^\r\n]+)?)$")
@@ -135,22 +137,38 @@ def _clock_seconds(line: str) -> int | None:
     if not match:
         return None
     hour, minute, second = (int(part) for part in match.group(1).split(":"))
+    if not (0 <= hour < 24 and 0 <= minute < 60 and 0 <= second < 60):
+        return None
     return hour * 3600 + minute * 60 + second
+
+
+def _mtime_date(path: Path) -> date | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).date()
+    except OSError:
+        return None
 
 
 def _clock_text(second_of_day: int) -> clock_time:
     return clock_time(second_of_day // 3600, (second_of_day % 3600) // 60, second_of_day % 60)
 
 
-def _infer_latest_start_date(lines: list[str], now_local: datetime) -> date:
+def _infer_latest_start_date(lines: list[str], now_local: datetime, path: Path | None = None) -> date:
     seconds = [_clock_seconds(line) for line in lines]
     last = next((sec for sec in reversed(seconds) if sec is not None), None)
+    mtime_day = _mtime_date(path) if path is not None else None
     if last is None:
+        if mtime_day is not None and mtime_day < now_local.date():
+            return mtime_day
         return now_local.date()
     end_date = now_local.date()
-    now_sec = now_local.hour * 3600 + now_local.minute * 60 + now_local.second
-    if last > now_sec + 120:
-        end_date -= timedelta(days=1)
+    # A stopped server keeps an old latest.log. Its mtime, not today's clock, is the end day.
+    if mtime_day is not None and mtime_day < end_date:
+        end_date = mtime_day
+    else:
+        now_sec = now_local.hour * 3600 + now_local.minute * 60 + now_local.second
+        if last > now_sec + 120:
+            end_date -= timedelta(days=1)
     wraps = 0
     prev = last
     for sec in reversed(seconds):
@@ -165,8 +183,11 @@ def _infer_latest_start_date(lines: list[str], now_local: datetime) -> date:
 def _start_date_for_file(path: Path, lines: list[str], now_local: datetime) -> date:
     match = DATED_ARCHIVE_RE.match(path.name)
     if match:
-        return date.fromisoformat(match.group(1))
-    return _infer_latest_start_date(lines, now_local)
+        try:
+            return date.fromisoformat(match.group(1))
+        except ValueError:
+            pass
+    return _infer_latest_start_date(lines, now_local, path)
 
 
 def _stamp_times(lines: list[str], start_day: date) -> list[datetime | None]:
@@ -207,25 +228,29 @@ def _read_log_lines(path: Path) -> list[str]:
 
 
 def _dated_archives(directory: Path, window_start: datetime, window_end: datetime) -> list[Path]:
-    found: list[Path] = []
+    found: list[tuple[date, int, Path]] = []
     try:
         children = list(directory.iterdir())
     except OSError:
-        return found
+        return []
     for candidate in children:
         if not candidate.is_file():
             continue
         match = DATED_ARCHIVE_RE.match(candidate.name)
         if not match:
             continue
-        day = date.fromisoformat(match.group(1))
+        try:
+            day = date.fromisoformat(match.group(1))
+        except ValueError:
+            continue
+        seq = int(match.group(2))
         # Dated Paper archives cover that civil day and the midnight rotation, not the following afternoon.
         file_start = datetime.combine(day, clock_time.min)
         file_end = datetime.combine(day + timedelta(days=1), clock_time.min) + timedelta(minutes=5)
         if file_end >= window_start and file_start <= window_end:
-            found.append(candidate)
-    found.sort(key=lambda item: item.name)
-    return found
+            found.append((day, seq, candidate))
+    found.sort(key=lambda item: (item[0], item[1], item[2].name))
+    return [item[2] for item in found]
 
 
 def _empty_shutdown_save() -> dict[str, Any]:
@@ -395,6 +420,8 @@ def _scan_log_lines(
         "topErrors": [{"signature": key, "count": count} for key, count in error_signatures.most_common(10)],
         "topWarns": [{"signature": key, "count": count} for key, count in warn_signatures.most_common(10)],
         "recentErrors": recent_errors,
+        "_errorCounts": error_signatures,
+        "_warnCounts": warn_signatures,
     }
 
 
@@ -442,19 +469,27 @@ def _merge_log_metrics(parts: list[dict[str, Any]], max_samples: int) -> dict[st
         merged["pathfindingDenied"] += part["pathfindingDenied"]
         merged["watchdogEvents"] += part["watchdogEvents"]
         merged["watchdogCollapsedLines"] += part["watchdogCollapsedLines"]
-        if part.get("firstTimestamp") and merged["firstTimestamp"] is None:
-            merged["firstTimestamp"] = part["firstTimestamp"]
-        if part.get("lastTimestamp"):
-            merged["lastTimestamp"] = part["lastTimestamp"]
         if part.get("earliestLineAt") and (merged["earliestLineAt"] is None or part["earliestLineAt"] < merged["earliestLineAt"]):
             merged["earliestLineAt"] = part["earliestLineAt"]
+            if part.get("firstTimestamp"):
+                merged["firstTimestamp"] = part["firstTimestamp"]
         if part.get("latestLineAt") and (merged["latestLineAt"] is None or part["latestLineAt"] > merged["latestLineAt"]):
             merged["latestLineAt"] = part["latestLineAt"]
+            if part.get("lastTimestamp"):
+                merged["lastTimestamp"] = part["lastTimestamp"]
         levels.update(part.get("levels") or {})
-        for item in part.get("topErrors") or []:
-            errors[item["signature"]] += item["count"]
-        for item in part.get("topWarns") or []:
-            warns[item["signature"]] += item["count"]
+        private_errors = part.get("_errorCounts")
+        if isinstance(private_errors, Counter):
+            errors.update(private_errors)
+        else:
+            for item in part.get("topErrors") or []:
+                errors[item["signature"]] += item["count"]
+        private_warns = part.get("_warnCounts")
+        if isinstance(private_warns, Counter):
+            warns.update(private_warns)
+        else:
+            for item in part.get("topWarns") or []:
+                warns[item["signature"]] += item["count"]
         recent.extend(part.get("recentErrors") or [])
         part_shutdown = part.get("shutdownSave") or {}
         for key in ("vortexRevisionConflicts", "vortexSaveUnconfirmed", "rconAsyncDispatchFailures", "mythicMobsShutdownFailures"):
@@ -482,13 +517,14 @@ def analyze_server_log(
     log_dir: Path | None = None,
 ) -> dict[str, Any]:
     if not log_path.exists():
-        return {"present": False, "path": str(log_path)}
+        return {"present": False, "path": log_path.name}
 
     now_local = _as_local_naive(now)
     window_start = None
     window_end = None
     if since_hours is not None and since_hours > 0:
-        window_end = now_local
+        # A minute of slack covers lines written while rotated archives are still being read.
+        window_end = now_local + timedelta(seconds=60)
         window_start = now_local - timedelta(hours=float(since_hours))
 
     primary = log_path
@@ -511,7 +547,7 @@ def analyze_server_log(
             continue
         try:
             lines = _read_log_lines(source)
-        except (OSError, zipfile.BadZipFile, EOFError):
+        except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, RuntimeError):
             unreadable.append(source.name)
             continue
         stamps = _stamp_times(lines, _start_date_for_file(source, lines, now_local)) if window_start is not None else None
@@ -887,11 +923,11 @@ def _window_split_lines(log_info: dict[str, Any]) -> list[str]:
     window = log_info.get("windowLog") or log_info
     current = log_info.get("currentLog") or {}
     lines += _metric_block("全窗口（含旋转日志）", window)
-    if current.get("totalLines") is None and not current.get("fileName"):
-        lines += ["### 当前 latest.log", "", "- 未读到当前日志。", ""]
+    current_name = current.get("fileName") or "latest.log"
+    if current.get("present") is False or current.get("totalLines") is None:
+        lines += [f"### 当前 `{current_name}`", "", "- 未读到当前日志。", ""]
     else:
-        title = f"当前 `{current.get('fileName') or 'latest.log'}`"
-        lines += _metric_block(title, current)
+        lines += _metric_block(f"当前 `{current_name}`", current)
     unreadable = log_info.get("unreadableFiles") or []
     if unreadable:
         names = "、".join(f"`{name}`" for name in unreadable)

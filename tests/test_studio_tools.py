@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -442,8 +443,12 @@ class LiveOpsAuditTest(unittest.TestCase):
             self.assertNotIn("2026-12-30-1.log.gz", scanned)
             self.assertNotIn("2026-12-31-1.log.gz", scanned)
             blob = json.dumps(server_log, ensure_ascii=False)
+            self.assertEqual(server_log["levels"]["ERROR"], 3)
+            self.assertIn("<ip>", blob)
             self.assertNotIn("10.1.2.3", blob)
             self.assertNotIn("00000000-0000-4000-8000-000000000099", blob)
+            self.assertNotIn("_errorCounts", blob)
+            self.assertNotIn("_warnCounts", blob)
             self.assertEqual(report["worldCanon"]["status"], "OK")
             md = liveops_audit.render_markdown(report)
             self.assertIn("全窗口（含旋转日志）", md)
@@ -498,6 +503,173 @@ class LiveOpsAuditTest(unittest.TestCase):
                         self.assertGreater(shutdown["mythicMobsShutdownFailures"], 0)
                         self.assertEqual(report["status"], "ATTENTION")
                         self.assertIn("MythicMobs 关服失败单独观察", md)
+
+    def test_bad_archives_and_clocks_do_not_crash(self):
+        self.assertIsNone(liveops_audit._clock_seconds("[99:99:99] [Server thread/ERROR]: bad clock"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[12:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with zipfile.ZipFile(root / "2027-01-02-2.log.zip", "w"):
+                pass
+            bad = root / "2027-01-02-3.log.zip"
+            with zipfile.ZipFile(bad, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("2027-01-02-3.log", "[12:00:01] [Server thread/ERROR]: should-not-count\n" * 20)
+            blob = bytearray(bad.read_bytes())
+            sig = blob.find(b"PK\x03\x04")
+            name_len = int.from_bytes(blob[sig + 26 : sig + 28], "little")
+            extra_len = int.from_bytes(blob[sig + 28 : sig + 30], "little")
+            data_start = sig + 30 + name_len + extra_len
+            comp_size = int.from_bytes(blob[sig + 18 : sig + 22], "little")
+            for offset in range(data_start, data_start + comp_size):
+                blob[offset] = 0
+            bad.write_bytes(blob)
+            with gzip.open(root / "2027-99-99-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[12:00:00] [Server thread/ERROR]: illegal-date\n")
+            latest = root / "latest.log"
+            latest.write_text(
+                "[99:99:99] [Server thread/ERROR]: bad-clock\n[12:00:02] [Server thread/ERROR]: counted\n",
+                encoding="utf-8",
+            )
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 18, 0, 0),
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertNotIn("2027-99-99-1.log.gz", server_log["filesScanned"])
+            self.assertIn("2027-01-02-3.log.zip", server_log["unreadableFiles"])
+            self.assertIn("2027-01-02-2.log.zip", server_log["filesScanned"])
+            self.assertGreaterEqual(server_log["levels"].get("ERROR", 0), 1)
+            self.assertNotIn("illegal-date", json.dumps(server_log))
+            self.assertNotIn("should-not-count", json.dumps(server_log))
+
+    def test_merged_top_errors_keep_cross_file_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def body(prefix: str) -> str:
+                rows = []
+                for letter in "ABCDEFGHIJ":
+                    rows.extend(
+                        f"[12:00:00] [Server thread/ERROR]: [{prefix}{letter}] noise" for _ in range(5)
+                    )
+                rows.extend("[12:00:00] [Server thread/ERROR]: [Target] hidden_sig" for _ in range(4))
+                return "\n".join(rows) + "\n"
+
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(body("Alpha"))
+            with gzip.open(root / "2027-01-02-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(body("Beta"))
+            latest = root / "latest.log"
+            latest.write_text("[12:00:01] [Server thread/INFO]: quiet\n", encoding="utf-8")
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 18, 0, 0),
+                log_dir=root,
+            )
+            top = report["serverLog"]["topErrors"]
+            self.assertEqual(len(top), 10)
+            self.assertEqual(top[0]["count"], 8)
+            self.assertIn("hidden_sig", top[0]["signature"])
+            blob = json.dumps(report["serverLog"])
+            self.assertNotIn("_errorCounts", blob)
+
+    def test_archive_sequence_sort_and_unread_current_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with gzip.open(root / "2027-01-01-10.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[23:00:00] [Server thread/ERROR]: later-archive\n")
+            with gzip.open(root / "2027-01-01-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[11:00:00] [Server thread/ERROR]: earlier-archive\n")
+            latest = root / "latest.log"
+            latest.write_text("", encoding="utf-8")
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 8, 0, 0),
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertEqual(
+                server_log["filesScanned"][:2],
+                ["2027-01-01-2.log.gz", "2027-01-01-10.log.gz"],
+            )
+            self.assertEqual(server_log["firstTimestamp"], "11:00:00")
+            self.assertEqual(server_log["lastTimestamp"], "23:00:00")
+            self.assertIn("11:00:00", server_log["earliestLineAt"])
+            self.assertIn("23:00:00", server_log["latestLineAt"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "latest.log").mkdir()
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[11:00:00] [Server thread/ERROR]: archive-only\n")
+            report = liveops_audit.build_report(
+                log_path=root / "latest.log",
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 12, 0, 0),
+                log_dir=root,
+            )
+            md = liveops_audit.render_markdown(report)
+            header = md.index("### 当前 `latest.log`")
+            section = md[header : header + 80]
+            self.assertIn("未读到当前日志", section)
+            self.assertNotIn("行数", section)
+            self.assertNotIn("关服存盘冲突：`CLEAR`", section)
+
+    def test_stale_latest_log_and_window_grace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale = root / "latest.log"
+            stale.write_text("[10:00:00] [Server thread/ERROR]: stale-line\n", encoding="utf-8")
+            old = datetime(2027, 1, 1, 10, 0, 0).timestamp()
+            os.utime(stale, (old, old))
+            report = liveops_audit.build_report(
+                log_path=stale,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 3, 12, 0, 0),
+                log_dir=root,
+            )
+            self.assertEqual(report["serverLog"]["levels"].get("ERROR", 0), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            latest = root / "latest.log"
+            latest.write_text("[12:00:30] [Server thread/ERROR]: just-after\n", encoding="utf-8")
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 2, 12, 0, 0),
+                log_dir=root,
+            )
+            self.assertEqual(report["serverLog"]["levels"].get("ERROR", 0), 1)
+
+        missing = liveops_audit.analyze_server_log(Path(tempfile.gettempdir()) / "missing-liveops" / "latest.log")
+        self.assertFalse(missing["present"])
+        self.assertEqual(missing["path"], "latest.log")
+        self.assertNotIn("\\", missing["path"])
+        self.assertNotIn("/", missing["path"])
 
     def test_world_canon_incomplete_when_anchor_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
