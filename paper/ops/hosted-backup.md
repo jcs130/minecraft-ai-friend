@@ -24,3 +24,22 @@ If an active original result remains unknown or the drain times out while the or
 After a successful game restart, the manager removes only the hold it acquired. The existing shared supervisor admits the registered body and refreshes its MCP session. The same external Cortico process then recovers control. The manager waits for the original native body and fence plus shared service health before lifting its external pause. If recovery cannot be confirmed, inspect the manager log and confirm the original seat and its requests before resuming. Preserve original request IDs.
 
 The setup applies to the scheduled cold backup path. Check the actual installed script, the supervisor and bridge versions, and the private profile in an isolated rollout before enabling it on the production host.
+
+## Reviewed content windows
+
+The optional `reviewed-hosted-drain-v2` flow requires a separately reviewed content handler, a live game and the required host profile. The standard content policy does not authorize this mode. A manager update alone cannot enable it. Keep the existing release and rollback digests and all site-specific lifecycle hooks under review. A queued plan must have one attempt only. Do not schedule retries after cancellation.
+
+The content handler supplies the following callbacks inside the existing maintenance locks.
+
+| Callback | Required evidence |
+| --- | --- |
+| `New-HostedReleaseWindow`, `Assert-HostedReleaseAdmission` | Verify the plan and single game process. Capture the roster, character and body bindings, epoch, controllers and original active set. Reject an uncertain or pre-paused seat. Require proof that every inactive seat can stay inactive throughout recovery. |
+| `Assert-HostedReleaseEnvironment` | Abort on new logins including short visits, human or unresolved participants, work, dialogue, active sessions or unsafe conditions. Preserve the original request IDs. |
+| `Test-HostedReleaseDrained` | Require a clean shutdown of all hosted writers with the original bindings. The manager also checks the controller, fresh lease and original native receipts. |
+| `Wait-HeldContentWindow`, `Assert-HeldContentWindow` | Hold one operation throughout the full announcement period, refreshing evidence and setting the notice and completion flags only for this window. Recheck the final plan and roster. |
+| `Assert-HostedStopBoundary` | Recheck after the save flush, immediately before sending the stop. Preserve transport on a veto. |
+| `Close-HostedReleaseWindow`, `Test-HostedReleaseRecovered` | Close observation handles, then verify the restored bindings and original running set before resuming the same controller. |
+
+A cancellation before the first notice stays silent. A veto after a notice sends a cancellation. A lost stop response or an unconfirmed JVM exit leaves the pause and the operation record in place for manual reconciliation. Never infer successful content installation from a completed writer recovery. Verify the cold snapshot, installed bytes and active version separately.
+
+Run `tests/hosted-window.test.ps1`, `tests/hosted-backup.test.ps1` and `tests/server-stop-exit.test.ps1` in separate PowerShell processes. The first suite exercises the scheduled entry and the actual control flow with synthetic services. Also test the reviewed handler with an isolated server, including rollback, joins during the countdown and interruption with an outstanding action.

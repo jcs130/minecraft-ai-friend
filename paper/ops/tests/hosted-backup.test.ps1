@@ -236,3 +236,7 @@ try {
     [IO.File]::Delete($flowFile)
     [IO.Directory]::Delete($work)
 }
+
+# This suite is the public-source workflow's hosted lifecycle entry point.
+# Use a new script scope for the optional window's synthetic service bindings.
+& (Join-Path $PSScriptRoot 'hosted-window.test.ps1')

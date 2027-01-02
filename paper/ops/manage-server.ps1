@@ -553,21 +553,46 @@ function Start-Server {
     throw "Paper did not become ready in 120 seconds. Read $stdout and $stderr"
 }
 
-function Stop-Server {
+function Stop-GameSidecars {
     Stop-AgentEyeWatcher
     Stop-SpectateWatcher
     Stop-Goddess
     Stop-Gateway
     Stop-YsmServices
-    if (-not (Listener)) { Log 'Already stopped'; return }
+}
+
+function Stop-Server($Guard = $null) {
+    # For the reviewed window, do not disconnect a gateway during a veto.
+    if (!$Guard) { Stop-GameSidecars }
+    if (-not (Listener)) {
+        if ($Guard) { throw 'Held game offline before stop' }
+        Log 'Already stopped'; return
+    }
     $null = Probe  # Refuse to send stop to an unrelated listener.
     $gameListeners = @(Listener)
     if ($gameListeners.Count -ne 1) { throw 'Expected one verified game listener before shutdown.' }
     $exitingGame = Get-Process -Id $gameListeners[0].OwningProcess -ErrorAction Stop
     $null = $exitingGame.Handle # Hold this exact process; a PID may be reused after exit.
     try {
+        if ($Guard -and $exitingGame.Id -ne $Guard.OriginalGamePid) { throw 'Held game changed' }
         $null = Rcon 'save-all flush'
-        $null = Rcon 'stop'
+        if ($Guard) {
+            if ($null -ne (Assert-HostedStopBoundary $Guard)) { throw 'Unexpected stop check output' }
+            if ($exitingGame.HasExited) { throw 'Held JVM exited before stop' }
+            # Protect operator pause ownership through the console request.
+            $marker = [IO.File]::Open($pausedFile,'Open','Read','Read')
+            try {
+                if (!$Guard.Window.PauseOwned -or [IO.File]::ReadAllText($pausedFile) -cne $Guard.Operation -or
+                    !(Test-HostedBackupLease $Guard) -or $exitingGame.HasExited) {
+                    throw 'Maintenance ownership lost at stop'
+                }
+                $Guard.Window.StopIssued = $true
+                $null = Rcon 'stop'
+            } finally { $marker.Dispose() }
+            Stop-GameSidecars
+        } else {
+            $null = Rcon 'stop'
+        }
         $deadline = (Get-Date).AddSeconds(90)
         while (Listener) {
             if ((Get-Date) -gt $deadline) { throw 'Paper did not stop within 90 seconds.' }
@@ -967,19 +992,51 @@ function Backup-Server($HostedProfile) {
     $wasRunning = [bool](Listener)
     $wasPaused = Test-Path -LiteralPath $pausedFile
     $hostedBackup = $null
+    $early = $false
+    $window = $null
+    if (!$wasRunning -and (Test-Path -LiteralPath $pendingContentDeploy)) {
+        $pendingWindow = Read-HostedBackupJson $pendingContentDeploy
+        if ($pendingWindow.maintenanceWindow -eq 'reviewed-hosted-drain-v2') { throw 'Hosted release requires a live game' }
+    }
     if ($wasRunning) {
         # A 24/7 Agent or spectator must not block recovery points. Never
         # disconnect anyone if an unknown (human) name is present.
         $humans = @(HumanPlayers)
         if ($humans.Count) { Log "Backup skipped: human player(s) online: $($humans -join ', ')"; return }
         $announcedContent = Get-AnnouncedContentPlan $pendingContentDeploy
-        if ($announcedContent -and -not (Wait-ContentWindow $announcedContent)) {
+        # Only a separately reviewed content handler can return a v2 plan.
+        # The default handler rejects it. Never fall back to v1 on a v2 error.
+        $early = $announcedContent -and $announcedContent.maintenanceWindow -ceq 'reviewed-hosted-drain-v2'
+        if ($announcedContent -and !$early -and -not (Wait-ContentWindow $announcedContent)) {
             Log 'Scheduled content remains queued until a safe backup window'
             return
         }
         $goddessStopped = $false
         $proceed = $false
+        $windowFailure = $null
         try {
+            if ($early) {
+                if ($Action -cne 'ScheduledBackup' -or !$RequireHostedBackupProfile -or
+                    !$HostedProfile -or $wasPaused) { throw 'A managed, running host is required' }
+                foreach ($callback in 'New-HostedReleaseWindow','Assert-HostedReleaseAdmission',
+                         'Assert-HostedReleaseEnvironment','Test-HostedReleaseDrained','Test-HostedReleaseRecovered',
+                         'Wait-HeldContentWindow','Assert-HeldContentWindow','Assert-HostedStopBoundary',
+                         'Close-HostedReleaseWindow','Test-HostedWindowProof') {
+                    $hook = Get-Command -Name $callback -ListImported -ErrorAction SilentlyContinue
+                    if (!$hook -or $hook.CommandType -ne 'Function') { throw "Missing reviewed release callback $callback" }
+                }
+                $gameListeners = @(Listener)
+                if ($gameListeners.Count -ne 1) { throw 'Expected one game listener' }
+                $window = New-HostedReleaseWindow $announcedContent $HostedProfile $gameListeners[0].OwningProcess
+                if (!$window -or $window -is [array] -or $window.Notified -isnot [bool] -or $window.Notified) { throw 'Invalid release window' }
+                $hostedBackup = Stop-HostedBackupWork $HostedProfile $gameListeners[0].OwningProcess $window
+                if (!$hostedBackup -or $hostedBackup -is [array] -or !$hostedBackup.OwnsHold -or
+                    ![object]::ReferenceEquals($window,$hostedBackup.Window)) { throw 'Missing owned drain' }
+                if ($null -ne (Wait-HeldContentWindow $hostedBackup) -or
+                    !(Test-HostedWindowProof $window.Notified) -or !(Test-HostedWindowProof $window.CountdownComplete)) {
+                    throw 'Incomplete release countdown'
+                }
+            }
             Stop-Goddess
             $goddessStopped = $true
             $humans = @(HumanPlayers)
@@ -996,27 +1053,54 @@ function Backup-Server($HostedProfile) {
             if ($HostedProfile) {
                 $gameListeners = @(Listener)
                 if ($gameListeners.Count -ne 1) { throw 'Backup requires one verified game listener' }
-                $hostedBackup = Stop-HostedBackupWork $HostedProfile $gameListeners[0].OwningProcess
+                if (!$early) {
+                    $hostedBackup = Stop-HostedBackupWork $HostedProfile $gameListeners[0].OwningProcess
+                } elseif (!$hostedBackup.OwnsHold -or $gameListeners[0].OwningProcess -ne $hostedBackup.OriginalGamePid) {
+                    throw 'Hosted release ownership changed'
+                }
                 $humans = @(HumanPlayers)
                 if ($humans.Count) { Log "Backup skipped: human joined during hosted drain: $($humans -join ', ')"; return }
                 if (Test-ContentChallengeActive $announcedContent) { Log 'Backup skipped: dungeon run became active during hosted drain'; return }
             }
+            if ($early) {
+                # The original lease remains owned through the last player check and cold backup.
+                if ($null -ne (Assert-HeldContentWindow $hostedBackup -Final)) { throw 'Invalid final proof' }
+            }
             $proceed = $true
+        } catch {
+            $windowFailure = $_
+            throw
         } finally {
-            if (-not $proceed -and $announcedContent) {
+            if (-not $proceed -and $announcedContent -and (!$early -or $window.Notified)) {
                 try { Send-ContentWindowNotice $announcedContent 'cancelled' }
                 catch { Log "WARN scheduled cancellation notice: $_" }
             }
+            if (!$proceed -and $window) {
+                try { Close-HostedReleaseWindow $window }
+                catch { Log "WARN failed to close observation handle: $_" }
+            }
             if (-not $proceed -and $goddessStopped) { try { Start-Goddess } catch { Log "WARN Goddess bridge restart: $_" } }
-            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' }
+            if (-not $proceed -and $hostedBackup) { Resume-HostedBackup $hostedBackup $true 'aborted' $windowFailure }
         }
     }
     $startedAgain = $false
     try {
-        New-Item -ItemType File -Path $pausedFile -Force | Out-Null
+        if ($early) {
+            $pauseMarker = [IO.File]::Open($pausedFile,'CreateNew','Write','Read')
+            try {
+                $bytes = [Text.Encoding]::ASCII.GetBytes($hostedBackup.Operation)
+                $pauseMarker.Write($bytes,0,$bytes.Length)
+                $pauseMarker.Flush($true)
+                $window.PauseOwned = $true
+            } finally { $pauseMarker.Dispose() }
+        } else { New-Item -ItemType File -Path $pausedFile -Force | Out-Null }
         if ($wasRunning) {
             if ($hostedBackup) { Write-HostedBackupIntent $hostedBackup 'stopping_game' }
-            Stop-Server
+            if ($early) {
+                Stop-Server $hostedBackup
+                if (!$window.StopIssued -or (Listener)) { throw 'Held shutdown was not confirmed' }
+                $window.StopConfirmed = $true
+            } else { Stop-Server }
         }
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         if (Listener) { throw 'Backup requires a stopped Paper server' }
@@ -1101,7 +1185,29 @@ function Backup-Server($HostedProfile) {
         catch { Log ('WARN release snapshot cleanup deferred: ' + $_.Exception.GetType().Name) }
     }
     finally {
-        if ($wasRunning -and ($script:coreUpgradeRecoveryBlocked -or $script:contentRecoveryBlocked -or
+        $vetoed = $early -and !$window.StopIssued
+        if ($window) {
+            try { Close-HostedReleaseWindow $window } catch { Log "WARN observer close: $_" }
+        }
+        if ($early -and $window.StopIssued -and !$window.StopConfirmed) {
+            Write-HostedBackupIntent $hostedBackup 'game_stop_unconfirmed'
+            throw 'Stop result unknown, retaining holds and pause for reconciliation'
+        }
+        if ($vetoed) {
+            try { Send-ContentWindowNotice $announcedContent 'cancelled' } catch { Log "WARN cancellation notice: $_" }
+            if ((Get-HostedBackupListener 25565) -ne $hostedBackup.OriginalGamePid) {
+                Write-HostedBackupIntent $hostedBackup 'game_identity_changed'
+                throw 'Held game changed before stop, retaining original operation'
+            }
+            if ($goddessStopped) { try { Start-Goddess } catch { Log "WARN Goddess bridge restart: $_" } }
+            $startedAgain = $true
+        } elseif ($early -and (!$window.PauseOwned -or (Listener) -or
+            !(Test-Path -LiteralPath $pausedFile -PathType Leaf) -or
+            [IO.File]::ReadAllText($pausedFile) -cne $hostedBackup.Operation -or
+            [IO.File]::ReadAllText($hostedBackup.Profile.sharedHold) -cne $hostedBackup.Operation)) {
+            Write-HostedBackupIntent $hostedBackup 'restart_owner_changed'
+            throw 'Unexpected listener or changed pause before restart'
+        } elseif ($wasRunning -and ($script:coreUpgradeRecoveryBlocked -or $script:contentRecoveryBlocked -or
             (Test-Path -LiteralPath (Join-Path $opsDir 'runtime-relocation.recovery.blocked')) -or
             (Test-Path -LiteralPath (Join-Path $opsDir 'rpg-economy-recovery.blocked')))) {
             Log 'CRITICAL: Core file rollback requires inspection; automatic startup remains paused'
@@ -1116,10 +1222,21 @@ function Backup-Server($HostedProfile) {
                 throw
             }
         } else { $startedAgain = $true }
-        if ($startedAgain -and -not $wasPaused) {
+        if ($early -and $window.PauseOwned -and
+            (!(Test-Path -LiteralPath $pausedFile -PathType Leaf) -or
+             [IO.File]::ReadAllText($pausedFile) -cne $hostedBackup.Operation)) {
+            Write-HostedBackupIntent $hostedBackup 'pause_owner_changed'
+            throw 'Game pause ownership changed during release'
+        }
+        if ($startedAgain -and !$wasPaused -and (!$early -or $window.PauseOwned)) {
             Remove-Item -LiteralPath $pausedFile -Force -ErrorAction SilentlyContinue
         }
-        if ($hostedBackup) { Resume-HostedBackup $hostedBackup $startedAgain }
+        if ($early -and (Test-Path -LiteralPath $pausedFile)) {
+            Write-HostedBackupIntent $hostedBackup 'pause_owner_unresolved'
+            throw 'Operator pause present, preserving maintenance state'
+        }
+        if ($vetoed) { Resume-HostedBackup $hostedBackup $startedAgain 'aborted' }
+        elseif ($hostedBackup) { Resume-HostedBackup $hostedBackup $startedAgain }
     }
 }
 
