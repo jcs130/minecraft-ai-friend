@@ -262,7 +262,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedJudgmentConflict, goalInventory, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
+import { goalPositionHint, offsiteVisitIssue, carriedJudgmentConflict, goalInventory, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, isStepReady, renderGoalPlanTransition, type GoalPlan, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -3115,7 +3115,7 @@ export class MinecraftWorld implements World {
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (stockReview || attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention,displayGoal,stockReview) + (revisionNote?'\n'+revisionNote:'') + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
+        ? goalContinuityLine(attention,displayGoal,stockReview,this.goalWorld()) + (revisionNote?'\n'+revisionNote:'') + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt),this.goalAsideHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
@@ -8039,16 +8039,20 @@ export class MinecraftWorld implements World {
             pending?.verify?.some(p=>p.source==='block') ? this.goalInventoryContext() : undefined;
           const point=g && placement ? pendingPlacementReading(g,placement) : undefined;
           const corrections=g && placement ? pendingBlockCorrections([g],placement) : [];
+          const p=this.bridge?.bot?.entity?.position;
+          const arrival=pending && !rejectedByPack && (op.kind==='milestone'||op.kind==='done') &&
+            result.data?.status!=='waiting_for_task' && this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()
+            ? goalPositionHint(pending,this.goalWorld(),p?[p.x,p.y,p.z]:undefined) : '';
           if (this.host?.planMinecraft && ctx?.attribution?.controller==='system2' && g && pending &&
               (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task' &&
               (!g.status || g.status==='active') && !g.recheckHold) {
             this.offerPlan({refused:{skill:'verify_goal',goalSlot:g.slot,
-              reason:result.text+shortage,code:'goal.'+op.kind}});
+              reason:result.text+shortage+arrival,code:'goal.'+op.kind}});
           }
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+evidenceExcerpt(next.do,96)+shortage+(point?.text??'')+
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+evidenceExcerpt(next.do,96)+arrival+shortage+(point?.text??'')+
             (corrections.length?'\n'+blockCorrectionText(corrections):'')+
             (pendingMeasures.length?'\n'+goalMeasuresText(pendingMeasures):''),
             data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{}),...(corrections.length?{blockCorrections:corrections}:{})}}:{}),
@@ -8892,7 +8896,7 @@ export class MinecraftWorld implements World {
       const reviewNote=this.goalRevisionReview?.read(this.currentAssignments(this.goals().list),this.goalWorld(),Date.now());
       const aside = this.goalAsideHint(Date.now());
       const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(aside ? aside+'\n':'')+(reviewNote?reviewNote+'\n':'')+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
+        ? goalContinuityLine(focus,display,undefined,this.goalWorld()) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
       const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
       const last = this.lastFinishedTask;
       const lastTaskLine = evidenceExcerpt(renderLastTaskReadout(last
@@ -10313,6 +10317,16 @@ export class MinecraftWorld implements World {
     if (op.kind==='query' && op.sightings!=null) {
       onAccepted?.();
       return goalSightings(table,op.sightings,this.goalWorld());
+    }
+    if (op.kind==='block' && op.step!=null && this.lastFinishedTask?.kind==='blocked' &&
+        this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()) {
+      const goal=table.list.find(g=>g.slot===op.slot);
+      const step=goal?.plan.steps[op.step-1];
+      if (goal && step && (!goal.status || goal.status==='active') && !step.blocker &&
+          goalPlanSummary(goal.plan).next===step && this.lastFinishedTask.at >= Math.max(goal.at,goal.revisionStartedAt??0,goal.recoveredAt??0,goal.resumedAt??0)) {
+        const problem=offsiteVisitIssue(step,op.reason,this.goalWorld(),Date.now(),this.lastFinishedTask);
+        if (problem) return '[mc_goal 失败] #'+op.slot+' 第'+op.step+'步 '+problem;
+      }
     }
     if (op.kind==='block' && this.projectExecutions) {
       const receipt=this.projectExecutions.current(this.projectReference(),Date.now());

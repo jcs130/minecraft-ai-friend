@@ -701,6 +701,47 @@ function intervalVerdict(min: number, max: number, wanted: GoalCompare): CheckVe
   return max <= wanted.n ? 'ok' : min > wanted.n ? 'bad' : 'unknown';
 }
 
+// Show only the current step's registered bounds. Never reuse stale positions,
+// infer terrain safety or propose walking directly to a geometric centre.
+export function goalPositionHint(step: Pick<GoalPlanStep,'verify'>, world?:string|null, at?:readonly number[]):string {
+  const probe=step.verify?.find(p=>p.source==='position');
+  if (!world || !probe || probe.region.dimension!==world) return '';
+  const {min,max}=probe.region;
+  const label=' 到场范围 ['+min+']~['+max+']';
+  if (!at || at.length!==3 || !at.every(Number.isFinite)) return label;
+  const gaps=at.flatMap((part,i)=>{
+    const v=Math.floor(part);
+    if (v>=min[i]! && v<=max[i]!) return [];
+    return ['XYZ'[i]+'='+v+(v<min[i]!?' 低于'+min[i]:' 高于'+max[i])];
+  });
+  return label+(gaps.length?'；当前越界 '+gaps.join('、'):'');
+}
+
+// An off-site movement can be a real approach or dependency, but it isn't
+// evidence that the destination is obstructed. Only question explicit links
+// to a fresh single-leg failure. The caller owns connection/realm isolation.
+export function offsiteVisitIssue(step:GoalPlanStep, reason:string, world:string|null, now:number, last:{
+  taskId?:number; at:number; kind:string; steps?:readonly {skill?:string;outcome:string;observedEffect?:ObservedEffect}[];
+}|null): string|undefined {
+  if (!world || !last || last.kind!=='blocked' || last.taskId===undefined ||
+      !Number.isSafeInteger(last.taskId) || last.taskId<=0 || !(now>=last.at && now-last.at<=120_000) || last.steps?.length!==1 ||
+      step.state!=='pending' || step.verify?.length!==1 || step.verify[0]?.source!=='position') return;
+  const region=step.verify[0].region;
+  const leg=last.steps[0], effect=leg?.observedEffect;
+  if (world!==region.dimension || leg?.skill!=='goto' || leg.outcome!=='fail' ||
+      effect?.skill!=='goto' || effect.dimension!==world || effect.at?.length!==3 ||
+      !effect.at.every(Number.isFinite)) return;
+  const refs=Array.from(reason.matchAll(/(?:任务|\btask)\s*[#＃]\s*([1-9]\d*)\b/giu));
+  if (refs.length!==1 || Number(refs[0]![1])!==last.taskId) return;
+  // Y alone can differ dramatically even on a valid approach. A short local
+  // adjustment, waypoint or named detour doesn't need any extra ceremony.
+  const destination=effect.at;
+  const far=([0,2] as const).some(i=>destination[i]<region.min[i]-48 || destination[i]>region.max[i]+48);
+  if (!far || /(?:途经|中转|必经|绕行|绕路|前置|换乘|中途|过渡点|补给|\b(?:via|detour|waypoint|prerequisite)\b)/iu.test(reason)) return;
+  return '任务#'+last.taskId+' 的目标 ['+effect.at+'] 离本步区域较远。'+goalPositionHint(step,world)+
+    '。只证实该次移动受阻，未改本步。若确属必经或前置，说明关联；否则回到原范围核对。';
+}
+
 function inRegion(position: readonly [number, number, number], region: Region): boolean {
   // Regions include both endpoint cells. Navigation, positions, drops and
   // task movement edges must agree even on a one-cell goal at negative X/Z.
@@ -979,7 +1020,8 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     }
     const position = ctx.position();
     const hit = inRegion(position, probe.region);
-    return evidenceResult(hit ? 'ok' : 'bad', `位置 (${position.map(Math.floor).join(', ')}) ${hit ? '在' : '不在'}指定区域`);
+    return evidenceResult(hit ? 'ok' : 'bad', `位置 (${position.map(Math.floor).join(', ')}) ${hit ? '在' : '不在'}指定区域`
+      + (hit?'':goalPositionHint({verify:[probe]},ctx.dimension,position)));
   }
   if (probe.source === 'status') {
     const actual = ctx.status()[probe.field];
@@ -1816,10 +1858,11 @@ export function recordGoalJudgment(
     // 回执说明已登记的目标类型及其自动验收方式。
     const what = describeProbes(step.verify);
     const nextJudgment = plan.steps.findIndex((s, i) => i >= index && s.judgment !== null);
+    const awaitingVisit=step.state==='pending' && step.verify?.some(p=>p.source==='position');
     return {
       ok: false,
       error: `第 ${stepNumber} 步登记的是机械核验(${what})，它会自己判定，不用也不能用判断代填`
-        + (nextJudgment >= 0 ? `；能登记判断的是第 ${nextJudgment + 1} 步` : '；这条目标里没有判断型里程碑'),
+        + (awaitingVisit ? '；先到原范围安全落脚，不能跳步' : nextJudgment >= 0 ? `；能登记判断的是第 ${nextJudgment + 1} 步` : '；这条目标里没有判断型里程碑'),
     };
   }
   const trimmed = normalizeLegacyMcZhText(note.trim());

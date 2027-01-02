@@ -4,7 +4,7 @@ import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
 import { acquisitionRequest, readAcquisition } from './goal-acquisition.ts';
 import { stockLabels } from './goal-delivery.ts';
-import { goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
+import { goalPositionHint, goalInventory, type GoalProbeContext, goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue, goalRegionIssue } from './goal-plan.ts';
 import { passageHint } from './goal-passage.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -244,7 +244,7 @@ export function goalContinuity(
         : !next ? '待验收' : next.blocker ? '先核实阻碍 '+clip(next.blocker.reason,52)
         : judgmentNeedsReview(next,step) ? '第'+(step+1)+'步原判断待复核'
         : '第'+(step+1)+'步'+(stockReview || '待做 '+clip(next.do,60));
-      focus=label+site+' · '+advance;
+      focus=label+site+' · '+advance+(next && !issue && !next.blocker ? goalPositionHint(next,worldKey) : '');
     }
   }
   // A second incident on one project can occupy both detailed slots. Retain
@@ -277,7 +277,7 @@ export function goalContinuity(
 /** Put the actionable step, versioned index and any hold before the host's
  * text limit. Full evidence and coordinates stay in the scoped goal query. */
 export function goalContinuityLine(attention: ReturnType<typeof goalAttention> & { regionReviewSlots?: readonly number[] },
-  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string): string {
+  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g, stockReview?: string, worldKey?:string|null): string {
   const { first, ordered } = attention;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
   const index = ordered.map(g => ref(g) + (g.status === 'blocked' ? '阻' : g.status === 'paused'
@@ -290,7 +290,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next,first.plan.steps.indexOf(plan.next)) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
-      }) : '') + ' 下一步:' + (stockReview || clip(plan.next.do, 64)) + passageHint(plan.next)
+      }) : '') + ' 下一步:' + (stockReview || clip(plan.next.do, 64)) + passageHint(plan.next) + goalPositionHint(plan.next,worldKey)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')

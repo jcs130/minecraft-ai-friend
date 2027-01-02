@@ -18,7 +18,7 @@ import { goalAttention } from './goal-attention.ts';
 import { evidenceExcerpt } from '../src/contracts/evidence-text.ts';
 import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
-  GOAL_PLAN_SCHEMA, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, goalPositionHint, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -748,6 +748,7 @@ function renderGoalQuery(
         ? `  告示牌锚点: (${g.signAnchor.x},${g.signAnchor.y},${g.signAnchor.z}) [${g.signAnchor.dimension}]${g.signAnchor.text ? ` "${g.signAnchor.text}"` : ''}`
         : null;
       const invalidProof = planEvidenceIssue(g.plan,g.text);
+      const currentStep = !region && !invalidProof ? goalPlanSummary(g.plan).next : null;
       const matLine = materialSummary?.(g) ?? null;
       const walk=legacyWalkContract(g,list,world);
       return [
@@ -765,7 +766,7 @@ function renderGoalQuery(
           const guide=path && !visit && step.state==='pending' && !g.blueprint && path.dimension===world && g.status!=='paused';
           const blocked=g.status==='blocked' || !!step.blocker;
           const bound=guide ? boundHint?.(path,blocked) : undefined;
-          const action=stepIntent(step);
+          const action=stepIntent(step)+(step===currentStep ? goalPositionHint(step,world) : '');
           const detail=paths.map(pathContract).join('；');
           const binding=path ? (action.includes(' · '+detail) ? '' : ' · '+detail) +
             (visit ? '；旧路面核验不证明到场，勿据此铺路' : '') +
