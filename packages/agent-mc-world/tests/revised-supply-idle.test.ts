@@ -222,3 +222,46 @@ it.each(['1.21.1','1.21.11'])('does not lose an unbound prerequisite behind mult
     }
   } finally {detach();r.close();}
 });
+
+it.each(['1.21.1','1.21.11'])('preserves one bound recheck without stranding independent work on %s',version=>{
+  const r=methodHarness(version),b=r.bot as unknown as Bot,w=r.world as any;
+  const detach=installWorldIdentity(b);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:valley'}});
+    const board=w.goalTable().list,template=waitingBoard()[0];
+    board.push(...[1,2,3,4,5].map(slot=>({...template,slot,revision:slot+1,text:'held errand '+slot,
+      ...([1,3,5].includes(slot)?{evidenceScope:'sample:'+slot}:{}),blockedSince:1000+slot,
+      blockerReason:'old narrative '+slot,...(slot===5?{recheckHold:true}:{})})));
+    const before=JSON.stringify(board);
+    const read=()=>r.world.requestFacts()!;
+    const f=read(),at=f.performanceActivity!.observedAt;
+    expect(f.idleWork?.recheck).toEqual({slot:5,revision:6});
+    expect(f.idleWork?.independentWhileDeferred).toEqual([2,4]);
+    expect(f.idleWork?.goal).toBeUndefined();
+    expect(f.readiness?.blockedGoalsOnly).toBeUndefined();
+    const hint=describeIdleWork(f.idleWork).join(' ');
+    expect(hint).toContain('#5 v6');
+    expect(hint).toContain('独立');
+    expect(hint).not.toMatch(/#1|#3|old narrative|resume/);
+    const p=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+    for(const nowMs of [at-120000,at-110000,at-90000,at-60000])p.sample({nowMs,busy:false,ready:true,recheck:true});
+    for(const guard of [{engaging:true},{windowId:0},{submerged:true},{commandBusy:true},{collaboration:{phase:'wait'}}])
+      expect(p.takeIdleRecovery({...f,readiness:{...f.readiness!,...guard}} as any,at,true,true)).toBeUndefined();
+    expect(p.takeIdleRecovery({...f,liveQueue:{...f.liveQueue!,hold:'paused'}} as any,at,true,true)).toBeUndefined();
+    const recovery=p.takeIdleRecovery(f,at,true,true);
+    expect(recovery?.attempt).toBe(1);
+    expect(recovery?.note).toContain('独立');
+    expect(recovery?.note).not.toMatch(/#5|old narrative|resume/);
+    expect(p.takeIdleRecovery(f,at,true,true)).toBeUndefined();
+    expect(JSON.stringify(board)).toBe(before);
+    for (const [i,patch] of [[0,{status:'active'}],[0,{status:'paused'}],[4,{blueprint:'site'}],
+      [4,{blockerKind:'material_shortage'}],[4,{revision:1}],[4,{blockedSince:at+86400000}]] as const) {
+      const old=board[i];board[i]={...old,...patch};
+      expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+      board[i]=old;
+    }
+    board[1].evidenceScope='sample:2';
+    board[3].evidenceScope='sample:4';
+    expect(read().idleWork?.independentWhileDeferred).toBeUndefined();
+  } finally {detach();r.close();}
+});
