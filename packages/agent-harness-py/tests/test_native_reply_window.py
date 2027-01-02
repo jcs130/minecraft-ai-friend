@@ -213,10 +213,12 @@ def test_no_wall_clock_reset_or_reply_when_planner_returns_after_window(tmp_path
     asyncio.run(run())
 
 
-def test_expiration_during_previous_action_never_dispatches_late_speech(tmp_path, monkeypatch):
+@pytest.mark.parametrize("late", ["chat", "move"])
+def test_expiration_during_previous_action_blocks_late_dispatch(tmp_path, monkeypatch, late):
     async def run():
         async def planner(intent, context):
-            return [Step(tool="body:observe"), Step(tool="body:chat", args={"text": "late"})]
+            step = Step(tool="body:chat", args={"text": "late"}) if late == "chat" else Step(**walk())
+            return [Step(tool="body:observe"), step]
 
         host = host_for(tmp_path, planner)
         event = message(host.role)
@@ -236,3 +238,105 @@ def test_expiration_during_previous_action_never_dispatches_late_speech(tmp_path
         finally:
             await host.close()
     asyncio.run(run())
+
+
+def walk():
+    return {"tool": "body:move", "args": {"x": 1, "y": 64, "z": 0}}
+
+
+def test_one_real_inbox_event_cannot_reissue_a_completed_walk(tmp_path):
+    async def run():
+        calls = []
+
+        async def planner(intent, context):
+            calls.append(intent.source_events)
+            return npc.reviewed_steps(host.role, context, [walk(), walk()])
+
+        host = host_for(tmp_path, planner)
+        event = message(host.role)
+        key = event.data["eventId"]
+        host._event(event)
+        task = asyncio.create_task(host.run())
+        try:
+            await wait_until(lambda: host.journal.source_work_state(event.body_id, key) == "settled")
+            host.wake.set()
+            await wait_until(lambda: host.journal.acknowledged(event.body_id, key))
+            assert calls == [[key], [key]]
+            assert [a.name or a.verb for a in host.body.acts] == ["move", "ack"]
+            assert not host.journal.replied(event.body_id, key)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await host.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "unknown"])
+def test_work_survives_restart_and_only_the_original_receipt_allows_a_result_reply(tmp_path, status):
+    async def run():
+        calls = []
+
+        async def planner(intent, context):
+            calls.append(intent.source_events)
+            if len(calls) == 1:
+                return [Step(**walk())]
+            return [Step(tool="body:chat", args={"text": "Synthetic result"})]
+
+        host = host_for(tmp_path, planner)
+        event = message(host.role)
+        key = event.data["eventId"]
+        if status == "failed":
+            host.body.fail.add("move")
+        if status == "unknown":
+            host.body.unknown.add("move")
+        try:
+            await turn(host, event)
+            request = host.body.acts[0].request_id
+            assert host.journal.receipt(event.body_id, request).status == status
+            assert not host.journal.acknowledged(event.body_id, key)
+        finally:
+            await host.close()
+
+        recovered = host_for(tmp_path, planner)
+        try:
+            if status == "unknown":
+                await turn(recovered, event)
+                assert not recovered.body.acts and len(calls) == 1
+                assert recovered.journal.source_work_state(event.body_id, key) == "pending"
+                assert not recovered.journal.handled(event.body_id, key)
+                recovered.journal.settle(event.body_id, recovered.body.receipt(request, "move", "completed"))
+            assert recovered.journal.source_work_state(event.body_id, key) == "settled"
+            assert recovered.journal.source_work_state("other", key) is None
+            await turn(recovered, event)
+            assert [a.name or a.verb for a in recovered.body.acts] == ["chat", "ack"]
+            assert recovered.journal.replied(event.body_id, key)
+        finally:
+            await recovered.close()
+    asyncio.run(run())
+
+
+def test_a_new_request_may_walk_again_and_nearby_keeps_its_existing_policy(tmp_path):
+    async def run():
+        async def planner(intent, context):
+            return [Step(**walk())]
+
+        host = host_for(tmp_path, planner)
+        try:
+            for op in ("one", "two"):
+                event = message(host.role, op)
+                await turn(host, event)
+                assert host.journal.source_work_state(event.body_id, event.data["eventId"]) == "settled"
+            nearby = message(host.role, eventId="ambient", deliveryScope="nearby")
+            await turn(host, nearby)
+            assert host.journal.source_work_state(nearby.body_id, "ambient") is None
+            assert [a.verb for a in host.body.acts] == ["move", "move", "move"]
+        finally:
+            await host.close()
+    asyncio.run(run())
+
+
+def test_native_queries_and_ack_are_not_physical_work():
+    for tool in ("observe", "inventory", "chat", "native:ack", "native:adventure_query", "native:brain"):
+        assert not npc._native_work(Step(tool=f"body:{tool}"))
+    for tool in ("move", "native:task", "native:adventure_action", "native:brain"):
+        assert npc._native_work(Step(tool=f"body:{tool}", args={"choice": "synthetic"}))

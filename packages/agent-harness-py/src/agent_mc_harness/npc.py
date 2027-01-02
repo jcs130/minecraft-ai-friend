@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import resident_feedback as feedback
 from .agenda import schedule
 from .body import adventure, commission_craft
-from .bridges import NativeMaidBridge
+from .bridges import NativeMaidBridge, maid_read_only
 from .companion_adventure import canonical_uuid, mentions_activity
 from .conversation import (
     COMPANION_SPEECH_POLICY,
@@ -398,7 +398,7 @@ def native_chat_deadline(event: BodyEvent, body_id: str) -> int | None:
     return received + NATIVE_CHAT_WINDOW_MS
 
 
-class _NativeReply(Step):
+class _NativeReplyStep(Step):
     # This is host metadata. Never accept it from the planner or forward it to the bridge.
     until_ms: int = Field(exclude=True)
 
@@ -408,6 +408,16 @@ class _NativeReply(Step):
         if time.time() * 1000 >= self.until_ms:
             raise TimeoutError("native_reply_expired_before_dispatch")
         return super().action(request_id)
+
+
+class _NativeWorkStep(_NativeReplyStep):
+    bind_source_work = True
+
+
+def _native_work(step: Step) -> bool:
+    if step.tool in {"body:chat", "body:observe", "body:inventory", "body:native:ack", "body:native:adventure_query"}:
+        return False
+    return not maid_read_only({**step.args, "action": step.tool.removeprefix("body:native:")})
 
 
 def _direct_steps(steps, deadline: int):
@@ -423,7 +433,11 @@ def _direct_steps(steps, deadline: int):
             if spoken:
                 continue
             spoken = True
-            step = _NativeReply(**step.model_dump(), until_ms=deadline - NATIVE_CHAT_DISPATCH_MS)
+            step = _NativeReplyStep(**step.model_dump(), until_ms=deadline - NATIVE_CHAT_DISPATCH_MS)
+        elif _native_work(step):
+            if any(previous.tool == step.tool and previous.args == step.args for previous in result):
+                continue
+            step = _NativeWorkStep(**step.model_dump(), until_ms=deadline - NATIVE_CHAT_DISPATCH_MS)
         result.append(step)
     return result
 
@@ -2542,6 +2556,9 @@ class NpcHost:
         if deadline is None:
             return await self._prepare_turn(intent, context)
         keys = intent.source_events
+        work = self.journal.source_work_state(body_id, keys[0])
+        if work == "pending":
+            return []  # Only the original request may be reconciled.
         if self.journal.handled(body_id, keys[0]):
             return self._ack_steps(keys)
         if (cleanup := self._stale_maid_turn(body_id, keys)) is not None:
@@ -2562,6 +2579,11 @@ class NpcHost:
             else:
                 if (not budget.expired() and time.time() * 1000 < deadline - NATIVE_CHAT_DISPATCH_MS
                         and self.pending_dialogue.get(keys[0]) is event):
+                    if work == "settled" and steps and any(_native_work(step) for step in steps):
+                        # A fresh turn may report a result. Do not authorize another
+                        # physical plan (or dependent speech) from the same request.
+                        self.journal.listen(body_id, keys, "native-work-attempt-settled")
+                        return self._ack_steps(keys)
                     return _direct_steps(steps, deadline)
         if self.pending_dialogue.get(keys[0]) is not event:
             return []

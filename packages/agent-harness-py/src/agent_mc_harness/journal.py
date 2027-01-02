@@ -72,7 +72,7 @@ class ActionJournal:
                             (character, slots[-1]["endsAt"], json.dumps(slots, ensure_ascii=False), now))
 
     def begin(self, body: str, action: BodyAction, sources: list[str] | None = None, *, note: str | None = None,
-              resident_turn_hash: str | None = None) -> None:
+              resident_turn_hash: str | None = None, bind_work: bool = False) -> None:
         if not action.request_id:
             raise ValueError("durable_request_id_required")
         with self.db:
@@ -95,7 +95,7 @@ class ActionJournal:
                 self.db.executemany("INSERT INTO replies VALUES (?,?,?)", [(body, event, action.request_id) for event in dict.fromkeys(sources or [])])
             if action.verb == "native" and action.name == "ack" and action.args.get("eventId"):
                 self.db.execute("INSERT INTO acknowledgements VALUES (?,?,?)", (body, action.args["eventId"], action.request_id))
-            if work_key(action) is not None:
+            if bind_work or work_key(action) is not None:
                 self.db.executemany("INSERT INTO work_sources VALUES (?,?,?)",
                                     [(body, event, action.request_id) for event in dict.fromkeys(sources or [])])
 
@@ -115,6 +115,19 @@ class ActionJournal:
                 if work_key(old) == key:
                     return True
         return False
+
+    def source_work_state(self, body: str, event: str) -> str | None:
+        """A settled attempt permits discussing the outcome, never replaying the work."""
+        rows = self.db.execute("SELECT w.request,d.receipt FROM work_sources w LEFT JOIN dispatch d "
+                               "ON d.id=w.request AND d.body=w.body WHERE w.body=? AND w.event=?", (body, event))
+        state = None
+        for request, encoded in rows:
+            receipt = ActionReceipt.model_validate_json(encoded) if encoded else None
+            if (not receipt or receipt.request_id != request or not receipt.terminal
+                    or receipt.status in {"accepted", "unknown"}):
+                return "pending"
+            state = "settled"
+        return state
 
     def replied(self, body: str, event: str) -> bool:
         rows = self.db.execute("SELECT d.receipt FROM replies r JOIN dispatch d ON d.id=r.request AND d.body=r.body WHERE r.body=? AND r.event=?", (body, event))

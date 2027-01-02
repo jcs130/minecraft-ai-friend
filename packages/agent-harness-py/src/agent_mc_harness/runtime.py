@@ -13,7 +13,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,7 @@ PRIORITY = {"low": 25, "normal": 50, "high": 75, "urgent": 100}
 
 
 class Step(BaseModel):
+    bind_source_work: ClassVar[bool] = False  # A host step type can opt in. Never a planner input.
     tool: str = Field(pattern=STEP_TOOL.pattern)
     args: dict[str, Any] = Field(default_factory=dict)
     note: str | None = Field(default=None, max_length=200)
@@ -587,7 +588,7 @@ class HarnessRuntime:
                                      text="unresolved_original_request_requires_reconciliation")
             # This commit must succeed before any body write is dispatched.
             self.journal.begin(body_key, action, intent.source_events, note=step.note if intent.remember_wait_purpose else None,
-                               resident_turn_hash=intent.resident_turn_hash)
+                               resident_turn_hash=intent.resident_turn_hash, bind_work=step.bind_source_work)
         summary = {"requestHash": correlation_hash(rid), "verb": action.name or action.verb, "status": "dispatched", "terminal": False}
         intent.action_receipts[rid] = summary
         if intent.resident_turn_hash:
