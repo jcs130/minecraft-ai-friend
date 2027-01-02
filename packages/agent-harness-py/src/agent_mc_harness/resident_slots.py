@@ -36,7 +36,7 @@ def slot_templates(config, roles):
 
 
 class BirthRegistry:
-    def __init__(self, state: Path, templates, roles):
+    def __init__(self, state: Path, templates, roles, *, reserved=()):
         self.state = state
         self.db = sqlite3.connect(state / "resident-births.sqlite3")
         self.db.row_factory = sqlite3.Row
@@ -45,13 +45,18 @@ class BirthRegistry:
             character TEXT UNIQUE NOT NULL, name TEXT NOT NULL, persona TEXT NOT NULL)""")
         registered = {str(body) for role in roles for body in (role.body_id, *role.social_previous_bodies)}
         characters = {str(role.character_id) for role in roles}
-        self.existing_characters = characters
         ids = {r.id for r in roles}
+        for hold in reserved:
+            ids.add(hold.id)
+            registered.add(str(hold.body))
+            characters.add(str(hold.character))
+        self.existing_characters = characters
         for row in self.db.execute("SELECT * FROM births"):
             t = templates.get(row["slot"])
             if (row["body"] in registered or row["character"] in characters or row["slot"] in ids
                     or t and (row["body"], row["owner"], row["kind"]) != (str(t.body_id), str(t.owner_id), t.body_kind)
                     or any(str(other.body_id) == row["body"] and other.id != row["slot"] for other in templates.values())):
+                self.db.close()
                 raise ValueError("resident_birth_binding_changed")
 
     @staticmethod

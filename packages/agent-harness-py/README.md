@@ -1,5 +1,10 @@
 # agent-mc-harness-py
 
+### Keeping a dynamic companion stopped through a cold restart
+
+The NPC service supports an explicit [offline hold registry](STOPPED_ROLES.md).
+Existing installations without a registry or a settings pin keep their normal discovery behavior.
+
 ### Opting a resident maid into continuing play
 
 Set the JSON boolean `continuousLife` on the existing `bodies[role.id]` entry of the NPC service. Omission, a string, or false grants no extra turn after a finished appointment. Keep it off for one-shot work. The setting does not override a pause, a current or upcoming agenda, another request, a pending dialogue or an unresolved receipt.
