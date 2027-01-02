@@ -467,6 +467,12 @@ function craftInputNames(bot: Bot, item: string): string[] {
   return [...names];
 }
 
+// A material check, an item count or proximity cannot attest geometry.
+// The build skill checks the full state; extra expectations can only tighten it.
+function requiresPlacementState(call: SkillCall): boolean {
+  return call.skill === 'build' && 'state' in call && !!call.state;
+}
+
 /**
  * 未声明 expect 时按技能推导后置状态；推不准返回 null，交给技能裁决。
  * 相对锚点不推导，因开工与核验时的位置可能不同。
@@ -499,6 +505,7 @@ export function deriveExpect(bot: Bot, call: SkillCall): Expectation | null {
       return item ? { has: { item, count: call.count } } : null;
     }
     case 'build': {
+      if (requiresPlacementState(call)) return null;
       const cell = soleBuildCell(call);
       if (!cell || !('material' in call)) return null;
       // 落地的方块名不一定等于材料名(火把贴墙成 wall_torch),matchItemName 收得住;
@@ -7765,7 +7772,8 @@ export class Executor {
           // 例外:她**显式声明**的期望已达成时裁决权在期望(存量口径,与「技能报受阻
           // 但期望已达成」对称)——缺口的读数仍留在句子里,只是终态不再按半成算。
           const quantitativeGap = skillDecision.unit === 'items' && skillDecision.status !== 'completed';
-          const gap: string | null = verdict?.met && call.expect !== undefined && !quantitativeGap ? null : gapNote;
+          const gap: string | null = verdict?.met && call.expect !== undefined && !quantitativeGap
+            && !requiresPlacementState(call) ? null : gapNote;
           // 达成也回显:她拿不到正向确认时,重发是唯一可用的确认手段
           const line = `${stepHead(i, startedAt)}: ${result}${ranFree}${carriedNote}`
             + `${verdict ? `;${verdictNote(expect!, verdict, readAt)}` : ''}`
@@ -7840,6 +7848,7 @@ export class Executor {
           const verdict = expect && !nativeBodyBlockedReason(bot, call.skill) ? evaluateExpect(bot, expect, gainBase) : null;
           const readAt = verdict ? this.clock(Date.now()) : undefined;
           const operationUnconfirmed = blocked?.code === 'container-window-changed' || call.skill === 'chat'
+            || requiresPlacementState(call)
             // Owned output cannot prove that this request crafted anything, even with an explicit expectation.
             || call.skill === 'craft'
             // Being near a target cannot prove a safe landing or overturn its failure.
