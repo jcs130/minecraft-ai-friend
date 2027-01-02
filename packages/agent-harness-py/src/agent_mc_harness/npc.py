@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from . import resident_feedback as feedback
 from .agenda import schedule
 from .body import adventure, commission_craft
-from .bridges import NativeMaidBridge
+from .bridges import NativeMaidBridge, maid_read_only
 from .companion_adventure import canonical_uuid, mentions_activity
 from .conversation import (
     COMPANION_SPEECH_POLICY,
@@ -49,6 +49,10 @@ DESKTOP_GOAL = "Your desktop character requested a fresh observation. Decide wha
 DIALOGUE_GOAL = "Decide whether current dialogue is addressed to you and needs a reply; listening silently is valid. Continue useful activity."
 RESPAWN_SAFE_TOOLS = frozenset({"body:observe", "body:inventory", "body:chat"})
 NATIVE_DIALOGUE_TTL_MS = 120_000
+# HybridMaidPlugin expires PendingNativeChat 45s after DialogueInbox.add.
+# Leave one dispatch/receipt turn for speech or an explicit no-speech ACK.
+NATIVE_CHAT_WINDOW_MS = 45_000
+NATIVE_CHAT_DISPATCH_MS = 5_000
 VILLAGER_REPLY_TTL_MS = 25_000
 VILLAGER_CONTEXT_SECONDS = 180
 UUID_STRING = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
@@ -376,6 +380,66 @@ def addressed_dialogue(event: BodyEvent, body_id: str, aliases: tuple[str, ...] 
             and data.get("deliveryScope") == "nearby" and data.get("channel") in {"npc_chat", "chat", "public", "voice"}
             and isinstance(speaker, str) and speaker != body_id
             and event_id.startswith(f"qdvoice:{speaker}:") and (named_event or named_addressed or names_listener(event.text, aliases)))
+
+
+def native_chat_deadline(event: BodyEvent, body_id: str) -> int | None:
+    """Only a native direct operation has a reply clock. Relays keep their own TTL."""
+    data = event.data
+    speaker = data.get("speakerId")
+    if (not addressed_dialogue(event, body_id) or event.body_kind != "maid"
+            or data.get("deliveryScope") != "addressed" or data.get("channel") != "chat"
+            or data.get("listenerId") != body_id or not isinstance(speaker, str)
+            or not UUID_STRING.fullmatch(speaker) or speaker == body_id
+            or not re.fullmatch(re.escape(speaker) + r":[A-Za-z0-9_-]{1,64}", data["eventId"])):
+        return None
+    received = timestamp(data.get("receivedAt"))
+    if received is None or received > time.time() * 1000 + 1000:
+        return 0  # No usable admission time. Never restart the clock at the local poll.
+    return received + NATIVE_CHAT_WINDOW_MS
+
+
+class _NativeReplyStep(Step):
+    # This is host metadata. Never accept it from the planner or forward it to the bridge.
+    until_ms: int = Field(exclude=True)
+
+    def action(self, request_id: str):
+        # HarnessRuntime calls action again immediately before journalling the write.
+        # A preceding move or observation may have consumed the remaining window.
+        if time.time() * 1000 >= self.until_ms:
+            raise TimeoutError("native_reply_expired_before_dispatch")
+        return super().action(request_id)
+
+
+class _NativeWorkStep(_NativeReplyStep):
+    bind_source_work = True
+
+
+def _native_work(step: Step) -> bool:
+    if step.tool in {"body:chat", "body:observe", "body:inventory", "body:native:ack", "body:native:adventure_query"}:
+        return False
+    return not maid_read_only({**step.args, "action": step.tool.removeprefix("body:native:")})
+
+
+def _direct_steps(steps, deadline: int):
+    if not steps:
+        return steps
+    if all(s.tool in {"body:observe", "body:inventory", "body:native:ack"} for s in steps):
+        # Listening was committed before these optional reads.
+        return sorted(steps, key=lambda s: s.tool != "body:native:ack")
+    result = []
+    spoken = False
+    for step in steps:
+        if step.tool == "body:chat":
+            if spoken:
+                continue
+            spoken = True
+            step = _NativeReplyStep(**step.model_dump(), until_ms=deadline - NATIVE_CHAT_DISPATCH_MS)
+        elif _native_work(step):
+            if any(previous.tool == step.tool and previous.args == step.args for previous in result):
+                continue
+            step = _NativeWorkStep(**step.model_dump(), until_ms=deadline - NATIVE_CHAT_DISPATCH_MS)
+        result.append(step)
+    return result
 
 
 def guide_owner_question(role: NpcRole, event: BodyEvent) -> bool:
@@ -2125,6 +2189,9 @@ class NpcHost:
             received = timestamp(data.get("occurredAt") if self.role.body_kind == "villager" else data.get("receivedAt"))
             scoped = (data.get("bodyId") == body_id if self.role.body_kind == "villager" else data.get("maidId") == body_id)
             expired_stamp = received is not None and now - received > NATIVE_DIALOGUE_TTL_MS
+            deadline = native_chat_deadline(self.pending_dialogue[key], body_id)
+            if deadline is not None:
+                expired_stamp = now >= deadline
             if self.travel_review and self.role.body_kind == "maid":
                 expired_stamp = expired_stamp or received is None or received > now + 1000
             if data.get("serverAttributed") is True and scoped and expired_stamp and not self.journal.handled(body_id, key):
@@ -2483,6 +2550,48 @@ class NpcHost:
         return maid_idle_sample(self.role, self.body, snapshot)
 
     async def _prepare_plan(self, intent: Intent, context: PlanContext):
+        body_id = str(self.role.body_id)
+        event = self.pending_dialogue.get(intent.source_events[0]) if len(intent.source_events) == 1 else None
+        deadline = native_chat_deadline(event, body_id) if event and self.role.body_kind == "maid" else None
+        if deadline is None:
+            return await self._prepare_turn(intent, context)
+        keys = intent.source_events
+        work = self.journal.source_work_state(body_id, keys[0])
+        if work == "pending":
+            return []  # Only the original request may be reconciled.
+        if self.journal.handled(body_id, keys[0]):
+            return self._ack_steps(keys)
+        if (cleanup := self._stale_maid_turn(body_id, keys)) is not None:
+            return cleanup
+        if self.journal.reply_settled(body_id, keys[0]):
+            self.journal.listen(body_id, keys, "native-reply-attempt-settled")
+            return self._ack_steps(keys)
+        remaining = (deadline - NATIVE_CHAT_DISPATCH_MS - time.time() * 1000) / 1000
+        if remaining > 0:
+            # Bound planning only. Never cancel a body action or its original receipt.
+            budget = asyncio.timeout(remaining)
+            try:
+                async with budget:
+                    steps = await self._prepare_turn(intent, context)
+            except TimeoutError:
+                if not budget.expired():
+                    raise  # A provider failure is not a decision to stay silent.
+            else:
+                if (not budget.expired() and time.time() * 1000 < deadline - NATIVE_CHAT_DISPATCH_MS
+                        and self.pending_dialogue.get(keys[0]) is event):
+                    if work == "settled" and steps and any(_native_work(step) for step in steps):
+                        # A fresh turn may report a result. Do not authorize another
+                        # physical plan (or dependent speech) from the same request.
+                        self.journal.listen(body_id, keys, "native-work-attempt-settled")
+                        return self._ack_steps(keys)
+                    return _direct_steps(steps, deadline)
+        if self.pending_dialogue.get(keys[0]) is not event:
+            return []
+        if not self.journal.handled(body_id, keys[0]):
+            self.journal.listen(body_id, keys, "native-reply-budget-exhausted")
+        return self._ack_steps(keys)
+
+    async def _prepare_turn(self, intent: Intent, context: PlanContext):
         body_id = str(self.role.body_id)
         dialogue = [self.pending_dialogue[key] for key in intent.source_events if key in self.pending_dialogue]
         self._observe_travel_review(context.snapshot, current_native_state(context))
@@ -3226,6 +3335,10 @@ class NpcHost:
                             acknowledged_this_turn = True
                 events = candidates[:8]
                 # Fresh direct dialogue takes precedence over ambient chatter and past acknowledgements.
+                if self.role.body_kind == "maid":
+                    # A name in nearby chat must not queue ahead of a timed direct operation.
+                    candidates.sort(key=lambda k: native_chat_deadline(self.pending_dialogue[k], identity.body_id)
+                                    or float("inf"))
                 direct = next((key for key in candidates if addressed_dialogue(
                     self.pending_dialogue[key], identity.body_id, (self.role.name, self.role.id))
                     and (not self.travel_review or self._travel_speaker(self.pending_dialogue[key], native))), None)
