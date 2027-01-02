@@ -250,7 +250,7 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
     }
   });
 
-  it.each(['new bystander','unverified assembly'])('withholds an inferred reply on %s during drafting', async (why) => {
+  it.each(['new bystander','unverified assembly','new private reply'])('withholds an inferred reply on %s during drafting', async (why) => {
     const { r, world } = createWorldFixture();
     try {
       let context: any;
@@ -277,8 +277,9 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
       await vi.waitFor(() => expect(draft).toHaveBeenCalled(), { timeout: 2500 });
       const arrival = { id: 11, type: 'player', username: 'PlayerTwo', isValid: true, position: new Vec3(6, 64, 0) };
       if (why === 'new bystander') r.bot.players.PlayerTwo = { username: 'PlayerTwo', uuid: UUID_OTHER, entity: arrival };
+      else if (why === 'new private reply') world.publicSpeechDrafts.privateSent('我还在等日落，等我回家再告诉你吧。');
       else world.extensionGoalRequirement=()=>({attempt:'test-team',required:2,confirmed:2,participationReady:false,expiresAt:Date.now()+30_000,verify:'check'});
-      finishDraft(JSON.stringify({ kind: 'reply', text: why === 'new bystander' ? '听得到' : '平台人齐了！' }));
+      finishDraft(JSON.stringify({ kind: 'reply', text: why === 'new bystander' ? '听得到' : why === 'new private reply' ? '嘿，我还在等日落，等我回家再告诉你吧！' : '平台人齐了！' }));
       await vi.waitFor(() => expect(r.host.events.some(e => e.type === 'minecraft.chat.intent')).toBe(true));
       expect(nearbyReply).not.toHaveBeenCalled();
       if (why === 'new bystander') expect(r.host.events.find(e => e.type === 'minecraft.chat.intent')?.text).not.toContain('mc_voice');

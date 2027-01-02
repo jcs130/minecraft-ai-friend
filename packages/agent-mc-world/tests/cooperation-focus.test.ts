@@ -68,3 +68,30 @@ it('does not infer a meeting from a shared supply check or override a pause or a
   f.observe('A','Peer','id','nearby','先一起确认口粮，再出发',t+50);
   expect(f.hint('A',online,t+60)).toBeUndefined();
 });
+
+it('keeps informal help separate from goal slots and retires a declined trip only for the same person',()=>{
+  const f=new CooperationFocus();
+  expect(f.observe('A','Peer','id','party','我去探索山谷。',t)).toBe(true);
+  expect(f.hint('A',online,t+1)).toContain('短时互助无需登记目标');
+  const line='我这边有件事，先不跟去了，你们小心。';
+  for(const [scope,id,text] of [['A','id','如果我不去了，你能来吗？'],['B','id',line],['A','other',line],['A','id','她说我不去了。']]){
+    f.sent(scope,'Peer',id,text,t+1);
+    expect(f.hint('A',online,t+2)).toContain('核对是否邀约');
+  }
+  f.sent('A','Peer','id',line,t+3);
+  expect(f.hint('A',online,t+4)).toBeUndefined();
+  expect(f.observe('A','Peer','id','party','你来找我，一起去探索山谷吧',t+5)).toBe(true);
+  expect(f.hint('A',online,t+6)).toBeTruthy();
+});
+
+it('does not turn a decline into permission to pursue a peer or erase an accepted meeting',()=>{
+  const f=new CooperationFocus();
+  f.observe('A','Peer','id','party','别来找我，我在探索',t);
+  f.sent('A','Peer','id','我这次不去了。',t+1);
+  expect(f.availableAt('A','Peer','id',t+2)).toBeGreaterThan(t);
+  const g=new CooperationFocus();
+  g.observe('A','Peer','id','party','你来找我，一起去探索山谷吧',t);
+  g.link('A','Peer','id',7,t+1);
+  g.sent('A','Peer','id','我先不去了。',t+2);
+  expect(g.hint('A',online,t+3)).toContain('保留当前会合');
+});

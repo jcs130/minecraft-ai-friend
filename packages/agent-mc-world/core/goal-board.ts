@@ -129,7 +129,7 @@ function nextGoalSlot(table: GoalTable): number | undefined {
   return undefined;
 }
 
-const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。同一件事用 {} 找原槽。${ASIDE_GUIDE}确已取消才用 drop:{slot,expectedRevision,reason}。`;
+const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。不影响正常行动或短时同行，按手头约定决定。同一件事用 {} 找原槽。${ASIDE_GUIDE}确已取消才用 drop:{slot,expectedRevision,reason}。`;
 
 /** 登记时刻。现实时刻是主口径(跨场次可对账),游戏内天数只够当一句现场描述 */
 export interface GoalStamp {

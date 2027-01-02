@@ -222,7 +222,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
       checks: [
         '只在有权限的安全空位用 build 放新牌。确认是本次新放的牌，再用 use 的 text 写字。保留他人的牌文与结构。',
         '牌文用短行。等服务端回读文字相符，再用 mc_observe mode:"sites" 复核。仅放置成功或打开编辑框不算写好。',
-        '用 mc_map set 登记已核实的坐标，dimension 填当前实际世界键。路标表是暂态，长留的复访点另存同世界地点记忆。',
+        '用 mc_map set 登记已核实的坐标，dimension 填当前实际世界键。路标表是暂态，启用本地恢复时保留本世界近24小时路标。长期地点另存同世界记忆。',
         '已建立的基地和固定补给点可用 mc_map camp 按当前世界登记，并用 mc_bag detail:"camp" 回查。库存以最近实查为准。',
       ],
       read: [guide({ skills: ['build', 'use'] }), { tool: 'mc_map', args: {} },

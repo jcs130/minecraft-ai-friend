@@ -233,3 +233,45 @@ it('applies the same verified assembly boundary to direct, private and deferred 
   expect(await r.send(claim)).toMatchObject({meta:{chatDelivery:{status:'sent'}}});
   expect(r.said).toEqual([claim]);
 });
+
+it('keeps a recent sent whisper out of public text, nearby speech and deferred dispatch after unrelated input',async()=>{
+  const r=await setup();
+  const line='我这会儿还在整理仓库，先不跟去了，你们路上注意安全呀。';
+  const echo='嗨！我还在整理仓库，先不跟去了，你路上注意安全呀。';
+  expect(await r.send(line,{to:'Alex'})).toMatchObject({meta:{chatDelivery:{channel:'private',status:'sent'}}});
+  r.clock.mockReturnValue(r.now+6_000);
+  r.world.publicSpeechDrafts.input(r.now+5_000);
+  const stop={data:{status:'noop',code:'PRIVATE_REPLY_REUSE',sent:false,terminal:true,retryable:false}};
+  expect(await r.speak(echo)).toMatchObject(stop);
+  expect(await r.speak(line,{requestId:voiceId})).toMatchObject(stop);
+  expect(await r.send(line,{proactive:true})).toMatchObject({...stop,meta:{chatDelivery:{dispatchStarted:false}}});
+  const deliver=vi.fn();
+  expect(()=>r.world.dispatchServerChat(line,deliver,{taskId:1})).toThrow('私聊');
+  expect(deliver).not.toHaveBeenCalled();
+  expect(r.said).toHaveLength(1);
+  expect(r.voice).not.toHaveBeenCalled();
+  await r.speak('嗨，欢迎回来！');
+  expect(r.voice).toHaveBeenCalledTimes(1);
+  r.world.resetPublicChatContext();
+  await r.speak(line);
+  expect(r.voice).toHaveBeenCalledTimes(2);
+});
+
+it('does not slide the whisper window on repeated checks or shadow short common replies',()=>{
+  const d=new PublicSpeechDrafts(), line='等我查完旧矿道的回程，再来找你一起看日落';
+  d.privateSent('快跑！',0);
+  d.privateSent(line,10);
+  expect(d.privateRepeat('快跑',10)).toBe(false);
+  expect(d.privateRepeat('我现在正去矿道的另一边，帮你看看缺的木板',100)).toBe(false);
+  expect(d.privateRepeat('看看这句：'+line,60_009)).toBe(true);
+  expect(d.privateRepeat(line,60_010)).toBe(false);
+  expect(JSON.stringify(d)).not.toContain(line);
+});
+
+it('does not claim an unsent whisper or allow it to suppress new speech',async()=>{
+  const r=await setup();
+  const line='我打算沿着这里的河岸继续寻找村庄。';
+  expect(()=>r.world.dispatchServerChat('/msg Alex '+line,()=>{throw new Error('offline');})).toThrow('offline');
+  await r.speak(line);
+  expect(r.voice).toHaveBeenCalledOnce();
+});
