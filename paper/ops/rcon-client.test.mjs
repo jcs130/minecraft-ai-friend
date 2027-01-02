@@ -4,7 +4,7 @@ import net from 'node:net';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { assertSafeSelectorRanges, closeAll, command } from './rcon-client.mjs';
+import { assertSafeSelectorRanges, closeAll, command, DEFAULT_PAUSE_TTL_MS, isRconPaused } from './rcon-client.mjs';
 
 function encodePacket(id, type, body) {
   const payload = Buffer.from(body, 'utf8');
@@ -130,6 +130,97 @@ test('idle timeout and closeAll release pooled sockets', async () => {
     assert.equal(await command('pong', 2000, conn), 'reply:pong');
     assert.equal(mock.stats.connections, 2);
   } finally {
+    await mock.stop();
+  }
+});
+
+test('pauseFile blocks pooled RCON polling, closes open sockets, and allows bypassPause for maintenance stop', async () => {
+  const mock = await startMockRcon((cmd) => `ok:${cmd}`);
+  const pauseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rcon-pause-test-'));
+  const pauseFile = path.join(pauseDir, 'rcon-pollers.paused');
+  try {
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 5000, pauseFile };
+    assert.equal(isRconPaused(pauseFile), false);
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+    assert.equal(mock.sockets.size, 1);
+
+    await fs.writeFile(pauseFile, `maintenance-${new Date().toISOString()}\n`, 'utf8');
+    assert.equal(isRconPaused(pauseFile), true);
+    await assert.rejects(() => command('maidagent resident-admin list', 2000, conn), /RCON paused for server maintenance/);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(mock.sockets.size, 0, 'existing pooled socket closes immediately when paused');
+    assert.equal(mock.stats.commands.length, 1, 'paused command never reaches the server');
+
+    // Maintenance script can still issue save-all / stop with bypassPause + keepAlive=false
+    assert.equal(await command('stop', 2000, { ...conn, bypassPause: true, keepAlive: false }), 'ok:stop');
+    assert.equal(mock.stats.commands.at(-1), 'stop');
+
+    await fs.unlink(pauseFile);
+    assert.equal(isRconPaused(pauseFile), false);
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+  } finally {
+    await fs.rm(pauseDir, { recursive: true, force: true });
+    await mock.stop();
+  }
+});
+
+test('pauseFile enforces TTL and auto-resumes on expired, empty, corrupt, or far-future markers', async () => {
+  const mock = await startMockRcon((cmd) => `ok:${cmd}`);
+  const pauseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rcon-ttl-test-'));
+  const pauseFile = path.join(pauseDir, 'rcon-pollers.paused');
+  try {
+    assert.equal(DEFAULT_PAUSE_TTL_MS, 15 * 60 * 1000);
+    const conn = { port: mock.port, properties: mock.propFile, settleMs: 10, idleMs: 5000, pauseFile, pauseTtlMs: 5000 };
+    const warnings = [];
+    const onInvalid = (reason) => warnings.push(reason);
+
+    // 1) Valid marker within TTL pauses polling
+    const now = Date.now();
+    await fs.writeFile(pauseFile, `maintenance-${new Date(now - 1000).toISOString()}\n`, 'utf8');
+    assert.equal(isRconPaused(pauseFile, { ttlMs: 5000, now, onInvalid }), true);
+    assert.equal(warnings.length, 0);
+    await assert.rejects(() => command('list', 2000, conn), /RCON paused for server maintenance/);
+
+    // 2) Marker past TTL fails open and resumes polling automatically
+    assert.equal(isRconPaused(pauseFile, { ttlMs: 5000, now: now + 6000, onInvalid }), false);
+    assert.equal(warnings.at(-1), 'expired');
+    await fs.writeFile(pauseFile, `maintenance-${new Date(now - 10_000).toISOString()}\n`, 'utf8');
+    assert.equal(isRconPaused(pauseFile, { ttlMs: 5000, onInvalid }), false);
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+
+    // 3) Empty marker fails open and does not lock out pollers
+    await fs.writeFile(pauseFile, '   \r\n', 'utf8');
+    assert.equal(isRconPaused(pauseFile, { onInvalid }), false);
+    assert.equal(warnings.at(-1), 'empty');
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+
+    // 4) Corrupt / unparseable timestamp fails open
+    await fs.writeFile(pauseFile, 'maintenance-not-a-timestamp\n', 'utf8');
+    assert.equal(isRconPaused(pauseFile, { onInvalid }), false);
+    assert.equal(warnings.at(-1), 'malformed_timestamp');
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+
+    // 5) Far-future timestamp cannot permanently stall pollers
+    await fs.writeFile(pauseFile, 'maintenance-2099-01-01T00:00:00Z\n', 'utf8');
+    assert.equal(isRconPaused(pauseFile, { onInvalid }), false);
+    assert.equal(warnings.at(-1), 'future_timestamp');
+    assert.equal(await command('list', 2000, conn), 'ok:list');
+
+    // 6) Verify default console.warn path contains zero filesystem paths
+    const origWarn = console.warn;
+    const logged = [];
+    console.warn = (msg) => logged.push(String(msg));
+    try {
+      await fs.writeFile(pauseFile, 'corrupt', 'utf8');
+      assert.equal(isRconPaused(pauseFile), false);
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(logged.length, 1);
+    assert.ok(!logged[0].includes(pauseDir) && !logged[0].includes('rcon-pollers.paused'),
+      'sanitized warning must not expose local file path');
+  } finally {
+    await fs.rm(pauseDir, { recursive: true, force: true });
     await mock.stop();
   }
 });

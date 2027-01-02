@@ -81,9 +81,14 @@ final class NativeRpg {
         if(p==null||!p.isEnabled())throw new IllegalStateException("RPG服务未就绪；稍后查询 /mycli status，不要重复执行。");
         return p;
     }
+    static IllegalStateException unwrapCallFailure(Throwable error) {
+        Throwable root = error instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null
+                ? ite.getCause() : error;
+        return new IllegalStateException("RPG资料暂不可用；稍后查询 /mycli status，不要重复执行。", root);
+    }
     private Object call(String method,Class<?>[] types,Object...args) {
         try {return backend().getClass().getMethod(method,types).invoke(backend(),args);}
-        catch(Exception error){throw new IllegalStateException("RPG资料暂不可用；稍后查询 /mycli status，不要重复执行。");}
+        catch(Exception error){throw unwrapCallFailure(error);}
     }
     boolean needsCombatProjection(UUID id, long cumulative) {
         if (!selected) return true;

@@ -1,9 +1,71 @@
 import net from 'node:net';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const sessions = new Map();
 const DEFAULT_IDLE_MS = 60000;
 const DEFAULT_SETTLE_MS = 150;
+const DEFAULT_PAUSE_FILE = fileURLToPath(new URL('./rcon-pollers.paused', import.meta.url));
+export const DEFAULT_PAUSE_TTL_MS = 15 * 60 * 1000;
+const MAX_FUTURE_SKEW_MS = 60 * 1000;
+let lastInvalidPauseReason = '';
+
+function warnInvalidPause(reason, onInvalid) {
+  if (typeof onInvalid === 'function') {
+    onInvalid(reason);
+    return;
+  }
+  if (lastInvalidPauseReason === reason) return;
+  lastInvalidPauseReason = reason;
+  console.warn(`[rcon-client] Ignoring RCON maintenance pause marker (${reason}); resuming polling.`);
+}
+
+function parsePauseTimestampMs(raw) {
+  const text = String(raw ?? '').replace(/^\uFEFF/, '').trim();
+  if (!text) return { ok: false, reason: 'empty' };
+  const candidate = text.startsWith('maintenance-') ? text.slice('maintenance-'.length).trim() : text;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(candidate)) {
+    return { ok: false, reason: 'malformed_timestamp' };
+  }
+  const ms = Date.parse(candidate);
+  if (!Number.isFinite(ms)) return { ok: false, reason: 'malformed_timestamp' };
+  return { ok: true, ms };
+}
+
+export function isRconPaused(pauseFile = process.env.MC_RCON_PAUSE_FILE || DEFAULT_PAUSE_FILE, options = {}) {
+  if (!pauseFile) return false;
+  let raw;
+  let stat;
+  try {
+    stat = statSync(pauseFile);
+    raw = readFileSync(pauseFile, 'utf8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') lastInvalidPauseReason = '';
+    return false;
+  }
+  const parsed = parsePauseTimestampMs(raw);
+  if (!parsed.ok) {
+    warnInvalidPause(parsed.reason, options.onInvalid);
+    return false;
+  }
+  const ttlMs = Number.isFinite(options.ttlMs) && options.ttlMs > 0 ? options.ttlMs : DEFAULT_PAUSE_TTL_MS;
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const ageMs = now - parsed.ms;
+  if (ageMs > ttlMs) {
+    warnInvalidPause('expired', options.onInvalid);
+    return false;
+  }
+  if (ageMs < -MAX_FUTURE_SKEW_MS) {
+    warnInvalidPause('future_timestamp', options.onInvalid);
+    return false;
+  }
+  if (Number.isFinite(stat?.mtimeMs) && (now - stat.mtimeMs) > ttlMs) {
+    warnInvalidPause('stale_mtime', options.onInvalid);
+    return false;
+  }
+  lastInvalidPauseReason = '';
+  return true;
+}
 
 // Paper's spatial entity lookup scans the bounding-box sections, even when
 // almost all of them are empty. Never turn a loaded-entity census into a
@@ -240,6 +302,12 @@ export function closeAll() {
 
 export function command(text, timeoutMs = 60000, connection = {}) {
   assertSafeSelectorRanges(text);
+  const pauseFile = connection.pauseFile !== undefined ? connection.pauseFile : (process.env.MC_RCON_PAUSE_FILE || DEFAULT_PAUSE_FILE);
+  const pauseOptions = connection.pauseTtlMs !== undefined ? { ttlMs: connection.pauseTtlMs } : undefined;
+  if (connection.bypassPause !== true && isRconPaused(pauseFile, pauseOptions)) {
+    closeAll();
+    return Promise.reject(new Error('RCON paused for server maintenance'));
+  }
   const host = connection.host ?? '127.0.0.1';
   const port = connection.port ?? 25575;
   const propertiesPath = connection.properties ?? 'E:/MC/server/server.properties';

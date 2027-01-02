@@ -30,9 +30,27 @@ public final class NativeProfileSnapshots {
         return service.qiandengjiSave(player);
     }
 
+    public static boolean isNpcPlayer(Player player) {
+        return player != null && player.hasMetadata("NPC");
+    }
+
+    public static UnifiedPlayer transientNpcProfile(Player player) {
+        return new UnifiedPlayer(player.getUniqueId(), player.getName());
+    }
+
+    /** Citizens/Folkways fake-player NPCs use UUIDv2 and never run PlayerJoinEvent; skip unloaded empty shells. */
+    public static boolean isSyntheticNpcSnapshot(UUID actor, UnifiedPlayer profile) {
+        return actor != null && actor.version() == 2 && profile != null
+                && profile.snapshotRevision() == 0 && profile.level() == 1
+                && profile.experience() == 0 && profile.metadata().isEmpty();
+    }
+
     public static CompletableFuture<PlayerSnapshot> queue(FoliaExecutionFacade scheduler,
             PlayerDataRepository repository, Map<UUID, CompletableFuture<PlayerSnapshot>> pending,
             Set<UUID> loading, java.util.logging.Logger logger, UUID actor, UnifiedPlayer profile) {
+        if (isSyntheticNpcSnapshot(actor, profile)) {
+            return CompletableFuture.completedFuture(profile.toSnapshot());
+        }
         if (!Bukkit.isPrimaryThread()) {
             var result = new CompletableFuture<PlayerSnapshot>();
             try {

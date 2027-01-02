@@ -19,11 +19,53 @@ public final class VillagerBodyProtocolTest {
 
     public static void main(String[] args) throws Exception {
         textAudience();
+        voiceFailureClassification();
         rules();
         deliveryRange();
         deliverySettlement();
         ledger();
         System.out.println("passed=true checks=" + checks);
+    }
+
+    private static void voiceFailureClassification() {
+        Throwable transientTarget = new IllegalArgumentException("VILLAGER_VOICE_BODY_UNAVAILABLE");
+        Throwable wrappedTransient = new java.lang.reflect.InvocationTargetException(transientTarget);
+        check(VillagerBodyPort.unwrapVoiceFailure(wrappedTransient) == transientTarget,
+                "InvocationTargetException unwraps to target cause");
+        check("IllegalArgumentException: VILLAGER_VOICE_BODY_UNAVAILABLE".equals(VillagerBodyPort.describeVoiceFailure(wrappedTransient)),
+                "safe error code token is included in diagnostic");
+        check(VillagerBodyPort.isTransientVoiceBodyUnavailable(wrappedTransient),
+                "VILLAGER_VOICE_BODY_UNAVAILABLE is recognized as transient per-body state");
+
+        Throwable mismatch = new java.lang.reflect.InvocationTargetException(new IllegalArgumentException("VILLAGER_VOICE_IDENTITY_MISMATCH"));
+        check("IllegalArgumentException: VILLAGER_VOICE_IDENTITY_MISMATCH".equals(VillagerBodyPort.describeVoiceFailure(mismatch)),
+                "identity mismatch code is preserved");
+        check(!VillagerBodyPort.isTransientVoiceBodyUnavailable(mismatch),
+                "identity mismatch is NOT treated as transient body unavailability");
+
+        Throwable noisy = new java.lang.reflect.InvocationTargetException(new IllegalStateException("contains spaces and uuid 00000000-0000-0000-0000-000000000000"));
+        check("IllegalStateException".equals(VillagerBodyPort.describeVoiceFailure(noisy)),
+                "free-form exception message is omitted from log summary");
+        check("NoSuchMethodException".equals(VillagerBodyPort.describeVoiceFailure(new NoSuchMethodException("nearbyVillagerAudience"))),
+                "direct reflective failure reports its class name");
+
+        // Verify shared transient vs global warning latch policy used by both nearbyAudience() and bindInbox()
+        VillagerBodyPort.VoiceWarningState state = new VillagerBodyPort.VoiceWarningState();
+        check(state.shouldLog("resident-a", wrappedTransient), "first transient failure for resident-a logs once");
+        check(!state.shouldLog("resident-a", wrappedTransient), "repeat transient failure for resident-a is throttled");
+        check(!state.isGlobalWarned(), "transient failure must NOT latch global voiceWarning");
+        check(state.shouldLog("resident-b", wrappedTransient), "transient failure for another resident still logs once");
+        check(state.shouldLog("resident-a", mismatch), "non-transient failure is NOT suppressed by earlier transient failures");
+        check(state.isGlobalWarned(), "non-transient failure latches global voiceWarning");
+        check(!state.shouldLog("resident-b", new NoSuchMethodException("bindVillagerInbox")), "duplicate non-transient failure is suppressed");
+        state.markRecovered("resident-a");
+        check(!state.isGlobalWarned(), "recovery resets global voiceWarning latch");
+        check(!state.isResidentTransient("resident-a") && state.isResidentTransient("resident-b"),
+                "recovery clears only the recovered resident transient latch");
+        check(state.shouldLog("resident-a", wrappedTransient), "recovered resident can report a fresh transient outage");
+        state.resetAll();
+        check(!state.isGlobalWarned() && !state.isResidentTransient("resident-a") && !state.isResidentTransient("resident-b"),
+                "resetAll clears global and per-resident latches");
     }
 
     private static void deliveryRange() {
