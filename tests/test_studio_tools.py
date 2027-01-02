@@ -1,8 +1,13 @@
+import gzip
 import json
+import os
+import re
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 
 import sys
 
@@ -11,6 +16,11 @@ sys.path.insert(0, str(REPO_ROOT / "tools" / "studio"))
 
 import liveops_audit  # noqa: E402
 import qa_smoke_plan  # noqa: E402
+
+
+def _pin_mtime(path: Path, when: datetime) -> None:
+    stamp = when.timestamp()
+    os.utime(path, (stamp, stamp))
 
 
 class LiveOpsAuditTest(unittest.TestCase):
@@ -300,6 +310,22 @@ class LiveOpsAuditTest(unittest.TestCase):
             self.assertEqual(res["levels"].get("INFO", 0), 1)
             self.assertEqual(res["levels"].get("FATAL", 0), 1)
             self.assertEqual(res["levels"].get("ERROR", 0), 1)
+            self.assertEqual(res["firstTimestamp"], "12:00:00")
+            self.assertEqual(res["lastTimestamp"], "12:01:15")
+            self.assertIsNone(res["earliestLineAt"])
+            report = liveops_audit.build_report(
+                log_path=log_path,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=None,
+            )
+            self.assertEqual(report["serverLog"]["scope"], "single_file")
+            self.assertEqual(report["serverLog"]["firstTimestamp"], "12:00:00")
+            self.assertEqual(report["serverLog"]["lastTimestamp"], "12:01:15")
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("`12:00:00` ~ `12:01:15`", md)
+            self.assertNotIn("None ~ None", md)
 
     def test_same_display_name_distinct_character_ids_not_merged(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -355,6 +381,361 @@ class LiveOpsAuditTest(unittest.TestCase):
             self.assertEqual(len(by_cid), 2)
             self.assertEqual(by_cid["cid-guard-1"]["delivered"], 1)
             self.assertEqual(by_cid["cid-guard-2"]["failed"], 1)
+
+    def test_since_hours_includes_rotated_archives_and_splits_current_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = "\n".join(
+                [
+                    "[08:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                ]
+            )
+            archive_hit = "\n".join(
+                [
+                    "[18:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                    "[18:00:01] [Server thread/ERROR]: Nag author(s): 'Lumine' of 'MythicMobs v5.9.5' about the following: This plugin is not properly shutting down its async tasks when it is being shut down.",
+                    "[18:00:02] [RCON Client /10.1.2.3 #5/ERROR]: Thread RCON Client /10.1.2.3 #5 failed main thread check: Command Dispatched Async: minecraft:save-all",
+                    "[18:00:03] [vortex-file-io/WARN] [VortexRPG]: Revision conflict while saving 00000000-0000-4000-8000-000000000099 (disk=1, expected=0)",
+                    "[18:00:04] [vortex-file-io/WARN] [VortexRPG]: Native profile save not confirmed: CompletionException",
+                    "[18:00:05] [Server thread/WARN] [NumenPathing]: [numen-path] Kirito#abc123 主线程这一刻寻路用了 12.5ms(阈值 5.0ms)",
+                    "[18:00:06] [Server thread/INFO] [folkways-labor]: pathfinding denied farEnd from=1,2,3 goal=4,5,6 goals=1",
+                ]
+            )
+            early_restart = "[03:10:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n"
+            current = "\n".join(
+                [
+                    "[11:00:00] [Server thread/ERROR]: [AgentFriend] boom",
+                    "[11:05:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?",
+                ]
+            )
+            with gzip.open(root / "2027-01-01-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(outside + "\n")
+            with gzip.open(root / "2027-01-01-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(archive_hit + "\n")
+            with gzip.open(root / "2026-12-30-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[22:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with gzip.open(root / "2026-12-31-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[23:50:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with zipfile.ZipFile(root / "2027-01-02-1.log.zip", "w") as archive:
+                archive.writestr("2027-01-02-1.log", early_restart)
+            with zipfile.ZipFile(root / "debug-1.log.zip", "w") as archive:
+                archive.writestr("debug.log", "[11:30:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            latest = root / "latest.log"
+            latest.write_text(current + "\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(latest, bench)
+            canon = root / "world-canon.json"
+            canon.write_text(
+                json.dumps(
+                    {
+                        "worldName": "千灯纪",
+                        "coreTruths": ["青穗里已移除", "黑旗营地仍在", "首领是伊尔芬格", "六大职业可选"],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=canon,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertEqual(server_log["scope"], "window")
+            self.assertEqual(server_log["cantKeepUpCount"], 3)
+            self.assertEqual(server_log["kiritoPathingWarns"], 1)
+            self.assertEqual(server_log["pathfindingDenied"], 1)
+            self.assertTrue(server_log["shutdownSave"]["detected"])
+            self.assertEqual(server_log["shutdownSave"]["vortexRevisionConflicts"], 1)
+            self.assertEqual(server_log["shutdownSave"]["rconAsyncDispatchFailures"], 1)
+            self.assertEqual(server_log["shutdownSave"]["mythicMobsShutdownFailures"], 1)
+            self.assertEqual(server_log["currentLog"]["cantKeepUpCount"], 1)
+            self.assertEqual(server_log["currentLog"]["levels"]["ERROR"], 1)
+            self.assertEqual(server_log["currentLog"]["kiritoPathingWarns"], 0)
+            self.assertEqual(server_log["windowLog"]["cantKeepUpCount"], 3)
+            scanned = set(server_log["filesScanned"])
+            self.assertIn("2027-01-01-2.log.gz", scanned)
+            self.assertIn("2027-01-02-1.log.zip", scanned)
+            self.assertIn("latest.log", scanned)
+            self.assertNotIn("debug-1.log.zip", scanned)
+            self.assertNotIn("2026-12-30-1.log.gz", scanned)
+            self.assertNotIn("2026-12-31-1.log.gz", scanned)
+            blob = json.dumps(server_log, ensure_ascii=False)
+            self.assertEqual(server_log["levels"]["ERROR"], 3)
+            self.assertIn("<ip>", blob)
+            self.assertNotIn("10.1.2.3", blob)
+            self.assertNotIn("00000000-0000-4000-8000-000000000099", blob)
+            self.assertNotIn("_errorCounts", blob)
+            self.assertNotIn("_warnCounts", blob)
+            self.assertEqual(report["worldCanon"]["status"], "OK")
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("全窗口（含旋转日志）", md)
+            self.assertIn("当前 `latest.log`", md)
+            self.assertIn("关服存盘冲突：`CONFLICT`", md)
+            self.assertIn("核对状态：`OK`", md)
+
+    def test_single_family_save_conflict_triggers_conflict(self):
+        cases = [
+            (
+                "vortex-revision",
+                "[12:00:00] [vortex-file-io/WARN] [VortexRPG]: Revision conflict while saving profile (disk=1, expected=0)\n",
+                True,
+            ),
+            (
+                "vortex-unconfirmed",
+                "[12:00:00] [vortex-file-io/WARN] [VortexRPG]: Native profile save not confirmed: CompletionException\n",
+                True,
+            ),
+            (
+                "rcon-only",
+                "[12:00:00] [RCON Client/ERROR]: Thread RCON Client failed main thread check: Command Dispatched Async: minecraft:save-all\n",
+                True,
+            ),
+            (
+                "mythic-only",
+                "[12:00:00] [Server thread/INFO]: [MythicMobs] This plugin is not properly shutting down its async tasks when it is being shut down.\n",
+                False,
+            ),
+        ]
+        for name, line, expect_conflict in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    latest = Path(tmp) / "latest.log"
+                    latest.write_text(line, encoding="utf-8")
+                    report = liveops_audit.build_report(
+                        log_path=latest,
+                        turns_db=None,
+                        roster_path=None,
+                        canon_path=None,
+                        since_hours=None,
+                    )
+                    shutdown = report["serverLog"]["shutdownSave"]
+                    self.assertEqual(shutdown["detected"], expect_conflict)
+                    md = liveops_audit.render_markdown(report)
+                    if expect_conflict:
+                        self.assertIn("关服存盘冲突：`CONFLICT`", md)
+                        self.assertEqual(report["status"], "ATTENTION")
+                    else:
+                        self.assertIn("关服存盘冲突：`CLEAR`", md)
+                        self.assertTrue(shutdown["mythicObserved"])
+                        self.assertGreater(shutdown["mythicMobsShutdownFailures"], 0)
+                        self.assertEqual(report["status"], "ATTENTION")
+                        self.assertIn("MythicMobs 关服失败单独观察", md)
+
+    def test_bad_archives_and_clocks_do_not_crash(self):
+        self.assertIsNone(liveops_audit._clock_seconds("[99:99:99] [Server thread/ERROR]: bad clock"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[12:00:00] [Server thread/WARN]: Can't keep up! Is the server overloaded?\n")
+            with zipfile.ZipFile(root / "2027-01-02-2.log.zip", "w"):
+                pass
+            bad = root / "2027-01-02-3.log.zip"
+            with zipfile.ZipFile(bad, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("2027-01-02-3.log", "[12:00:01] [Server thread/ERROR]: should-not-count\n" * 20)
+            blob = bytearray(bad.read_bytes())
+            sig = blob.find(b"PK\x03\x04")
+            name_len = int.from_bytes(blob[sig + 26 : sig + 28], "little")
+            extra_len = int.from_bytes(blob[sig + 28 : sig + 30], "little")
+            data_start = sig + 30 + name_len + extra_len
+            comp_size = int.from_bytes(blob[sig + 18 : sig + 22], "little")
+            for offset in range(data_start, data_start + comp_size):
+                blob[offset] = 0
+            bad.write_bytes(blob)
+            with gzip.open(root / "2027-99-99-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[12:00:00] [Server thread/ERROR]: illegal-date\n")
+            latest = root / "latest.log"
+            latest.write_text(
+                "[99:99:99] [Server thread/ERROR]: bad-clock\n[12:00:02] [Server thread/ERROR]: counted\n",
+                encoding="utf-8",
+            )
+            bench = datetime(2027, 1, 2, 18, 0, 0)
+            _pin_mtime(latest, bench)
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertNotIn("2027-99-99-1.log.gz", server_log["filesScanned"])
+            self.assertIn("2027-01-02-3.log.zip", server_log["unreadableFiles"])
+            self.assertIn("2027-01-02-2.log.zip", server_log["filesScanned"])
+            self.assertGreaterEqual(server_log["levels"].get("ERROR", 0), 1)
+            self.assertNotIn("illegal-date", json.dumps(server_log))
+            self.assertNotIn("should-not-count", json.dumps(server_log))
+
+    def test_merged_top_errors_keep_cross_file_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def body(prefix: str) -> str:
+                rows = []
+                for letter in "ABCDEFGHIJ":
+                    rows.extend(
+                        f"[12:00:00] [Server thread/ERROR]: [{prefix}{letter}] noise" for _ in range(5)
+                    )
+                rows.extend("[12:00:00] [Server thread/ERROR]: [Target] hidden_sig" for _ in range(4))
+                return "\n".join(rows) + "\n"
+
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(body("Alpha"))
+            with gzip.open(root / "2027-01-02-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write(body("Beta"))
+            latest = root / "latest.log"
+            latest.write_text("[12:00:01] [Server thread/INFO]: quiet\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 18, 0, 0)
+            _pin_mtime(latest, bench)
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            top = report["serverLog"]["topErrors"]
+            self.assertEqual(len(top), 10)
+            self.assertEqual(top[0]["count"], 8)
+            self.assertIn("hidden_sig", top[0]["signature"])
+            blob = json.dumps(report["serverLog"])
+            self.assertNotIn("_errorCounts", blob)
+
+    def test_archive_sequence_sort_and_unread_current_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with gzip.open(root / "2027-01-01-10.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[23:00:00] [Server thread/ERROR]: later-archive\n")
+            with gzip.open(root / "2027-01-01-2.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[11:00:00] [Server thread/ERROR]: earlier-archive\n")
+            latest = root / "latest.log"
+            latest.write_text("", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 8, 0, 0)
+            _pin_mtime(latest, bench)
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            server_log = report["serverLog"]
+            self.assertEqual(
+                server_log["filesScanned"][:2],
+                ["2027-01-01-2.log.gz", "2027-01-01-10.log.gz"],
+            )
+            self.assertEqual(server_log["firstTimestamp"], "11:00:00")
+            self.assertEqual(server_log["lastTimestamp"], "23:00:00")
+            self.assertIn("11:00:00", server_log["earliestLineAt"])
+            self.assertIn("23:00:00", server_log["latestLineAt"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_current = root / "latest.log"
+            missing_current.mkdir()
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(missing_current, bench)
+            with gzip.open(root / "2027-01-02-1.log.gz", "wt", encoding="utf-8") as handle:
+                handle.write("[11:00:00] [Server thread/ERROR]: archive-only\n")
+            report = liveops_audit.build_report(
+                log_path=missing_current,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            md = liveops_audit.render_markdown(report)
+            header = md.index("### 当前 `latest.log`")
+            section = md[header : header + 80]
+            self.assertIn("未读到当前日志", section)
+            self.assertNotIn("行数", section)
+            self.assertNotIn("关服存盘冲突：`CLEAR`", section)
+
+    def test_stale_latest_log_and_window_grace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale = root / "latest.log"
+            stale.write_text("[10:00:00] [Server thread/ERROR]: stale-line\n", encoding="utf-8")
+            old = datetime(2027, 1, 1, 10, 0, 0).timestamp()
+            os.utime(stale, (old, old))
+            report = liveops_audit.build_report(
+                log_path=stale,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=datetime(2027, 1, 3, 12, 0, 0),
+                log_dir=root,
+            )
+            self.assertEqual(report["serverLog"]["levels"].get("ERROR", 0), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            latest = root / "latest.log"
+            latest.write_text("[12:00:30] [Server thread/ERROR]: just-after\n", encoding="utf-8")
+            bench = datetime(2027, 1, 2, 12, 0, 0)
+            _pin_mtime(latest, bench)
+            report = liveops_audit.build_report(
+                log_path=latest,
+                turns_db=None,
+                roster_path=None,
+                canon_path=None,
+                since_hours=24,
+                now=bench,
+                log_dir=root,
+            )
+            self.assertEqual(report["serverLog"]["levels"].get("ERROR", 0), 1)
+
+        missing = liveops_audit.analyze_server_log(Path(tempfile.gettempdir()) / "missing-liveops" / "latest.log")
+        self.assertFalse(missing["present"])
+        self.assertEqual(missing["path"], "latest.log")
+        self.assertNotIn("\\", missing["path"])
+        self.assertNotIn("/", missing["path"])
+
+    def test_world_canon_incomplete_when_anchor_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            canon = Path(tmp) / "world-canon.json"
+            canon.write_text(json.dumps({"worldName": "千灯纪", "coreTruths": ["只有一句"]}), encoding="utf-8")
+            report = liveops_audit.analyze_world_canon(canon)
+            self.assertEqual(report["status"], "INCOMPLETE")
+            self.assertIn("黑旗", report["missingAnchors"])
+
+    def test_public_resident_docs_omit_private_ids_and_keep_voice_fixes(self):
+        docs = REPO_ROOT / "paper/integrations/resident-registry/resident-docs"
+        canon = (docs / "world-canon.json").read_text(encoding="utf-8")
+        dossiers = json.loads((docs / "dossiers.json").read_text(encoding="utf-8"))
+        blob = canon + json.dumps(dossiers, ensure_ascii=False)
+        self.assertIsNone(re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", blob, re.I))
+        self.assertIsNone(re.search(r"[A-Za-z]:\\", blob))
+        self.assertNotIn("-1625, 86, -2552", blob)
+        self.assertIn("-1645, 65, -2547", canon)
+        self.assertIn("/mycli guild travel illager_camp", canon)
+        residents = dossiers["residents"]
+        self.assertEqual(len(residents), 37)
+        self.assertIn("arena start recommended", json.dumps(residents["trial-platform-manager"], ensure_ascii=False))
+        self.assertIn("背包和装备保留", json.dumps(residents["trial-platform-manager"], ensure_ascii=False))
+        self.assertIn("不负责工坊运转", json.dumps(residents["storyteller"], ensure_ascii=False))
+        self.assertNotIn("逛逛工坊", json.dumps(residents["storyteller"], ensure_ascii=False))
+        peddler = json.dumps(residents["village_travel_peddler"], ensure_ascii=False)
+        self.assertIn("/mycli trade shop list", peddler)
+        self.assertIn("绿宝石", peddler)
+        self.assertIn("不要复读「只认金币或指定物资」", peddler)
+        guide = json.dumps(residents["spawn-quest-guide"], ensure_ascii=False)
+        self.assertIn("-1686,66,-2552", guide)
+        self.assertIn("/mycli goto oasis", guide)
 
 
 class QaSmokePlanTest(unittest.TestCase):
