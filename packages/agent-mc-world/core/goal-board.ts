@@ -2,7 +2,7 @@ import { ASIDE_GUIDE, asideLine, editAside, parseAside, repurposesSlot, type Asi
 import { observePhysicalAction } from './goal-physical-witness.ts';
 import { arrivalHeight } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn } from './goal-boat-return.ts';
-import { legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { stepIntent, addedArrivalPathIssue, arrivalPathStep, legacyWalkContract, maintenanceWalk, overlapsPath, sameEndpoints, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { reportsPendingStep } from './goal-output.ts';
@@ -155,7 +155,8 @@ function goalBody(g: MinecraftGoal): string {
   const statusTag = g.status === 'blocked'
     ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
     : g.status === 'paused' ? `[暂停${compactReason ? ':' + compactReason : ''}]` : '';
-  const showNext = g.status !== 'blocked' && g.status !== 'paused' && Boolean(plan.next);
+  const next = g.status !== 'blocked' && g.status !== 'paused' ? plan.next : null;
+  const nextText = next && (stepIntent(next) + (arrivalPathStep(g.text,next) ? '（勿用路面验到场）' : ''));
   const review = g.plan.steps.findIndex(judgmentNeedsReview);
   const facts = [
     g.kind ? `类型:${g.kind}` : '',
@@ -165,7 +166,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     missingProof ? '里程碑待复核；用 revise 补验收。'+missingProof :
-      `里程碑:${milestoneLabel(g.plan,plan)}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+      `里程碑:${milestoneLabel(g.plan,plan)}${nextText ? `;下一步:${nextText}` : ''}`,
     g.delivery && outstandingDelivery(g) ? '待交付:'+g.delivery.item+'×'+g.delivery.required : '',
     g.criteriaWeakened ? '原核验已放宽' : '',
     review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开`+passageHint(g.plan.steps[review]!) : '',
@@ -760,10 +761,14 @@ function renderGoalQuery(
         ...g.plan.steps.map((step, index) => {
           const paths=step.verify?.filter(p=>p.source==='path') ?? [];
           const path=paths[0];
-          const guide=path && step.state==='pending' && !g.blueprint && path.dimension===world && g.status!=='paused';
+          const visit=path && arrivalPathStep(g.text,step);
+          const guide=path && !visit && step.state==='pending' && !g.blueprint && path.dimension===world && g.status!=='paused';
           const blocked=g.status==='blocked' || !!step.blocker;
           const bound=guide ? boundHint?.(path,blocked) : undefined;
-          const binding=path ? ' · '+paths.map(pathContract).join('；') +
+          const action=stepIntent(step);
+          const detail=paths.map(pathContract).join('；');
+          const binding=path ? (action.includes(' · '+detail) ? '' : ' · '+detail) +
+            (visit ? '；旧路面核验不证明到场，勿据此铺路' : '') +
             (guide ? (bound ? '；'+bound : blocked ? '' : separateWalkCheck(g.text,g.plan) ? '；'+walkCheckHint(path) : trailPlanHint(path)) : '') : '';
           const routeEvidence=path && step.evidence && 'results' in step.evidence
             ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
@@ -774,7 +779,7 @@ function renderGoalQuery(
           const stepIdTag = step.id ? `#${step.id} ` : '';
           const depTag = step.dependsOn?.length ? ` [依赖:${step.dependsOn.join(',')}]` : '';
           const observed = step.evidence && 'note' in step.evidence && step.evidence.observation;
-          return `  ${index + 1}. ${stepIdTag}[${state}] ${step.do}${depTag}` + binding + (routeEvidence && path ? ' · '+routeEvidence.replace(path.is+' 路面 '+path.at.join(',')+' → '+path.to.join(',')+'：','') : '') + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
+          return `  ${index + 1}. ${stepIdTag}[${state}] ${action}${depTag}` + binding + (routeEvidence && path ? ' · '+routeEvidence.replace(path.is+' 路面 '+path.at.join(',')+' → '+path.to.join(',')+'：','') : '') + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
         }),
       ];
     }),
@@ -1015,7 +1020,7 @@ export function applyGoal(
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
-    const issue = goalRegionIssue(op.plan, world) ?? roadPlanIssue(op.text,op.plan) ?? planEvidenceIssue(op.plan,op.text);
+    const issue = goalRegionIssue(op.plan, world) ?? (op.kind==='add' ? addedArrivalPathIssue(op.text,op.plan) : undefined) ?? roadPlanIssue(op.text,op.plan) ?? planEvidenceIssue(op.plan,op.text);
     if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {
@@ -1075,6 +1080,8 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
+    const arrivalIssue=addedArrivalPathIssue(op.text,op.plan,hit.plan);
+    if (arrivalIssue) return '#'+op.slot+' 未修订：'+arrivalIssue;
     const lostPath=lostPathProbe(hit.plan,op.plan);
     const audit = lostPath && world && op.plan.steps.length < GOAL_PLAN_SCHEMA.maxItems
       && !op.restartAttempt && !hit.evidenceScope && !hit.delivery && !hit.progress && !op.progress
@@ -1082,7 +1089,9 @@ export function applyGoal(
       && !hit.blueprint && !op.blueprint && !hit.projectId && !op.projectId && !hit.siteId && !op.siteId
       && !hit.structureId && !op.structureId ? deferredSurvey(hit, op.text, op.plan, world) : undefined;
     if (lostPath && !audit) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
-      +JSON.stringify(lostPath)+'。可直接按原计划施工；延长路段另加一步，勿替换原段。';
+      +JSON.stringify(lostPath)+(hit.plan.steps.some(s=>arrivalPathStep(hit.text,s)===lostPath)
+        ? '。旧步骤把到场写成了路面核验。保留原记录，勿据此铺路。可暂停该项，'+ASIDE_GUIDE
+        : '。可直接按原计划施工；延长路段另加一步，勿替换原段。');
     const paths=pathProbes(op.plan);
     const upgrade=legacyWalkContract(hit,table.list,world);
     const walk=paths[0];

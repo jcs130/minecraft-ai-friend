@@ -20,6 +20,41 @@ export function pathProbes(plan:GoalPlan):PathProbe[] {
   return plan.steps.flatMap(s=>s.verify?.filter((p):p is PathProbe=>p.source==='path') ?? []);
 }
 
+// A previous read may have been copied verbatim into a later revision.
+// Recognize only our own exact trailing label, not arbitrary user notes.
+export function stepIntent(step:GoalPlanStep):string {
+  const p=step.verify?.[0];
+  if (step.verify?.length!==1 || p?.source!=='path') return step.do;
+  const label=' · '+pathContract(p);
+  const suffix=label+' · 先到起点核实铺材和净空';
+  const extra=step.do.endsWith(suffix) ? suffix : step.do.endsWith(label) ? label : '';
+  return extra && step.do.length>extra.length ? step.do.slice(0,-extra.length) : step.do;
+}
+
+/** A path is a surface test and never observes the traveller. Only intercept
+ * new, unambiguous mismatches. Do not reinterpret a survey, a walk or an
+ * existing route commitment as a mere visit. */
+export function arrivalPathStep(title:string, step:GoalPlanStep):PathProbe|undefined {
+  const p=step.verify?.[0];
+  if (step.verify?.length!==1 || p?.source!=='path' || p.walk) return;
+  const action=stepIntent(step).trim();
+  if (!/^(?:先|再|然后|接着|步行|跑步|沿途)?(?:赶往|赶到|前往|抵达|到达|走到|移动到|返回|回到|去往|(?:go to|walk to|travel to|arrive at|reach|return to)\b)/iu.test(action)) return;
+  const subject=objectiveTitle(title).split(/[。；;！!\n]/u,1)[0]!;
+  const intent=subject+' '+action;
+  if (route.test(intent) || connection.test(intent) || construct.test(intent) || traverse.test(intent) ||
+      /桥|路段|铺材|实走|验走|起点|终点|勘察|勘测|通行|检查沿途|\b(?:bridge|surface|route|survey|paving)\b/iu.test(intent)) return;
+  return p;
+}
+
+export function addedArrivalPathIssue(title:string, plan:GoalPlan, previous?:GoalPlan) {
+  const old=previous ? pathProbes(previous) : [];
+  for (const [i,step] of plan.steps.entries()) {
+    const p=arrivalPathStep(title,step);
+    if (!p || old.some(prior=>sameEndpoints(prior,p))) continue;
+    return '第 '+(i+1)+' 步只说到达。path 验铺材连通，不能证明本人到场。当前站位用 source:"position"、region:[[x1,y1,z1],[x2,y2,z2]] 和 dimension；离开后保留到场回执用 judgment。确需查路面请说明路段。';
+  }
+}
+
 function span(p:PathProbe) {
   return Math.max(p.minCells,1+Math.abs(p.at[0]-p.to[0])+Math.abs(p.at[2]-p.to[2]));
 }

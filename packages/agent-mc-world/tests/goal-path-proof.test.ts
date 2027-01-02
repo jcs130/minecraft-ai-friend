@@ -288,3 +288,57 @@ it('keeps a promised continuous walk distinct from a connectivity check inside a
     expect(inspect.list).toHaveLength(1);
   }
 });
+
+describe('an arrival step is distinct from a paving commitment',()=>{
+  const visit={do:'赶往营地 (4,62,0)',verify:road};
+  const name='核对补给箱的库存';
+  const stand={do:visit.do,verify:{source:'position',region:[[3,61,-1],[5,63,1]],dimension}};
+  it('rejects a new material test for a bare arrival with an actionable correction',()=>{
+    const t=tables();
+    for(const action of [visit.do, 'Walk to the watchtower', '返回粮仓']) {
+      const ret=run(t,{add:{text:name,plan:[{...visit,do:action},finish]}});
+      expect(ret).toContain('到场');
+      expect(ret).toContain('position');
+      expect(ret).toContain('judgment');
+      expect(t.list).toEqual([]);
+    }
+    run(t,{add:{text:name,plan:[stand,finish]}});
+    expect(t.list).toHaveLength(1);
+    const before=structuredClone(t);
+    expect(run(t,{revise:{slot:1,expectedRevision:1,text:name,plan:[visit,finish]}})).toContain('到场');
+    expect(t).toEqual(before);
+  });
+  it('keeps a survey, a road project, an explicit walk and a visit with distinct proofs valid',()=>{
+    for(const [title,step] of [
+      ['测量小路',visit],
+      [name,{...visit,do:'前往营地核实路面是否连通'}],
+      [name,{...visit,verify:{...road,walk:true}}],
+      [name,{...visit,verify:[road,stand.verify]}],
+    ] as const){
+      const t=tables();
+      run(t,{add:{text:title,plan:[step,finish]}});
+      expect(t.list,title+' / '+step.do).toHaveLength(1);
+      expect(t.list[0]!.plan.steps[0]!.verify?.[0]).toMatchObject({source:'path'});
+    }
+  });
+  it('keeps an inherited check, never auto-builds or duplicates a contract copied from a view',()=>{
+    const t=tables();
+    run(t,{add:{text:'核对路面',plan:[visit,finish]}});
+    const row=t.list[0]!;
+    row.text=name;
+    row.evidenceScope='attempt:different';
+    row.plan.steps[0]!.do+=' · path sandbox:hill [0,60,0]→[4,62,0] cobblestone ≥5格 · 先到起点核实铺材和净空';
+    const before=structuredClone(t);
+    const display=run(t,{});
+    expect(display).toContain('勿据此铺路');
+    expect(display.match(/ · path sandbox:hill/g)).toHaveLength(1);
+    expect(display).not.toContain('mc_blueprint');
+    const denied=run(t,{revise:{slot:1,expectedRevision:1,text:name,plan:[stand,finish]}});
+    expect(denied).toContain('保留原世界');
+    expect(denied).toContain('勿据此铺路');
+    expect(denied).not.toContain('可直接按原计划施工');
+    expect(t).toEqual(before);
+    run(t,{revise:{slot:1,expectedRevision:1,text:name,plan:[visit,finish]}});
+    expect(t.list[0]!.plan.steps[0]!.verify).toEqual([road]);
+  });
+});

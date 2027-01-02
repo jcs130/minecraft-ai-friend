@@ -31,6 +31,20 @@ describe('fast exploration through the existing body tool',()=>{
     expect(native).toHaveBeenCalledWith(expect.objectContaining({queue:'append',steps:[{skill:'goto',at:[53,20],dimension:'overworld'}]}),
       expect.objectContaining({callId:'test-call',attribution:{controller:'system1'}}));
   });
+  it('passes an explicit probe name to the body for lookup but never changes the chosen endpoint',async()=>{
+    const f=setup();
+    await f.call({explore:{goal:'nearby camp',direction:'east',distance:64}});
+    const sent=f.native.mock.calls[0]![0];
+    expect(sent.explorationOrigin).toMatchObject({directional:true,landmarkName:'nearby camp'});
+    expect(sent.steps[0].at).toEqual([53,20]);
+    f.setPick('destination');
+    await f.call({explore:{goal:'nearby camp',at:[260,70]}});
+    expect(f.native.mock.calls[1]![0].explorationOrigin).not.toHaveProperty('landmarkName');
+    f.setPick('east');
+    await f.call({explore:{direction:'east'}});
+    expect(f.native.mock.calls[2]![0].explorationOrigin).not.toHaveProperty('landmarkName');
+  });
+
   it('passes a lesson citation through exploration without relaxing steps or queue exclusivity',async()=>{
     const {call,request,native}=setup();
     const explore={direction:'east'},lessonRef='mc-memory:12345678-1234-1234-1234-123456789abc:2';
