@@ -71,7 +71,7 @@ export const MINECRAFT_STORAGE_DECLS: ReadonlyArray<Omit<StoragePart, 'stat' | '
     kind: 'disk',
     location: 'data/minecraft-goals/',
     note: '目标意图在配置 dataDir 时按世界/账号/Agent 保存；重启只恢复计划与历史判断，现场条件重新核验。'
-      + '路标仍为内存暂态。清除会同时移除所有目标恢复记录与暂态表，不执行旧动作。',
+      + '同域近期路标可在登记后24小时内恢复。清除同时移除目标、路标恢复记录与暂态表，不执行旧动作。',
   },
   {
     key: 'minecraft-social',

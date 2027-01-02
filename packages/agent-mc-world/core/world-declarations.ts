@@ -534,8 +534,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     description:
       'Use camp:{name,pos,radius} to persist a named camp in the current server/world/account. Read its observed facilities and container contents via mc_bag detail:camp. '
       + `Register dimension-tagged named places in this world (kind MUST be one of Chinese enum: ${MAP_KINDS.join('/')}) — up to 24. Call with no fields to read them all back with the bearing `
-      + 'and distance for places in your current dimension. Tied to the current world and empty after a restart '
-      + 'or a world change, so the lasting copy belongs in your own notes.' + GOAL_CLOSURE_CONTRACT,
+      + 'and distance for places in your current dimension. With dataDir, recover this world’s marks '
+      + 'for 24h. Recheck on approach. Save lasting places separately.' + GOAL_CLOSURE_CONTRACT,
     parameters: {
       type: 'object',
       description: '一次只受理一件事。set 收数组 = 一次把笔记里那份地图整个装载回来。',

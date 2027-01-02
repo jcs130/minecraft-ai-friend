@@ -32,6 +32,7 @@ import { TaskRecoveryBook } from './task-recovery.ts';
 import { TaskReceiptWindow } from './task-receipt-window.ts';
 import { MinecraftPlanningSupport, type PlanningEvidence } from './planning-support.ts';
 import { asideLine, editAside, readAside } from './goal-aside.ts';
+import { LandmarkCheckpointBook } from './landmark-checkpoint.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -2085,6 +2086,8 @@ export class MinecraftWorld implements World {
   }
   /** 按 realmKey 隔离的运行时投影；目标的意图恢复记录另行落盘。 */
   protected readonly pwsr = new PwsrTables();
+  private readonly landmarkCheckpoints?: LandmarkCheckpointBook;
+  private readonly landmarkScopes = new WeakMap<MapTable, string>();
   protected readonly goalCheckpoints: GoalCheckpointBook;
   private readonly goalCheckpointScopes = new WeakMap<GoalTable, string>();
   private goalLoadedRealm: string | null = null;
@@ -2469,6 +2472,7 @@ export class MinecraftWorld implements World {
       config: () => ({enabled:false,officialJar:'',javaPath:'',compatibilityVersion:20,...this.cfg.simpleVoiceChat}),
       blob: handle => this.host?.blob(handle) ?? null,
     });
+    if (this.dataDir) this.landmarkCheckpoints = new LandmarkCheckpointBook(join(this.dataDir, 'minecraft-landmarks'));
     this.goalCheckpoints = new GoalCheckpointBook(this.dataDir ? join(this.dataDir, 'minecraft-goals') : null);
     this.photography = new PhotographyService({
       directory: this.dataDir ? join(this.dataDir, 'minecraft-photos') : undefined,
@@ -4232,7 +4236,7 @@ export class MinecraftWorld implements World {
       },
       'minecraft-pwsr': {
         stat: () => this.pwsr.stat(),
-        clear: () => { this.goalCheckpoints.clear(); return this.pwsr.clear(); },
+        clear: () => { this.goalCheckpoints.clear(); this.landmarkCheckpoints?.clear(); return this.pwsr.clear(); },
       },
       'minecraft-social': {
         stat: () => this.socialRoster.stat(),
@@ -10878,13 +10882,26 @@ export class MinecraftWorld implements World {
       }
     }
     const me = bot?.entity?.position ?? null;
-    return applyMap(this.markTable(), op, {
+    const table = this.markTable();
+    const scope = this.landmarkCheckpoints && op.kind !== 'query' ? this.goalCheckpointScope() : undefined;
+    const persist = scope && this.landmarkCheckpoints?.supports(scope);
+    const draft = persist ? structuredClone(table) : table;
+    const receipt = applyMap(draft, op, {
       at: Date.now(),
       dimension: bot ? currentWorldDim : null,
       me: me ? { x: me.x, y: me.y, z: me.z } : null,
       peek: bot ? this.blockPeek(bot) : null,
       clock: (ms) => nowIso(this.timezone, new Date(ms)).slice(11, 19),
     });
+    if (!persist || !scope || JSON.stringify(draft.list) === JSON.stringify(table.list)) return receipt;
+    try { this.landmarkCheckpoints!.save(scope, draft.list); }
+    catch (error) {
+      this.host?.log.warn('路标写入失败，已保留原表', { err: String(error) });
+      return '[mc_map 未写入] 近期路标保存失败，原表未改。检查名称、笔记长度与本地存储。';
+    }
+    table.list = draft.list;
+    const text = receipt.endsWith(PWSR_OVERNIGHT_NOTE) ? receipt.slice(0, -PWSR_OVERNIGHT_NOTE.length) : receipt;
+    return text + '(本世界路标登记后24小时内可恢复，异世界坐标仅暂存。复访先核实。)';
   }
 
   /**
@@ -14542,6 +14559,15 @@ export class MinecraftWorld implements World {
     this.pwsr.switchTo(key);
     // Goals, checkpoint evidence and project ownership follow the exact native map.
     const table = this.goals(), scope = this.goalCheckpointScope(), identity = JSON.stringify(scope);
+    if (this.landmarkCheckpoints) {
+      const map = this.marks();
+      if (this.landmarkScopes.get(map) !== identity) {
+        this.landmarkScopes.set(map, identity);
+        map.list = [];
+        try { map.list = this.landmarkCheckpoints.load(scope); }
+        catch (error) { this.host?.log.warn('路标恢复失败，已保留原文件', { err: String(error) }); }
+      }
+    }
     if (this.goalCheckpointScopes.get(table) !== identity || this.goalLoadedRealm !== key) {
       this.goalCheckpointScopes.set(table, identity);
       this.goalLoadedRealm = key;
