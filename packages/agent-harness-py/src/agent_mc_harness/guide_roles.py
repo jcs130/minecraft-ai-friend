@@ -38,6 +38,13 @@ MAID_PERSONA = (
 )
 
 
+def guide_identity(server_id, owner, body, *, owner_keyed):
+    """Stable host and memory keys for both discovery and offline operator holds."""
+    kind, key = ("guide", owner) if owner_keyed else ("maid", body)
+    return (kind + "_" + b32encode(key.bytes).decode("ascii").rstrip("=").lower(),
+            uuid5(NAMESPACE_URL, f"{server_id}/{kind}/{key}"))
+
+
 def parse_guide_roster(payload, server_id, settings):
     if payload.get("protocol") != "qiandengji-maid-body/v1":
         raise ValueError("guide_roster_invalid")
@@ -67,14 +74,8 @@ def parse_guide_roster(payload, server_id, settings):
             persona = MAID_PERSONA
             if row.get("autoEnroll") is not True:
                 raise ValueError("maid_roster_not_admitted")
-        if is_guide and not retained_body:
-            role_id = "guide_" + b32encode(owner.bytes).decode("ascii").rstrip("=").lower()
-            character_id = uuid5(NAMESPACE_URL, f"{server_id}/guide/{owner}")
-        else:
-            # A previously existing maid claimed as the one partner must keep her
-            # own state directory, never the removed duplicate guide's owner-keyed memory.
-            role_id = "maid_" + b32encode(body.bytes).decode("ascii").rstrip("=").lower()
-            character_id = uuid5(NAMESPACE_URL, f"{server_id}/maid/{body}")
+        # Adopted originals keep their own memory, not the old owner-keyed guide's.
+        role_id, character_id = guide_identity(server_id, owner, body, owner_keyed=is_guide and not retained_body)
         if role_id in roles or body in bodies or body == owner:
             raise ValueError("guide_roster_identity_conflict")
         name = row["name"]

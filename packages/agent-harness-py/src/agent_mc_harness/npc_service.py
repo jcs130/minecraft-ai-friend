@@ -42,6 +42,7 @@ from .resident_turns import ResidentTurnsClient
 from .runtime import intent_health
 from .social import SocialWorld, publish_json, read_json
 from .status_file import StatusFile
+from .stopped_roles import StoppedRoles
 from .villager_roles import parse_villager_roster, villager_role_id
 
 
@@ -218,6 +219,11 @@ async def serve(path: Path):
     source = adventure_source(settings["companionAdventure"]) if any(r.adventure_advice for r in [*roles,*slots.values()]) else None
     state = Path(settings["stateDirectory"])
     state.mkdir(parents=True, exist_ok=True)
+    stopped = StoppedRoles.load(state, settings)
+    stopped_status = "pending"
+    if stopped:
+        for role in [*roles, *slots.values()]:
+            stopped.require_available(role)
     health_file = StatusFile(state / "health.json")
     # OS-held lock prevents a task restart or another chat from adding a second
     # control loop. Server leases additionally fence stale controller generations.
@@ -418,6 +424,8 @@ async def serve(path: Path):
             clients.append(turns[role.id])
 
     def build(role):
+        if stopped:
+            stopped.require_available(role)
         transport = settings["bodies"][role.id]
         scope = role.scope(settings["serverId"])
         native_owner = str(role.native_owner_id)
@@ -481,6 +489,8 @@ async def serve(path: Path):
         return residents[role_id].host.body
 
     async def prepare_numen(role):
+        if stopped:
+            stopped.require_available(role)
         if maintenance():
             raise RuntimeError("resident_admission_paused")
         cfg = settings["residentCreationSlots"][role.id]["numenAdmission"]
@@ -490,7 +500,7 @@ async def serve(path: Path):
     shutdown_status = None
     try:
         if slots or (state / "resident-births.sqlite3").exists():
-            registry = BirthRegistry(state, slots, roles)
+            registry = BirthRegistry(state, slots, roles, reserved=stopped.by_id.values() if stopped else ())
         for role in roles:
             launch(build(role))
         if social:
@@ -511,16 +521,25 @@ async def serve(path: Path):
             if guide_client and not pausing and time.monotonic() >= next_guides:
                 next_guides = time.monotonic() + 6
                 try:
+                    if stopped and not stopped.intact():
+                        raise ValueError("stopped_roles_changed")
                     response = await guide_client.post(guide_endpoint, json={"operation": "maid_list"})
                     response.raise_for_status()
                     roster = response.json()
                     online = parse_guide_roster(roster, settings["serverId"], guide_config)
+                    if stopped:
+                        online, stopped_status = stopped.eligible(online)
                     if guide_portal:
                         try:
                             # This portal ABI fences an owner to its original body UUID.
                             # Don't submit adopted originals into the old binding; a single
                             # body conflict would also roll back unrelated players' profiles.
                             portal_guides = [row for row in roster.get("guides", []) if row.get("retainedBody") is not True]
+                            if stopped:
+                                admitted = {(str(role.body_id), str(role.owner_id)) for role in online.values()
+                                            if role.id.startswith("guide_")}
+                                portal_guides = [row for row in portal_guides if row.get("confirmed") is True
+                                                 and (companion_id(row), row.get("ownerId")) in admitted]
                             # The existing portal accepts only its original v1 fields. Do not mutate the roster.
                             portal_rows = [{**{k: v for k, v in row.items() if k != "companionId"}, "maidId": companion_id(row)}
                                            for row in portal_guides]
@@ -548,8 +567,12 @@ async def serve(path: Path):
                                     continue
                                 profiles[body_id] = profile["persona"]
                             online = parse_guide_roster(roster, settings["serverId"], guide_config)
+                            if stopped:
+                                online, stopped_status = stopped.eligible(online)
                         except (httpx.HTTPError, ValueError, KeyError, TypeError) as failure:
                             status["guidePortal"] = {"state":"unavailable","reason":type(failure).__name__}
+                    if stopped and not stopped.intact():
+                        raise ValueError("stopped_roles_changed")
                     for role_id, role in online.items():
                         if persona := profiles.get(str(role.body_id)):
                             role.persona = "玩家自设人设：" + persona + "\n" + GUIDE_PERSONA
@@ -578,6 +601,7 @@ async def serve(path: Path):
                     # Keep the last confirmed roster. A transport failure is not proof
                     # that an original body or controller generation vanished.
                     status["guideDiscovery"] = {"state": "unavailable", "reason": type(failure).__name__}
+                    stopped_status = "unavailable"
             if villager_client and not pausing and time.monotonic() >= next_villagers:
                 next_villagers = time.monotonic() + max(10, min(30, villager_config.get("intervalSeconds", 90)))
                 try:
@@ -667,6 +691,8 @@ async def serve(path: Path):
                             and role.id not in association_tasks):
                         association_tasks[role.id] = asyncio.create_task(associations.admit(role), name="paw-link-" + role.id)
                 status["qwenPawAssociations"] = associations.summary()
+            if stopped:
+                status["stoppedRoles"] = stopped.summary(stopped_status)
             await asyncio.to_thread(health_file.publish, status)
             if pausing and all(resident.task.done() for resident in residents.values()):
                 shutdown_status = status
@@ -706,6 +732,8 @@ async def serve(path: Path):
                 rows = [role_status(resident, handoff(resident.host.role)) for resident in residents.values()]
                 complete = all(not row["running"] and row["cleanupComplete"] for row in rows)
                 shutdown_status.update(roles=rows, shutdownComplete=complete)
+                if stopped:
+                    shutdown_status["stoppedRoles"] = stopped.summary(stopped_status)
                 if not await asyncio.to_thread(health_file.publish, shutdown_status) or not complete:
                     raise RuntimeError("resident_shutdown_unconfirmed")
         finally:
