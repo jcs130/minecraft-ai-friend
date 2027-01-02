@@ -402,7 +402,7 @@ export {
 } from './goal-board.ts';
 import {
   type MapTable, type BlockPeek, checkMark, nearestMark, nearMarkText, dangerZonesAt, parseMap,
-  applyMap, mapSnapshotLine, MAP_TABLE_DECL,
+  applyMap, mapSnapshotLine, namedProbeCourse, MAP_TABLE_DECL,
 } from './landmarks.ts';
 export {
   MAP_SLOTS, MAP_KINDS, type MinecraftMark, type BlockPeek, checkMark, markBearing, MARK_NEAR_MAX,
@@ -13773,6 +13773,16 @@ export class MinecraftWorld implements World {
           data:{status:'not_dispatched',code:'navigation.opposite-probe',executed:false,retryable:false,goal_completed:false}};
       }
       notes.push(away);
+    }
+    const probe=args.explorationOrigin as {directional?:boolean;landmarkName?:unknown}|undefined;
+    if (!bearing && leg?.groundY && !leg.dryRun && Array.isArray(leg.at) && directLeg && mode.mode==='append' &&
+        probe?.directional===true && typeof probe.landmarkName==='string' && this.bridge?.connected &&
+        this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()) {
+      const pos=this.bridge.bot?.entity?.position;
+      const course=pos && namedProbeCourse(this.marks().list,probe.landmarkName,this.goalWorld(),pos,[leg.at[0],leg.at[2]]);
+      if (course?.decline) return {failed:true,text:'未发出背离地标的探路。'+course.text,
+        data:{status:'not_dispatched',code:'navigation.opposite-probe',executed:false,retryable:false,goal_completed:false}};
+      if (course) notes.push(course.text);
     }
     const extAdmissionNote = name === 'mc_do' ? this.extensionAdmissionNote(parsed.steps) : null;
     if (extAdmissionNote) notes.push(extAdmissionNote);

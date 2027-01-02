@@ -280,6 +280,8 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
             ...(endpoint.at.length===3 ? {exact:true} : {})}],queue:'append',explorationOrigin:{
               position:before.position,dimension:before.dimension,generation:before.route.generation,epoch:before.route.positionEpoch,
               ...(endpoint.id!=='destination' && {directional:true}),
+              ...(Object.hasOwn(args.explore as object,'goal') && endpoint.id!=='destination' && endpoint.id!=='uphill'
+                && intent.goal.length<=64 && {landmarkName:intent.goal}),
               ...(before.route.worldRevision!==undefined && {worldRevision:before.route.worldRevision})
             }}, {...ctx,attribution:{...ctx.attribution,controller:'system1'}});
           const outcome=typeof reply==='string' ? {text:reply} : reply;

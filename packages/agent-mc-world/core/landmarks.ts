@@ -136,6 +136,33 @@ export function markBearing(
   return `在你${DIRECTION_ZH[dir]}边${vertical} ${d} 格`;
 }
 
+/** A directional probe is relative. Compare only a bare, exact name in the
+ * current actor's active map. Never turn a remembered mark into an authorized
+ * destination, a new task or proof that the site still exists. */
+export function namedProbeCourse(list: readonly MinecraftMark[], name: string,
+  world: string | null, from: Vec3like, at: readonly unknown[]) {
+  if (!world || !name || name.length>64 || /[\r\n]/u.test(name) ||
+      !Number.isFinite(from.x) || !Number.isFinite(from.z) || at.length!==2 ||
+      !at.every((v):v is number=>typeof v==='number' && Number.isSafeInteger(v) && Math.abs(v)<=30_000_000)) return;
+  const matches=list.filter(m=>m.name===name && m.dimension?.trim() && normalizeDimension(m.dimension)===world);
+  const mark=matches[0];
+  if (matches.length!==1 || mark?.kind!=='地标' || !Array.isArray(mark.pos) || mark.pos.length!==3 ||
+      !mark.pos.every(v=>Number.isSafeInteger(v) && Math.abs(v)<=30_000_000)) return;
+  const [x,,z]=mark.pos, dx=x-from.x, dz=z-from.z;
+  const here=Math.hypot(dx,dz), leg=Math.hypot(at[0]!-from.x,at[1]!-from.z);
+  const there=Math.hypot(x-at[0]!,z-at[1]!);
+  // Leave nearby searches and short, intentional detours alone. Silence a
+  // materially improving choice. A long tangent gets advice without a veto.
+  if (here<24 || leg<32 || there<24 || here-there>=leg/4) return;
+  const heading=bearing(dx,dz);
+  if (!heading) return;
+  const decline=there-here>=Math.max(6,leg/12);
+  const text='同名地标在'+DIRECTION_ZH[heading]+'，按此方位探路与地标的水平距离约从'+Math.round(here)+'变成'+Math.round(there)+
+    '格。回该处可用 goto.at=['+x+','+z+']，先核实现场。绕行可指定中途坐标。';
+  return {decline,text};
+}
+
+
 /**
  * 路标回读；from 提供方向与距离，clock 为 note 附登记时刻。
  * note 记录登记时的观察，不代表世界当前状态。
