@@ -31,6 +31,7 @@ import { TaskProgressReading } from './task-progress-reading.ts';
 import { TaskRecoveryBook } from './task-recovery.ts';
 import { TaskReceiptWindow } from './task-receipt-window.ts';
 import { MinecraftPlanningSupport, type PlanningEvidence } from './planning-support.ts';
+import { asideLine, editAside, readAside } from './goal-aside.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -3112,7 +3113,7 @@ export class MinecraftWorld implements World {
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (stockReview || attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
         ? goalContinuityLine(attention,displayGoal,stockReview) + (revisionNote?'\n'+revisionNote:'') + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
-    const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
+    const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt),this.goalAsideHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
     if (returnTrip && goalPart) {
       goalPart.text = returnTrip + '\n' + goalPart.text;
@@ -7913,7 +7914,14 @@ export class MinecraftWorld implements World {
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;
         let review: {slot:number; revision?:number} | undefined;
-        const result = this.goalClosure(args, owner => { rejectedByPack=true; review=owner; });
+        let result = this.goalClosure(args, owner => { rejectedByPack=true; review=owner; });
+        if (op.kind === 'aside' || (op.kind === 'query' && op.sightings == null)) {
+          const note = readAside(this.goals().aside, Date.now());
+          if (op.kind === 'aside' || note) {
+            const receipt = typeof result === 'string' ? { text:result } : result;
+            result = { ...receipt, data: { ...receipt.data, goalAside:note ?? null, goalCompleted:false } };
+          }
+        }
         if (op.kind === 'query' && op.sightings!=null) return result;
         if (op.kind === 'query') {
           const pending = new Set<string>();
@@ -8857,7 +8865,8 @@ export class MinecraftWorld implements World {
       const focus = this.sceneGoals(null, Date.now());
       const {display}=this.currentGoalView(focus.ordered);
       const reviewNote=this.goalRevisionReview?.read(this.currentAssignments(this.goals().list),this.goalWorld(),Date.now());
-      const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(reviewNote?reviewNote+'\n':'')+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+      const aside = this.goalAsideHint(Date.now());
+      const goalsLine = evidenceExcerpt(this.returnHint(Date.now())+(aside ? aside+'\n':'')+(reviewNote?reviewNote+'\n':'')+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld())),600);
       const queueLine = evidenceExcerpt(renderQueue(this.executor?.status() ?? { running: null, waiting: [] }),400);
       const last = this.lastFinishedTask;
@@ -10256,6 +10265,26 @@ export class MinecraftWorld implements World {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if (op.kind === 'aside') {
+      // No change to the formal goal clocks, attention, reservations or acceptance ledger.
+      if (!this.goalWorld() || this.goalLoadedRealm !== this.realmKey())
+        return '[mc_goal 失败] 尚未确认实际世界，未改临时打算。';
+      const draft = { list:table.list, aside:table.aside };
+      let applied = false;
+      const receipt = editAside(draft, op, Date.now(), () => { applied=true; });
+      if (!applied) return receipt;
+      if (draft.aside !== table.aside) {
+        try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list, draft.aside); }
+        catch (error) {
+          this.host?.log.warn('临时打算写入失败，原目标未改', {err:String(error)});
+          return '[mc_goal 失败] 未能保存临时打算，原记录未改。';
+        }
+        if (draft.aside) table.aside = draft.aside;
+        else delete table.aside;
+      }
+      onAccepted?.();
+      return receipt;
+    }
     if (op.kind==='query' && op.sightings!=null) {
       onAccepted?.();
       return goalSightings(table,op.sightings,this.goalWorld());
@@ -10697,7 +10726,7 @@ export class MinecraftWorld implements World {
       this.pendingGoalSightings = undefined;
       this.syncBlueprintResources();
       try {
-        if (op.kind !== 'query' || writeState() !== writeBefore) this.goalCheckpoints.save(this.goalCheckpointScope(), table.list);
+        if (op.kind !== 'query' || writeState() !== writeBefore) this.goalCheckpoints.save(this.goalCheckpointScope(), table.list, table.aside);
         if (this.dataDir) receipt = receipt.replaceAll(PWSR_OVERNIGHT_NOTE, '(目标意图已保存；重启后重新核验现场条件，不重放动作。)');
       } catch (error) {
         this.host?.log.warn('目标恢复记录未保存', { err: String(error) });
@@ -11024,6 +11053,11 @@ export class MinecraftWorld implements World {
   }
 
   /** Goal 只经这个现读面取得旁证；动作执行结果不在这张接口里。 */
+  private goalAsideHint(at:number):string {
+    const note = this.goals?.().aside;
+    return note && this.goalWorld() && this.goalLoadedRealm === this.realmKey() ? asideLine(note, at) : '';
+  }
+
   private goalWorld(): string | null {
     const bot = this.bridge?.bot;
     return bot && readWorldIdentity(bot).key ? worldDimensionOf(bot) : null;
@@ -11318,7 +11352,7 @@ export class MinecraftWorld implements World {
     const changes = updated.map(g => recordExploration(g, rows).length);
     if (!changes.some(Boolean)) return;
     try {
-      this.goalCheckpoints.save(this.goalCheckpointScope(), updated);
+      this.goalCheckpoints.save(this.goalCheckpointScope(), updated, this.goals().aside);
     } catch (error) {
       this.goalEvidenceRetryAt = now + 60_000;
       this.host?.log.warn('探索旁证未保存', { err: String(error) });
@@ -11351,7 +11385,7 @@ export class MinecraftWorld implements World {
     const notices = [...this.resumeSuppliedGoals(), ...this.coordinateGoalPlans(true)];
     const table = this.goalTable();
     if (this.bindGoalAttempts(table)) {
-      try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list); }
+      try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list, table.aside); }
       catch (error) { this.host?.log.warn('目标场次尚未落盘', { err: String(error) }); }
     }
     if (notices.length === 0) return;
@@ -14481,7 +14515,8 @@ export class MinecraftWorld implements World {
       this.goalCheckpointScopes.set(table, identity);
       this.goalLoadedRealm = key;
       table.list = [];
-      try { table.list = this.goalCheckpoints.load(scope); }
+      delete table.aside;
+      try { Object.assign(table, this.goalCheckpoints.loadTable(scope)); }
       catch (error) { this.host?.log.warn('目标恢复记录读取失败，保留原文件', { err: String(error) }); }
       if (table.list.length) this.syncGoalBlueprintLinks(table);
     }
@@ -18220,7 +18255,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = [this.returnHint(now),goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n');
+    const goals = [this.returnHint(now),this.goalAsideHint(now),goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n');
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);
@@ -18293,7 +18328,7 @@ export class MinecraftWorld implements World {
     const segs = segsInput ?? [
       ...this.currentWorldSegments(snap),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: [this.returnHint(now), goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n') },
+      { key: 'goals', text: [this.returnHint(now), this.goalAsideHint(now), goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n') },
     ];
     const fullText = segs.map((g) => g.text).filter(Boolean).join('\n');
     if (!fullText.trim()) return null;

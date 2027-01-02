@@ -1,3 +1,4 @@
+import { ASIDE_GUIDE, asideLine, editAside, parseAside, repurposesSlot, type AsideEdit, type GoalAside } from './goal-aside.ts';
 import { observePhysicalAction } from './goal-physical-witness.ts';
 import { arrivalHeight } from './goal-measurements.ts';
 import { boatRequirement, validBoatReturn } from './goal-boat-return.ts';
@@ -87,6 +88,7 @@ export type GoalBlockerKind = 'material_shortage' | 'access' | 'dependency' | 'o
 
 export interface GoalTable {
   list: MinecraftGoal[];
+  aside?: GoalAside;
 }
 
 /** Per-read presentation for snapshots, handoff and reminders. Keep the
@@ -127,7 +129,7 @@ function nextGoalSlot(table: GoalTable): number | undefined {
   return undefined;
 }
 
-const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。可直接行动。用 {} 核对，优先推进或修订原目标，确已取消才用 drop:{slot,expectedRevision,reason} 腾格。`;
+const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。同一件事用 {} 找原槽。${ASIDE_GUIDE}确已取消才用 drop:{slot,expectedRevision,reason}。`;
 
 /** 登记时刻。现实时刻是主口径(跨场次可对账),游戏内天数只够当一句现场描述 */
 export interface GoalStamp {
@@ -221,6 +223,7 @@ export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: Blueprin
 type GoalProgressRevision = { current: number; total?: number | null; unit?: string | null };
 
 type GoalOp =
+  | AsideEdit
   | { kind: 'query'; sightings?: number }
   | {
       kind: 'add';
@@ -466,11 +469,11 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
     return {kind:'query',sightings:slot};
   }
   args=scalarPausePair('mc_goal',args)??args;
-  const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
+  const operations = ['aside', 'add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
   if (extras.length > 0) {
     return {
-      error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
+      error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；aside:{text,next} 临时打算；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
         + 'revise:{slot,expectedRevision,text,plan,reason}（reason 可省）；'
         + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/anchorSign；resume:槽位号；done:槽位号；drop:{slot,expectedRevision,reason}。',
@@ -482,6 +485,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
     return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
   }
   const which = given[0];
+  if (which === 'aside') return parseAside(args.aside);
   if (which === 'add' || which === 'revise') {
     const body = args[which];
     if (body && typeof body === 'object' && !Array.isArray(body)
@@ -1002,10 +1006,12 @@ export function applyGoal(
 ): string {
   // A successful read or idempotent request is accepted. Any refusal, including
   // a preflight exit in the world, leaves this signal unset.
+  if (op.kind === 'aside') return editAside(table, op, stamp.at, onAccepted);
   if (op.kind === 'query') {
     onAccepted?.();
     if (op.sightings!=null) return goalSightings(table,op.sightings,world);
-    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary, ctx?.boundTrailHint,ctx?.otherAssignment);
+    const board = renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary, ctx?.boundTrailHint,ctx?.otherAssignment);
+    return [asideLine(table.aside, stamp.at, true), board].filter(Boolean).join('\n');
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
@@ -1115,6 +1121,9 @@ export function applyGoal(
         goalId:`${hit.slot}:${hit.at}:${hit.realTime}`, revision, changed:false, goalCompleted:false,
         status:hit.status ?? 'active', reason:'same-plan',walkReceipt,
         next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
+    }
+    if (!op.restartAttempt && table.list.length >= GOAL_SLOTS && repurposesSlot(op.reason, !!hit.evidenceScope)) {
+      return '#'+op.slot+' 未修订：不能因满板把独立事项写进原验收。'+ASIDE_GUIDE;
     }
     // An active measured handoff can lack a formal delivery target. Editing
     // the route must not silently discard its inventory floor. Pausing still
@@ -1527,7 +1536,7 @@ export function goalTableStatus(t: GoalTable, note?: BlueprintNote): string {
 export const GOAL_TABLE_DECL: PwsrTableDecl<GoalTable> = {
   key: 'goals',
   create: () => ({ list: [] }),
-  cleared: (t) => (t.list.length === 0 ? null : `${t.list.length} 条目标`),
+  cleared: (t) => t.list.length ? `${t.list.length} 条目标` : t.aside ? "临时打算" : null,
   status: (t) => goalTableStatus(t),
   hint: 'mc_goal',
 };
